@@ -46,6 +46,7 @@ import (
 	"github.com/trakrf/platform/backend/internal/notification/resend"
 	"github.com/trakrf/platform/backend/internal/notification/routing"
 	"github.com/trakrf/platform/backend/internal/notification/twilio"
+	"github.com/trakrf/platform/backend/internal/presence"
 	"github.com/trakrf/platform/backend/internal/readercontrol"
 	"github.com/trakrf/platform/backend/internal/readerrelease"
 	authservice "github.com/trakrf/platform/backend/internal/services/auth"
@@ -294,7 +295,21 @@ func Run(ctx context.Context, info buildinfo.Info, frontendFS fs.FS) error {
 		// arbiter stores the strongest one's location instead of the first
 		// message of each minute. Fixed RFID readers keep the ordinary path.
 		arbCfg := arbitration.ConfigFromEnv()
-		subscriber.SetArbiter(arbitration.NewStage(arbitration.New(arbCfg), store), arbCfg)
+		// TRA-1369 (ADR 0028): one presence layer. Arbitration's env config is
+		// the system tier of the shared tuning; the org and location tiers are
+		// read from the database through a short cache. The live engine takes
+		// every committed scan on its org's actor and publishes position records
+		// to its feed, which the location map subscribes to.
+		presenceSystem := presence.System(arbCfg.Window, float64(arbCfg.MarginDB))
+		presenceTuning := presence.NewTuningSource(store, 30*time.Second, log)
+		arbStage := arbitration.NewStage(arbitration.New(arbCfg), store)
+		arbStage.SetTuning(presenceSystem, presenceTuning)
+		subscriber.SetArbiter(arbStage, arbCfg)
+		presenceEngine := presence.NewEngine(presence.EngineConfig{System: presenceSystem},
+			presenceTuning, presence.StoredFromReports{Lister: store},
+			presence.NewFeed(presence.RealClock{}, time.Second).WithLog(log.With().Str("component", "presence").Logger()), log)
+		defer presenceEngine.Stop() // after the subscriber stops: defers run last-first
+		subscriber.SetPresence(presenceEngine)
 		if err := subscriber.Start(); err != nil {
 			log.Error().Err(err).Msg("Failed to start MQTT subscriber")
 			return err

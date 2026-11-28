@@ -278,3 +278,22 @@ func TestPersistReadsArbitrated_DetectSeesTheMove(t *testing.T) {
 	require.NotNil(t, got.Reads[0].Move)
 	assert.Equal(t, r.locA, got.Reads[0].Move.To)
 }
+
+// The scan point's presence tier rides on its resolved reads (ADR 0028), and a
+// scan point without one carries nil.
+func TestPersistReadsArbitrated_ResolvedReadsCarryTheScanPointPresenceTier(t *testing.T) {
+	r := newArbRig(t)
+	_, err := r.db.AdminPool.Exec(context.Background(),
+		`UPDATE trakrf.scan_points SET metadata = jsonb_set(COALESCE(metadata, '{}'), '{presence}', '{"offset_db": 6}') WHERE id = $1`, r.spB)
+	require.NoError(t, err)
+
+	at := time.Now().UTC().Truncate(time.Minute).Add(5 * time.Second)
+	var in storage.ArbitrateInput
+	r.persist(t, r.devB, at, decide(r.locB, r.spB, &in))
+	require.NotEmpty(t, in.Reads)
+	assert.JSONEq(t, `{"offset_db": 6}`, string(in.Reads[0].PresenceTuning))
+
+	r.persist(t, r.devA, at.Add(time.Second), decide(r.locA, r.spA, &in))
+	require.NotEmpty(t, in.Reads)
+	assert.Nil(t, in.Reads[0].PresenceTuning)
+}

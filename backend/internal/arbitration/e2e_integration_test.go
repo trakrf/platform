@@ -90,7 +90,7 @@ func (r *rig) scan(dev int, at time.Time, rssi int) {
 	ctx := context.Background()
 	tagScanID, err := r.db.Store.InsertRawTagScan(ctx, "arbitration-e2e", []byte(`{}`))
 	require.NoError(r.t, err)
-	arb, run := r.stage.Begin(), r.pipe.Begin()
+	arb, run := r.stage.Begin(scandevice.DeviceTypeGLS10), r.pipe.Begin()
 	reads := []scanread.Read{{EPC: badge, AntennaPort: 1, RSSI: rssi}}
 	res, err := r.db.Store.PersistReadsArbitrated(ctx, r.orgID, dev, tagScanID, at, reads, arb.Arbitrate, run.Detect)
 	require.NoError(r.t, err)
