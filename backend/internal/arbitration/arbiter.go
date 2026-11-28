@@ -12,11 +12,13 @@ import (
 	"sort"
 	"sync"
 	"time"
+
+	"github.com/trakrf/platform/backend/internal/presence"
 )
 
 // usable reports whether a read has a real signal strength. RSSI is negative
 // dBm, and 0 is the parser's "no usable RSSI" value: in a signed comparison it
-// would beat every real read. Same rule as crossing.
+// would beat every real read. Same rule as crossing and presence.Signal.
 func usable(rssi int) bool { return rssi < 0 }
 
 // beats reports whether a is stronger than b by at least margin dB. Closer to
@@ -24,12 +26,14 @@ func usable(rssi int) bool { return rssi < 0 }
 func beats(a, b float64, margin int) bool { return a >= b+float64(margin) }
 
 // Read is one resolved read. At is the server receive time: every gateway's
-// reads are judged on one clock.
+// reads are judged on one clock. Tune is the scan point's resolved signal
+// tuning (ADR 0028); a zero Window means Config.Window.
 type Read struct {
 	AssetID, ScanPointID int
 	LocationID           *int
 	RSSI                 int
 	At                   time.Time
+	Tune                 presence.SignalTuning
 }
 
 // Seed is an asset's last stored location, for an asset the arbiter holds no
@@ -39,10 +43,13 @@ type Seed struct{ LocationID int }
 // Assignment is where an asset is after a message. ScanPointID is the strongest
 // scan point of that location, or 0 while a seeded location has not been heard
 // since the seed. Switched is true when this message changed the location,
-// including an asset's first assignment.
+// including an asset's first assignment. Live is the strongest location before
+// any rule (the live tier, ADR 0028), or nil when the asset has no usable read
+// in the window.
 type Assignment struct {
 	AssetID, LocationID, ScanPointID int
 	Switched                         bool
+	Live                             *presence.Live
 }
 
 // Result is the outcome of one message. Pass it to Apply once the scan has
@@ -56,24 +63,14 @@ type Result struct {
 
 type stateKey struct{ org, asset int }
 
-type sample struct {
-	at   time.Time
-	rssi int
-}
-
-type pointState struct {
-	location int
-	samples  []sample // usable reads in the window, oldest first
-}
-
 type assetState struct {
-	points       map[int]*pointState // by scan point
-	location     int                 // assigned location; 0 = none
-	scanPoint    int                 // its strongest scan point; 0 = not yet heard
-	lastHeard    time.Time           // location last heard, assigned or seeded
-	lastLevel    float64             // location's level when last heard
-	hasLastLevel bool                // false for a seed not yet heard
-	challenger   int                 // location leading by the margin; 0 = none
+	signal       *presence.Signal // calibrated reads per scan point
+	location     int              // assigned location; 0 = none
+	scanPoint    int              // its strongest scan point; 0 = not yet heard
+	lastHeard    time.Time        // location last heard, assigned or seeded
+	lastLevel    float64          // location's level when last heard
+	hasLastLevel bool             // false for a seed not yet heard
+	challenger   int              // location leading by the margin; 0 = none
 	leadSince    time.Time
 	prevLocation int       // location assigned before this one; 0 = none
 	leftAt       time.Time // when the asset left prevLocation
@@ -82,10 +79,7 @@ type assetState struct {
 
 func (s *assetState) clone() *assetState {
 	c := *s
-	c.points = make(map[int]*pointState, len(s.points))
-	for id, p := range s.points {
-		c.points[id] = &pointState{location: p.location, samples: append([]sample(nil), p.samples...)}
-	}
+	c.signal = s.signal.Clone()
 	return &c
 }
 
@@ -134,7 +128,7 @@ func (a *Arbiter) Evaluate(org int, reads []Read, seeds map[int]Seed) Result {
 			res.next[r.AssetID] = st.clone()
 			continue
 		}
-		st := &assetState{points: map[int]*pointState{}}
+		st := &assetState{signal: presence.NewSignal()}
 		if s, ok := seeds[r.AssetID]; ok && s.LocationID != 0 {
 			st.location, st.lastHeard = s.LocationID, r.At
 		}
@@ -154,12 +148,13 @@ func (a *Arbiter) Evaluate(org int, reads []Read, seeds map[int]Seed) Result {
 		if !usable(r.RSSI) || r.LocationID == nil {
 			continue
 		}
-		p, ok := st.points[r.ScanPointID]
-		if !ok || p.location != *r.LocationID {
-			p = &pointState{location: *r.LocationID}
-			st.points[r.ScanPointID] = p
+		tune := r.Tune
+		if tune.Window <= 0 {
+			tune.Window = a.cfg.Window
 		}
-		p.samples = append(p.samples, sample{at: r.At, rssi: r.RSSI})
+		if !st.signal.Add(r.ScanPointID, *r.LocationID, r.RSSI, r.At, tune) {
+			continue
+		}
 		if a.decide(st, r.At) {
 			switched[r.AssetID] = true
 		}
@@ -169,49 +164,20 @@ func (a *Arbiter) Evaluate(org int, reads []Read, seeds map[int]Seed) Result {
 		if st.location == 0 {
 			continue
 		}
-		res.Assignments[id] = Assignment{AssetID: id, LocationID: st.location, ScanPointID: st.scanPoint, Switched: switched[id]}
+		asg := Assignment{AssetID: id, LocationID: st.location, ScanPointID: st.scanPoint, Switched: switched[id]}
+		if live, ok := presence.Strongest(st.signal.Levels(st.lastRead)); ok {
+			asg.Live = &live
+		}
+		res.Assignments[id] = asg
 	}
 	return res
 }
 
-// level is a location's strength now: the best window mean of its scan points.
-type level struct {
-	mean      float64
-	scanPoint int
-	last      time.Time // newest read of any of its scan points
-}
-
-// levels prunes samples older than the window and returns each heard location's
-// level.
-func (a *Arbiter) levels(st *assetState, now time.Time) map[int]level {
-	cutoff := now.Add(-a.cfg.Window)
-	out := map[int]level{}
-	for id, p := range st.points {
-		i := 0
-		for i < len(p.samples) && !p.samples[i].at.After(cutoff) {
-			i++
-		}
-		p.samples = p.samples[i:]
-		if len(p.samples) == 0 {
-			delete(st.points, id)
-			continue
-		}
-		sum := 0
-		for _, s := range p.samples {
-			sum += s.rssi
-		}
-		mean := float64(sum) / float64(len(p.samples))
-		newest := p.samples[len(p.samples)-1].at
-		cur, ok := out[p.location]
-		if !ok || mean > cur.mean || (mean == cur.mean && id < cur.scanPoint) {
-			cur.mean, cur.scanPoint = mean, id
-		}
-		if newest.After(cur.last) {
-			cur.last = newest
-		}
-		out[p.location] = cur
-	}
-	return out
+// levels prunes reads that have left their window and returns each heard
+// location's level: the shared signal model (ADR 0028).
+func (a *Arbiter) levels(st *assetState, now time.Time) map[int]presence.Level {
+	st.signal.Prune(now)
+	return st.signal.Levels(now)
 }
 
 // decide applies the rules at time now and reports whether the location changed.
@@ -219,12 +185,12 @@ func (a *Arbiter) decide(st *assetState, now time.Time) bool {
 	lv := a.levels(st, now)
 
 	// The strongest location other than the assigned one.
-	challenger, best := 0, level{}
+	challenger, best := 0, presence.Level{}
 	for loc, l := range lv {
 		if loc == st.location {
 			continue
 		}
-		if challenger == 0 || l.mean > best.mean || (l.mean == best.mean && loc < challenger) {
+		if challenger == 0 || l.Mean > best.Mean || (l.Mean == best.Mean && loc < challenger) {
 			challenger, best = loc, l
 		}
 	}
@@ -233,15 +199,15 @@ func (a *Arbiter) decide(st *assetState, now time.Time) bool {
 		if challenger == 0 {
 			return false
 		}
-		a.assign(st, challenger, best.scanPoint, now)
-		st.lastLevel, st.hasLastLevel = best.mean, true
+		a.assign(st, challenger, best.ScanPoint, now)
+		st.lastLevel, st.hasLastLevel = best.Mean, true
 		return true
 	}
 
 	inc, heard := lv[st.location]
 	if heard {
-		st.scanPoint, st.lastHeard = inc.scanPoint, inc.last
-		st.lastLevel, st.hasLastLevel = inc.mean, true
+		st.scanPoint, st.lastHeard = inc.ScanPoint, inc.Last
+		st.lastLevel, st.hasLastLevel = inc.Mean, true
 	}
 	if challenger == 0 {
 		st.challenger = 0
@@ -264,15 +230,15 @@ func (a *Arbiter) decide(st *assetState, now time.Time) bool {
 	if !heard {
 		st.challenger = 0
 		if now.Sub(st.lastHeard) >= a.cfg.Silence ||
-			(!returning && st.hasLastLevel && beats(best.mean, st.lastLevel, -a.cfg.MarginDB)) {
-			a.assign(st, challenger, best.scanPoint, now)
-			st.lastLevel, st.hasLastLevel = best.mean, true
+			(!returning && st.hasLastLevel && beats(best.Mean, st.lastLevel, -a.cfg.MarginDB)) {
+			a.assign(st, challenger, best.ScanPoint, now)
+			st.lastLevel, st.hasLastLevel = best.Mean, true
 			return true
 		}
 		return false
 	}
 
-	if !beats(best.mean, inc.mean, a.cfg.MarginDB) {
+	if !beats(best.Mean, inc.Mean, a.cfg.MarginDB) {
 		st.challenger = 0
 		return false
 	}
@@ -284,8 +250,8 @@ func (a *Arbiter) decide(st *assetState, now time.Time) bool {
 		dwell = a.cfg.ReturnDwell
 	}
 	if now.Sub(st.leadSince) >= dwell {
-		a.assign(st, challenger, best.scanPoint, now)
-		st.lastLevel, st.hasLastLevel = best.mean, true
+		a.assign(st, challenger, best.ScanPoint, now)
+		st.lastLevel, st.hasLastLevel = best.Mean, true
 		return true
 	}
 	return false
