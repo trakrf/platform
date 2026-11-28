@@ -159,6 +159,32 @@ describe('LocationMapTab', () => {
     expect(screen.queryByTestId('location-map-file')).toBeNull();
   });
 
+  describe('after an upload', () => {
+    it('a first upload opens Edit pins, ready to place the first child', async () => {
+      await adminOnEmptyMap();
+      pickFile(new File(['\x89PNG'], 'plan.png', { type: 'image/png' }));
+      const place = (await screen.findByTestId('location-map-place-select')) as HTMLSelectElement;
+      expect(place.value).toBe('3');
+      expect(screen.getByTestId('location-map-save')).toBeTruthy();
+    });
+
+    it('replacing an image opens Edit pins with the existing pins kept', async () => {
+      role.current = 'admin';
+      api.putImage.mockImplementation(async () => api.get());
+      api.putPins.mockResolvedValue({ data: { data: { location_id: 1, pins: [] } } });
+      render(<LocationMapTab />);
+      await screen.findByTestId('location-map-edit');
+      pickFile(new File(['\x89PNG'], 'plan2.png', { type: 'image/png' }));
+      fireEvent.click(await screen.findByTestId('location-map-save'));
+      await waitFor(() =>
+        expect(api.putPins).toHaveBeenCalledWith(1, [
+          { location_id: 3, x_pct: 20, y_pct: 30 },
+          { location_id: 4, x_pct: 70, y_pct: 60 },
+        ]),
+      );
+    });
+  });
+
   describe('PDF floor plans', () => {
     it('offers PDF in the file picker', async () => {
       await adminOnEmptyMap();

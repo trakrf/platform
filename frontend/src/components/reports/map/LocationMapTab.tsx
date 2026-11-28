@@ -104,9 +104,11 @@ export function LocationMapTab() {
     setEditing(false);
   };
 
-  const startEdit = () => {
-    setDraftPins(map?.pins ? [...map.pins] : []);
-    setPlacingId(pinnable[0]?.id ?? null);
+  // Start placing at the first location without a pin, else the first one.
+  const startEdit = (pins: MapPin[]) => {
+    const pinned = new Set(pins.map((p) => p.location_id));
+    setDraftPins([...pins]);
+    setPlacingId((pinnable.find((l) => !pinned.has(l.id)) ?? pinnable[0])?.id ?? null);
     setEditing(true);
   };
 
@@ -141,7 +143,10 @@ export function LocationMapTab() {
     const { data } = await locationMapsApi.putImage(locationId, file);
     setMap(data.data);
     await reloadMaps();
-    toast.success('Map image saved');
+    // Placing (or, after a replace, checking) pins is always the next step:
+    // pins keep their percentages, so a new image can leave them misplaced.
+    startEdit(data.data.pins ?? []);
+    toast.success('Map image saved. Now place or check the pins.');
   };
 
   // Rasterise one PDF page and upload it; the PDF is freed either way.
@@ -290,7 +295,7 @@ export function LocationMapTab() {
             )}
             {map && !editing && (
               <>
-                <button type="button" onClick={startEdit} className={buttonClass} data-testid="location-map-edit">
+                <button type="button" onClick={() => startEdit(map.pins)}className={buttonClass} data-testid="location-map-edit">
                   Edit pins
                 </button>
                 <button type="button" onClick={removeMap} disabled={busy} className={`${buttonClass} text-red-600 dark:text-red-400`}>
