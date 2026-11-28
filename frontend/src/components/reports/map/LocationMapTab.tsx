@@ -18,10 +18,14 @@ import { getApiErrorMessage } from '@/lib/api/errorMessage';
 import type { MapPin } from '@/types/locationMaps';
 import { LocationMapCanvas, type MapMarker } from './LocationMapCanvas';
 import { MapOccupantsPanel } from './MapOccupantsPanel';
+import { PdfPagePicker } from './PdfPagePicker';
+import { isPdf, openPdf, PDF_TYPE, rasterizeToFit, type PdfDocument } from './pdfToMapImage';
 import { descendantsOf, filterPresence, type OccupantKind } from './mapPresence';
 import { useLocationMapData } from './useLocationMapData';
 
 const ADMIN_ROLES = ['owner', 'admin'];
+/** A PDF is rasterised in the browser; this only bounds what we try to open. */
+const MAX_PDF_BYTES = 50 * 1024 * 1024;
 const SEEN_WITHIN_OPTIONS = [
   { label: 'Seen in last 5 min', value: 300 },
   { label: 'Seen in last 15 min', value: 900 },
@@ -48,6 +52,7 @@ export function LocationMapTab() {
   const [draftPins, setDraftPins] = useState<MapPin[]>([]);
   const [placingId, setPlacingId] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
+  const [pdf, setPdf] = useState<{ doc: PdfDocument; name: string; page: number } | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
 
   const { maps, mapsLoaded, reloadMaps, map, setMap, imageUrl, presence, presenceError } =
@@ -87,7 +92,13 @@ export function LocationMapTab() {
     return (map?.pins ?? []).map((p) => ({ ...p, name: nameOf.get(p.location_id) ?? '', people: 0, assets: 0 }));
   }, [editing, draftPins, filtered, map, nameOf]);
 
+  const dropPdf = () => {
+    pdf?.doc.destroy();
+    setPdf(null);
+  };
+
   const choose = (id: number | null) => {
+    dropPdf();
     setSelectedId(id);
     setSelectedZone(null);
     setEditing(false);
@@ -126,22 +137,60 @@ export function LocationMapTab() {
       toast.success('Pins saved');
     });
 
+  const saveImage = async (locationId: number, file: Blob) => {
+    const { data } = await locationMapsApi.putImage(locationId, file);
+    setMap(data.data);
+    await reloadMaps();
+    toast.success('Map image saved');
+  };
+
+  // Rasterise one PDF page and upload it; the PDF is freed either way.
+  const savePdfPage = async (locationId: number, doc: PdfDocument, page: number, name: string) => {
+    try {
+      await saveImage(locationId, await rasterizeToFit(doc.render, page, MAX_MAP_IMAGE_BYTES, name));
+    } finally {
+      doc.destroy();
+      setPdf(null);
+    }
+  };
+
+  const uploadPdf = (locationId: number, file: File) => {
+    if (file.size > MAX_PDF_BYTES) {
+      toast.error('PDF must be 50 MB or smaller');
+      return;
+    }
+    dropPdf();
+    const name = file.name.replace(/\.pdf$/i, '') || 'map';
+    void run('Reading the PDF', async () => {
+      const doc = await openPdf(file);
+      if (doc.pageCount > 1) {
+        setPdf({ doc, name, page: 1 });
+        return;
+      }
+      await savePdfPage(locationId, doc, 1, name);
+    });
+  };
+
+  const choosePdfPage = () => {
+    if (!pdf || selectedId == null) return;
+    void run('Converting the PDF', () => savePdfPage(selectedId, pdf.doc, pdf.page, pdf.name));
+  };
+
   const upload = (file: File | undefined) => {
     if (!file || selectedId == null) return;
+    if (isPdf(file)) {
+      uploadPdf(selectedId, file);
+      return;
+    }
     if (!MAP_IMAGE_TYPES.includes(file.type)) {
-      toast.error('Use a PNG, JPEG or WebP image');
+      toast.error('Use a PNG, JPEG, WebP or PDF file');
       return;
     }
     if (file.size > MAX_MAP_IMAGE_BYTES) {
       toast.error('Image must be 5 MB or smaller');
       return;
     }
-    void run('Upload', async () => {
-      const { data } = await locationMapsApi.putImage(selectedId, file);
-      setMap(data.data);
-      await reloadMaps();
-      toast.success('Map image saved');
-    });
+    void run('Upload', () => saveImage(selectedId, file));
   };
 
   const removeMap = () => {
@@ -225,7 +274,7 @@ export function LocationMapTab() {
             <input
               ref={fileInput}
               type="file"
-              accept={MAP_IMAGE_TYPES.join(',')}
+              accept={[...MAP_IMAGE_TYPES, PDF_TYPE].join(',')}
               className="hidden"
               onChange={(e) => {
                 upload(e.target.files?.[0]);
@@ -269,6 +318,18 @@ export function LocationMapTab() {
         )}
       </div>
 
+      {pdf && (
+        <PdfPagePicker
+          fileName={`${pdf.name}.pdf`}
+          pageCount={pdf.doc.pageCount}
+          page={pdf.page}
+          busy={busy}
+          onPage={(page) => setPdf((cur) => (cur ? { ...cur, page } : cur))}
+          onUse={choosePdfPage}
+          onCancel={dropPdf}
+        />
+      )}
+
       {editing && (
         <div className="flex flex-wrap items-center gap-2 rounded-lg border border-gray-200 dark:border-gray-700 p-3 text-sm">
           {pinnable.length > 0 ? (
@@ -306,7 +367,7 @@ export function LocationMapTab() {
         <div className="rounded-lg border border-dashed border-gray-300 dark:border-gray-700 p-8 text-center text-gray-500 dark:text-gray-400 space-y-3">
           <p>
             {canEdit
-              ? `Upload a floor plan or site image for ${nameOf.get(selectedId) ?? 'this location'} (PNG, JPEG or WebP, up to 5 MB).`
+              ? `Upload a floor plan or site image for ${nameOf.get(selectedId) ?? 'this location'} (a PDF, or a PNG, JPEG or WebP up to 5 MB).`
               : 'This location has no map yet.'}
           </p>
           {canEdit && (

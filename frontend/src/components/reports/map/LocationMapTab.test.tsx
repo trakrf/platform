@@ -51,7 +51,36 @@ const presence: MapPresence = {
   unplaced: [],
 };
 
+const pdf = vi.hoisted(() => ({ openPdf: vi.fn() }));
+vi.mock('./pdfToMapImage', async (orig) => ({
+  ...(await orig<typeof import('./pdfToMapImage')>()),
+  openPdf: pdf.openPdf,
+}));
+
 import { LocationMapTab } from './LocationMapTab';
+
+/** A stand-in pdf.js document whose pages render to a small WebP. */
+function fakePdf(pageCount: number) {
+  return {
+    pageCount,
+    render: vi.fn(async () => new Blob([new Uint8Array(10)], { type: 'image/webp' })),
+    destroy: vi.fn(),
+  };
+}
+
+/** Admin on an existing map with no image yet, ready to pick a file. */
+async function adminOnEmptyMap() {
+  role.current = 'admin';
+  api.list.mockResolvedValue({ data: { data: [] } });
+  api.putImage.mockResolvedValue({
+    data: { data: { location_id: 1, location_name: 'Warehouse', content_type: 'image/webp', byte_size: 10, sha256: 'x', updated_at: '', pins: [] } },
+  });
+  render(<LocationMapTab />);
+  fireEvent.change(await screen.findByTestId('location-map-new-empty'), { target: { value: '1' } });
+}
+
+const pickFile = (file: File) => fireEvent.change(screen.getByTestId('location-map-file'), { target: { files: [file] } });
+const pdfFile = () => new File(['%PDF-1.7'], 'Floor 2.pdf', { type: 'application/pdf' });
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -128,5 +157,59 @@ describe('LocationMapTab', () => {
     await screen.findByText('No maps have been set up for this organization.');
     expect(screen.queryByTestId('location-map-new-empty')).toBeNull();
     expect(screen.queryByTestId('location-map-file')).toBeNull();
+  });
+
+  describe('PDF floor plans', () => {
+    it('offers PDF in the file picker', async () => {
+      await adminOnEmptyMap();
+      expect(screen.getByTestId('location-map-file').getAttribute('accept')).toContain('application/pdf');
+    });
+
+    it('converts a one-page PDF and uploads the image, not the PDF', async () => {
+      const doc = fakePdf(1);
+      pdf.openPdf.mockResolvedValue(doc);
+      await adminOnEmptyMap();
+      pickFile(pdfFile());
+      await waitFor(() => expect(api.putImage).toHaveBeenCalledTimes(1));
+      const uploaded = api.putImage.mock.calls[0][1] as File;
+      expect(uploaded.type).toBe('image/webp');
+      expect(uploaded.name).toBe('Floor 2-page1.webp');
+      expect(doc.render).toHaveBeenCalledWith(1, 3000);
+      expect(doc.destroy).toHaveBeenCalled();
+    });
+
+    it('asks which page of a multi-page PDF to use', async () => {
+      const doc = fakePdf(3);
+      pdf.openPdf.mockResolvedValue(doc);
+      await adminOnEmptyMap();
+      pickFile(pdfFile());
+      fireEvent.change(await screen.findByTestId('location-map-pdf-page'), { target: { value: '2' } });
+      expect(api.putImage).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByTestId('location-map-pdf-use'));
+      await waitFor(() => expect(api.putImage).toHaveBeenCalledTimes(1));
+      expect(doc.render).toHaveBeenCalledWith(2, 3000);
+      await waitFor(() => expect(screen.queryByTestId('location-map-pdf-page')).toBeNull());
+      expect(doc.destroy).toHaveBeenCalled();
+    });
+
+    it('cancelling the page choice uploads nothing and frees the PDF', async () => {
+      const doc = fakePdf(2);
+      pdf.openPdf.mockResolvedValue(doc);
+      await adminOnEmptyMap();
+      pickFile(pdfFile());
+      fireEvent.click(await screen.findByTestId('location-map-pdf-cancel'));
+      expect(screen.queryByTestId('location-map-pdf-page')).toBeNull();
+      expect(doc.destroy).toHaveBeenCalled();
+      expect(api.putImage).not.toHaveBeenCalled();
+    });
+
+    it('refuses a PDF over 50 MB without opening it', async () => {
+      await adminOnEmptyMap();
+      const big = pdfFile();
+      Object.defineProperty(big, 'size', { value: 51 * 1024 * 1024 });
+      pickFile(big);
+      expect(pdf.openPdf).not.toHaveBeenCalled();
+      expect(api.putImage).not.toHaveBeenCalled();
+    });
   });
 });
