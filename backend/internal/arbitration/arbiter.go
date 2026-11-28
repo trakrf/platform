@@ -16,11 +16,6 @@ import (
 	"github.com/trakrf/platform/backend/internal/presence"
 )
 
-// usable reports whether a read has a real signal strength. RSSI is negative
-// dBm, and 0 is the parser's "no usable RSSI" value: in a signed comparison it
-// would beat every real read. Same rule as crossing and presence.Signal.
-func usable(rssi int) bool { return rssi < 0 }
-
 // beats reports whether a is stronger than b by at least margin dB. Closer to
 // zero is stronger, so compare signed: beats(-40, -50, 6) is true.
 func beats(a, b float64, margin int) bool { return a >= b+float64(margin) }
@@ -145,13 +140,14 @@ func (a *Arbiter) Evaluate(org int, reads []Read, seeds map[int]Seed) Result {
 		if r.At.After(res.now) {
 			res.now = r.At
 		}
-		if !usable(r.RSSI) || r.LocationID == nil {
+		if r.LocationID == nil {
 			continue
 		}
 		tune := r.Tune
 		if tune.Window <= 0 {
 			tune.Window = a.cfg.Window
 		}
+		// Add rejects a read with no usable RSSI, or one under the floor.
 		if !st.signal.Add(r.ScanPointID, *r.LocationID, r.RSSI, r.At, tune) {
 			continue
 		}

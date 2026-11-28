@@ -11,6 +11,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/trakrf/platform/backend/internal/presence"
 )
 
 // fixtureRow is one read from testdata/homelab_stationary_30m.csv.gz: 30 minutes
@@ -79,7 +81,7 @@ func TestHomelabStationaryFixtureNoFlaps(t *testing.T) {
 			if heard[id] == nil {
 				heard[id] = map[int][]int{}
 			}
-			if usable(r.rssi) {
+			if presence.Usable(r.rssi) {
 				heard[id][loc] = append(heard[id][loc], r.rssi)
 			}
 		}

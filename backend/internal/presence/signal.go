@@ -24,10 +24,10 @@ type SignalTuning struct {
 	OffsetDB int
 }
 
-// usable reports whether a read has a real signal strength. RSSI is negative
+// Usable reports whether a read has a real signal strength. RSSI is negative
 // dBm, and 0 is the parser's "no usable RSSI" value: in a signed comparison it
 // would beat every real read.
-func usable(rssi int) bool { return rssi < 0 }
+func Usable(rssi int) bool { return rssi < 0 }
 
 type sample struct {
 	at  time.Time
@@ -52,7 +52,7 @@ func NewSignal() *Signal { return &Signal{points: map[int]*point{}} }
 // or one below the floor once calibrated, does not. A scan point that now maps
 // to a different location starts over.
 func (s *Signal) Add(scanPoint, location, rssi int, at time.Time, t SignalTuning) bool {
-	if !usable(rssi) {
+	if !Usable(rssi) {
 		return false
 	}
 	dbm := rssi + t.OffsetDB
