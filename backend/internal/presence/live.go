@@ -27,6 +27,7 @@ type heard struct {
 type assetLive struct {
 	signal *Signal // for pass-through confidence; arbitrated assets use the arbiter's
 	heard  map[int]*heard
+	last   time.Time // newest counted read at any location
 	stored *int
 	placed bool   // unplaced → in room; false again once not heard anywhere
 	rec    Record // the last record produced
@@ -162,6 +163,9 @@ func (s *orgState) hear(asset int, a *assetLive, loc int, now time.Time, ageOut 
 		s.arm(ageOut, asset, loc, h.gen)
 	}
 	h.last, h.ageOut = now, ageOut
+	if now.After(a.last) {
+		a.last = now
+	}
 }
 
 // place moves the live-room machine and reports whether the record changed:
@@ -213,29 +217,35 @@ func (s *orgState) expire(asset, loc int, gen uint64, now time.Time) []Record {
 		return nil
 	}
 	delete(a.heard, loc)
-	if !a.placed || a.rec.LocationID != loc {
+	if !a.placed {
 		return nil
 	}
-
-	if next, ok := mostRecent(a.heard); ok {
-		rec := a.rec
-		rec.LocationID, rec.Confidence, rec.AlternateLocationID, rec.ObservedAt = next, 0, nil, now
-		a.rec = rec
-		return []Record{rec}
+	// Heard nowhere any more: not heard, whichever location went last. The
+	// arbiter's live room comes from its window, not from these entries, so it
+	// can be a location that has already aged out.
+	if len(a.heard) == 0 {
+		last := a.last
+		a.placed = false
+		a.rec = Record{
+			Kind:             KindNotHeard,
+			OrgID:            s.org,
+			AssetID:          asset,
+			ObservedAt:       now,
+			Source:           a.rec.Source,
+			LocationID:       a.rec.LocationID,
+			StoredLocationID: a.stored,
+			LastHeardAt:      &last,
+		}
+		return []Record{a.rec}
 	}
-	last := h.last
-	a.placed = false
-	a.rec = Record{
-		Kind:             KindNotHeard,
-		OrgID:            s.org,
-		AssetID:          asset,
-		ObservedAt:       now,
-		Source:           a.rec.Source,
-		LocationID:       loc,
-		StoredLocationID: a.stored,
-		LastHeardAt:      &last,
+	if a.rec.LocationID != loc {
+		return nil
 	}
-	return []Record{a.rec}
+	next, _ := mostRecent(a.heard)
+	rec := a.rec
+	rec.LocationID, rec.Confidence, rec.AlternateLocationID, rec.ObservedAt = next, 0, nil, now
+	a.rec = rec
+	return []Record{rec}
 }
 
 func mostRecent(hs map[int]*heard) (int, bool) {

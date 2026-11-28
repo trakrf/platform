@@ -197,6 +197,81 @@ func TestLive_AgeOutOfTheLiveRoomFallsBackToAnotherHeardRoom(t *testing.T) {
 	assert.Zero(t, got[0].Confidence, "no live evidence for it, only that it is still heard")
 }
 
+// The arbiter's live room comes from its 10 s window, not from the heard
+// entries, so with an age-out shorter than the window (a 2 s presence output)
+// the live room can be a location no longer heard. When the last heard location
+// then ages out, the asset is not heard anywhere and must say so; otherwise it
+// stays in the live room for ever.
+func TestLive_LastHeardLocationAgeingOutIsNotHeardEvenWhenItIsNotTheLiveRoom(t *testing.T) {
+	h, observe := shortDockAgeOut()
+
+	observe(withLive(ble(0, read(dock, -50)), Live{LocationID: dock, LeadDB: 8}, dock))
+	got := expire(h, h.arms[0], 2000)
+	require.Len(t, got, 1)
+	require.Equal(t, KindNotHeard, got[0].Kind)
+
+	// Office is heard; the arbiter's window still holds the dock's reads.
+	got = observe(withLive(ble(3000, read(office, -70)), Live{LocationID: dock, LeadDB: 20, RunnerUp: office}, dock))
+	require.Len(t, got, 1)
+	require.Equal(t, KindPosition, got[0].Kind)
+	require.Equal(t, dock, got[0].LocationID)
+
+	got = expire(h, h.arms[1], 63_000) // the office: not the live room
+	require.Len(t, got, 1, "nothing is heard any more")
+	assert.Equal(t, KindNotHeard, got[0].Kind)
+	assert.Equal(t, dock, got[0].LocationID, "the last live room")
+	assert.Equal(t, at(3000), *got[0].LastHeardAt)
+	assert.Equal(t, KindNotHeard, h.st.snapshot()[0].Kind)
+}
+
+// shortDockAgeOut is a harness whose dock has a presence output's 2 s age-out.
+func shortDockAgeOut() (*harness, func(Observation) []Record) {
+	h := newHarness()
+	tune := func(r ObservedRead) Tuning {
+		t := h.tune
+		if *r.LocationID == dock {
+			t.AgeOut = 2 * time.Second
+		}
+		return t
+	}
+	return h, func(obs Observation) []Record {
+		obs.OrgID = tOrg
+		return h.st.observe(obs, tune)
+	}
+}
+
+// With different age-outs, the location that expires last is not always the
+// one heard last; not heard names the newest read anywhere.
+func TestLive_NotHeardCarriesTheLastReadAnywhere(t *testing.T) {
+	h, observe := shortDockAgeOut()
+
+	observe(withLive(ble(0, read(dock, -50)), Live{LocationID: dock, LeadDB: 8}, dock))
+	got := expire(h, h.arms[0], 2000)
+	require.Len(t, got, 1)
+	require.Equal(t, KindNotHeard, got[0].Kind)
+
+	// Office is heard; the arbiter's window still holds the dock's reads.
+	got = observe(withLive(ble(3000, read(office, -70)), Live{LocationID: dock, LeadDB: 20, RunnerUp: office}, dock))
+	require.Len(t, got, 1)
+	require.Equal(t, KindPosition, got[0].Kind)
+	require.Equal(t, dock, got[0].LocationID)
+
+	// The dock is heard once more, then ages out (2 s) long before the office
+	// (60 s): the office entry is the one that expires last, but the dock was
+	// heard more recently.
+	observe(withLive(ble(10_000, read(dock, -50)), Live{LocationID: dock, LeadDB: 20, RunnerUp: office}, dock))
+	got = expire(h, h.arms[2], 12_000)
+	require.Len(t, got, 1)
+	assert.Equal(t, office, got[0].LocationID, "the live room aged out; the office is still heard")
+
+	got = expire(h, h.arms[1], 63_000)
+	require.Len(t, got, 1, "nothing is heard any more")
+	assert.Equal(t, KindNotHeard, got[0].Kind)
+	assert.Equal(t, office, got[0].LocationID, "the last live room")
+	assert.Equal(t, at(10_000), *got[0].LastHeardAt, "the dock was heard last, though the office expired last")
+	assert.Equal(t, KindNotHeard, h.st.snapshot()[0].Kind)
+}
+
 func TestLive_StaleTimerIsANoOp(t *testing.T) {
 	h := newHarness()
 	h.observe(withLive(ble(0, read(dock, -60)), Live{LocationID: dock, LeadDB: 8}, dock))

@@ -9,7 +9,7 @@ const (
 	// KindPosition: where the asset is now.
 	KindPosition Kind = "position"
 	// KindNotHeard: the asset has aged out of every location; LocationID is the
-	// last live room and LastHeardAt when it was last heard there.
+	// last live room and LastHeardAt when it was last heard anywhere.
 	KindNotHeard Kind = "not_heard"
 )
 
