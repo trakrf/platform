@@ -50,6 +50,39 @@ func TestFeed_ThrottlesPerAssetAndKeepsTheLatest(t *testing.T) {
 	assert.Equal(t, []Record{pos(1, 100, 8)}, drain(ch), "quiet for a second: straight through")
 }
 
+// A room that flips and flips back inside one interval leaves the latest held
+// record identical to the last one sent: nothing changed for a subscriber, so
+// nothing is sent. Portal-centre capture, 2026-11-28 (three UHF tags between
+// two antennas, 5.5 min): 716 of the feed's 979 records, 73%, were such repeats.
+func TestFeed_SkipsAHeldRecordThatMatchesTheLastSent(t *testing.T) {
+	clk := newFakeClock()
+	f := NewFeed(clk, time.Second)
+	ch, cancel := f.Subscribe(1)
+	defer cancel()
+
+	f.Publish(pos(1, 100, 5))
+	f.Publish(pos(1, 100, 6))
+	f.Publish(pos(1, 100, 5)) // back where it was
+	assert.Len(t, drain(ch), 1)
+
+	clk.Advance(time.Second)
+	assert.Empty(t, drain(ch), "the held record matches what was sent")
+
+	f.Publish(pos(1, 100, 6))
+	assert.Equal(t, []Record{pos(1, 100, 6)}, drain(ch), "quiet since the last send, and a real change: straight through")
+
+	moved := pos(1, 100, 6)
+	moved.StoredLocationID = ip(6)
+	f.Publish(moved)
+	clk.Advance(time.Second)
+	assert.Equal(t, []Record{moved}, drain(ch), "a stored move is a change")
+
+	gone := Record{Kind: KindNotHeard, OrgID: 1, AssetID: 100, LocationID: 6, StoredLocationID: ip(6)}
+	f.Publish(gone)
+	clk.Advance(time.Second)
+	assert.Equal(t, []Record{gone}, drain(ch), "not heard is a change of kind")
+}
+
 func TestFeed_IsPerOrg_AndCancelUnsubscribes(t *testing.T) {
 	clk := newFakeClock()
 	f := NewFeed(clk, time.Second)

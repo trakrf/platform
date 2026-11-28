@@ -37,6 +37,7 @@ type Feed struct {
 	mu      sync.Mutex
 	subs    map[int]map[chan Record]struct{}
 	last    map[feedKey]time.Time
+	sent    map[feedKey]Record // the last record sent per asset
 	pending map[feedKey]Record
 }
 
@@ -47,6 +48,7 @@ func NewFeed(clock Clock, interval time.Duration) *Feed {
 		log:      zerolog.Nop(),
 		subs:     map[int]map[chan Record]struct{}{},
 		last:     map[feedKey]time.Time{},
+		sent:     map[feedKey]Record{},
 		pending:  map[feedKey]Record{},
 	}
 }
@@ -110,11 +112,27 @@ func (f *Feed) flush(k feedKey) {
 		return
 	}
 	delete(f.pending, k)
+	// The room flipped and flipped back while held: nothing changed for a
+	// subscriber. The interval is not restarted, so the next change goes
+	// straight through.
+	if prev, sent := f.sent[k]; sent && sameState(prev, rec) {
+		return
+	}
 	f.sendLocked(k, f.clock.Now(), rec)
+}
+
+// sameState reports whether two records say the same thing to a subscriber:
+// the same kind, live room, alternate and stored room. Confidence and times are
+// not a change; producers do not emit on them either.
+func sameState(a, b Record) bool {
+	return a.Kind == b.Kind && a.LocationID == b.LocationID &&
+		sameLoc(a.AlternateLocationID, b.AlternateLocationID) &&
+		sameLoc(a.StoredLocationID, b.StoredLocationID)
 }
 
 func (f *Feed) sendLocked(k feedKey, now time.Time, rec Record) {
 	f.last[k] = now
+	f.sent[k] = rec
 	ev := f.log.Info().
 		Int("org_id", rec.OrgID).Int("asset_id", rec.AssetID).
 		Str("kind", string(rec.Kind)).Str("source", string(rec.Source)).
@@ -139,6 +157,7 @@ func (f *Feed) sendLocked(k feedKey, now time.Time, rec Record) {
 			if now.Sub(t) >= f.interval {
 				if _, held := f.pending[key]; !held {
 					delete(f.last, key)
+					delete(f.sent, key)
 				}
 			}
 		}
