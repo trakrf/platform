@@ -107,7 +107,6 @@ type Level struct {
 	Mean      float64
 	ScanPoint int       // the scan point with that mean; ties go to the lower id
 	Last      time.Time // newest read of any of its scan points
-	Reads     int       // reads in the window across its counted scan points
 }
 
 // Levels returns each heard location's level at now. It does not prune.
@@ -130,7 +129,6 @@ func (s *Signal) Levels(now time.Time) map[int]Level {
 		if newest := in[len(in)-1].at; newest.After(cur.Last) {
 			cur.Last = newest
 		}
-		cur.Reads += len(in)
 		out[p.location] = cur
 	}
 	return out

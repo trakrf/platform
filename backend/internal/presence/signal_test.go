@@ -26,7 +26,6 @@ func TestSignal_LevelIsWindowMeanPerLocation(t *testing.T) {
 	assert.Equal(t, -55.0, lv[1].Mean)
 	assert.Equal(t, 11, lv[1].ScanPoint)
 	assert.Equal(t, at(1000), lv[1].Last)
-	assert.Equal(t, 2, lv[1].Reads)
 	assert.Equal(t, -70.0, lv[2].Mean)
 }
 
