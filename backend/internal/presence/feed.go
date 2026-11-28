@@ -3,6 +3,8 @@ package presence
 import (
 	"sync"
 	"time"
+
+	"github.com/rs/zerolog"
 )
 
 // subscriberBuffer bounds a subscriber's queue. A client that cannot keep up
@@ -30,6 +32,7 @@ type feedKey struct{ org, asset int }
 type Feed struct {
 	clock    Clock
 	interval time.Duration
+	log      zerolog.Logger // Nop unless WithLog
 
 	mu      sync.Mutex
 	subs    map[int]map[chan Record]struct{}
@@ -41,10 +44,20 @@ func NewFeed(clock Clock, interval time.Duration) *Feed {
 	return &Feed{
 		clock:    clock,
 		interval: interval,
+		log:      zerolog.Nop(),
 		subs:     map[int]map[chan Record]struct{}{},
 		last:     map[feedKey]time.Time{},
 		pending:  map[feedKey]Record{},
 	}
+}
+
+// WithLog logs every record the feed sends, at Info: one line per asset per
+// interval at most, and only on a change, so it is cheap. It is the record of
+// what a subscriber received and when, which a hand-timed walk is scored
+// against. Call it before use.
+func (f *Feed) WithLog(l zerolog.Logger) *Feed {
+	f.log = l
+	return f
 }
 
 // Subscribe registers for an org's records. cancel is idempotent; the channel
@@ -102,6 +115,18 @@ func (f *Feed) flush(k feedKey) {
 
 func (f *Feed) sendLocked(k feedKey, now time.Time, rec Record) {
 	f.last[k] = now
+	ev := f.log.Info().
+		Int("org_id", rec.OrgID).Int("asset_id", rec.AssetID).
+		Str("kind", string(rec.Kind)).Str("source", string(rec.Source)).
+		Int("location_id", rec.LocationID).Float64("confidence", rec.Confidence).
+		Time("observed_at", rec.ObservedAt)
+	if rec.AlternateLocationID != nil {
+		ev = ev.Int("alternate_location_id", *rec.AlternateLocationID)
+	}
+	if rec.StoredLocationID != nil {
+		ev = ev.Int("stored_location_id", *rec.StoredLocationID)
+	}
+	ev.Msg("live record sent")
 	for ch := range f.subs[k.org] {
 		select {
 		case ch <- rec:

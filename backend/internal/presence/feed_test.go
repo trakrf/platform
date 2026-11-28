@@ -1,10 +1,15 @@
 package presence
 
 import (
+	"bytes"
+	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func pos(org, asset, loc int) Record {
@@ -60,6 +65,35 @@ func TestFeed_IsPerOrg_AndCancelUnsubscribes(t *testing.T) {
 	cancel1() // idempotent
 	f.Publish(pos(1, 300, 5))
 	assert.Empty(t, drain(ch1))
+}
+
+// Every record that leaves the throttle is logged once, at Info: what a map
+// subscriber received and when, so a hand-timed walk can be scored.
+func TestFeed_LogsEachSentRecord(t *testing.T) {
+	clk := newFakeClock()
+	var buf bytes.Buffer
+	f := NewFeed(clk, time.Second).WithLog(zerolog.New(&buf))
+
+	alt := 6
+	rec := pos(1, 100, 5)
+	rec.AlternateLocationID, rec.Confidence, rec.Source, rec.ObservedAt = &alt, 0.25, SourceRSSIArbiter, at(0)
+	f.Publish(rec)
+	f.Publish(pos(1, 100, 7)) // held by the throttle: not sent, not logged
+
+	lines := strings.Split(strings.TrimSpace(buf.String()), "\n")
+	require.Len(t, lines, 1)
+	var m map[string]any
+	require.NoError(t, json.Unmarshal([]byte(lines[0]), &m))
+	assert.Equal(t, "info", m["level"])
+	assert.Equal(t, "live record sent", m["message"])
+	assert.EqualValues(t, 100, m["asset_id"])
+	assert.EqualValues(t, 5, m["location_id"])
+	assert.EqualValues(t, 6, m["alternate_location_id"])
+	assert.Equal(t, "rssi_arbiter", m["source"])
+	assert.Equal(t, "position", m["kind"])
+
+	clk.Advance(time.Second)
+	assert.Contains(t, buf.String(), `"location_id":7`, "the held record is logged when it is sent")
 }
 
 func TestFeed_SlowSubscriberDropsInsteadOfBlocking(t *testing.T) {

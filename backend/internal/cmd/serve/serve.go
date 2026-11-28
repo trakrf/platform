@@ -307,7 +307,7 @@ func Run(ctx context.Context, info buildinfo.Info, frontendFS fs.FS) error {
 		subscriber.SetArbiter(arbStage, arbCfg)
 		presenceEngine := presence.NewEngine(presence.EngineConfig{System: presenceSystem},
 			presenceTuning, presence.StoredFromReports{Lister: store},
-			presence.NewFeed(presence.RealClock{}, time.Second), log)
+			presence.NewFeed(presence.RealClock{}, time.Second).WithLog(log.With().Str("component", "presence").Logger()), log)
 		defer presenceEngine.Stop() // after the subscriber stops: defers run last-first
 		subscriber.SetPresence(presenceEngine)
 		if err := subscriber.Start(); err != nil {
