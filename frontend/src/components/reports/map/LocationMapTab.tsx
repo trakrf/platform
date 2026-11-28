@@ -19,13 +19,15 @@ import type { MapPin } from '@/types/locationMaps';
 import { LocationMapCanvas, type MapMarker } from './LocationMapCanvas';
 import { MapOccupantsPanel } from './MapOccupantsPanel';
 import { PdfPagePicker } from './PdfPagePicker';
-import { isPdf, openPdf, PDF_TYPE, rasterizeToFit, type PdfDocument } from './pdfToMapImage';
+import { isPdf, openPdf, PDF_TYPE, rasterizeToFit, shrinkImage, type PdfDocument } from './pdfToMapImage';
 import { descendantsOf, filterPresence, type OccupantKind } from './mapPresence';
 import { useLocationMapData } from './useLocationMapData';
 
 const ADMIN_ROLES = ['owner', 'admin'];
 /** A PDF is rasterised in the browser; this only bounds what we try to open. */
 const MAX_PDF_BYTES = 50 * 1024 * 1024;
+/** An image over 5 MB is re-encoded smaller in the browser; this bounds what we try. */
+const MAX_IMAGE_INPUT_BYTES = 50 * 1024 * 1024;
 const SEEN_WITHIN_OPTIONS = [
   { label: 'Seen in last 5 min', value: 300 },
   { label: 'Seen in last 15 min', value: 900 },
@@ -191,12 +193,34 @@ export function LocationMapTab() {
       toast.error('Use a PNG, JPEG, WebP or PDF file');
       return;
     }
-    if (file.size > MAX_MAP_IMAGE_BYTES) {
-      toast.error('Image must be 5 MB or smaller');
+    if (file.size > MAX_IMAGE_INPUT_BYTES) {
+      toast.error('Image must be 50 MB or smaller');
       return;
     }
-    void run('Upload', () => saveImage(selectedId, file));
+    void run('Upload', async () => saveImage(selectedId, await shrinkImage(file, MAX_MAP_IMAGE_BYTES)));
   };
+
+  // Ctrl+V a screenshot onto the map. Always on for an admin with a location
+  // chosen, except while editing pins or picking a PDF page, or when typing
+  // in a field. A paste over an existing image asks first.
+  const uploadRef = useRef(upload);
+  uploadRef.current = upload;
+  const pasteReady = canEdit && selectedId != null && !editing && !pdf && !busy;
+  const hasImage = map != null;
+  useEffect(() => {
+    if (!pasteReady) return;
+    const onPaste = (e: ClipboardEvent) => {
+      const target = e.target;
+      if (target instanceof Element && target.closest('input, textarea, [contenteditable="true"]')) return;
+      const file = Array.from(e.clipboardData?.files ?? []).find((f) => f.type.startsWith('image/'));
+      if (!file) return;
+      e.preventDefault();
+      if (hasImage && !window.confirm('Replace this map image with the pasted image?')) return;
+      uploadRef.current(file);
+    };
+    window.addEventListener('paste', onPaste);
+    return () => window.removeEventListener('paste', onPaste);
+  }, [pasteReady, hasImage]);
 
   const removeMap = () => {
     if (selectedId == null || !window.confirm('Remove this map and all its pins? The locations stay.')) return;
@@ -372,7 +396,7 @@ export function LocationMapTab() {
         <div className="rounded-lg border border-dashed border-gray-300 dark:border-gray-700 p-8 text-center text-gray-500 dark:text-gray-400 space-y-3">
           <p>
             {canEdit
-              ? `Upload a floor plan or site image for ${nameOf.get(selectedId) ?? 'this location'} (a PDF, or a PNG, JPEG or WebP up to 5 MB).`
+              ? `Upload a floor plan or site image for ${nameOf.get(selectedId) ?? 'this location'} (PNG, JPEG, WebP or PDF), or paste a screenshot here with Ctrl+V or ⌘V.`
               : 'This location has no map yet.'}
           </p>
           {canEdit && (

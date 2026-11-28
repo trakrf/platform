@@ -35,7 +35,7 @@ export type RenderPage = (page: number, longEdge: number) => Promise<Blob>;
 
 export class PdfTooLargeError extends Error {
   constructor() {
-    super('This PDF page is too detailed to fit in 5 MB, even at a reduced size. Export it as a PNG or JPEG instead.');
+    super('This image is too detailed to fit in 5 MB, even at a reduced size.');
     this.name = 'PdfTooLargeError';
   }
 }
@@ -75,6 +75,33 @@ async function encode(canvas: HTMLCanvasElement): Promise<Blob> {
   const jpeg = await canvasToBlob(canvas, 'image/jpeg');
   if (jpeg) return jpeg;
   throw new Error('This browser could not convert the PDF page to an image');
+}
+
+/**
+ * An image over the upload limit (a full-screen Retina screenshot is often
+ * 5–10 MB as PNG) is re-encoded through the same size steps as a PDF page,
+ * never scaled up. An image already under the limit goes up untouched.
+ */
+export async function shrinkImage(file: File, maxBytes: number): Promise<File> {
+  if (file.size <= maxBytes) return file;
+  const bitmap = await createImageBitmap(file);
+  try {
+    const render: RenderPage = async (_page, longEdge) => {
+      const scale = Math.min(1, scaleForLongEdge(bitmap.width, bitmap.height, longEdge));
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.round(bitmap.width * scale);
+      canvas.height = Math.round(bitmap.height * scale);
+      const ctx = canvas.getContext('2d');
+      if (!ctx) throw new Error('This browser could not resize the image');
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+      return encode(canvas);
+    };
+    return await rasterizeToFit(render, 1, maxBytes, file.name.replace(/\.[^.]+$/, '') || 'map');
+  } finally {
+    bitmap.close();
+  }
 }
 
 export async function openPdf(file: Blob): Promise<PdfDocument> {

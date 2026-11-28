@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { isPdf, PdfTooLargeError, rasterizeToFit, RASTER_LONG_EDGES, scaleForLongEdge } from './pdfToMapImage';
+import { isPdf, PdfTooLargeError, rasterizeToFit, RASTER_LONG_EDGES, scaleForLongEdge, shrinkImage } from './pdfToMapImage';
 
 const blobOf = (bytes: number, type = 'image/webp') => new Blob([new Uint8Array(bytes)], { type });
 
@@ -15,6 +15,13 @@ describe('scaleForLongEdge', () => {
   it('scales the longer side to the target, landscape or portrait', () => {
     expect(scaleForLongEdge(1000, 500, 3000)).toBe(3);
     expect(scaleForLongEdge(612, 792, 1584)).toBe(2);
+  });
+});
+
+describe('shrinkImage', () => {
+  it('passes an image already under the limit through untouched', async () => {
+    const file = new File(['\x89PNG'], 'plan.png', { type: 'image/png' });
+    await expect(shrinkImage(file, 1000)).resolves.toBe(file);
   });
 });
 

@@ -51,10 +51,11 @@ const presence: MapPresence = {
   unplaced: [],
 };
 
-const pdf = vi.hoisted(() => ({ openPdf: vi.fn() }));
+const pdf = vi.hoisted(() => ({ openPdf: vi.fn(), shrinkImage: vi.fn() }));
 vi.mock('./pdfToMapImage', async (orig) => ({
   ...(await orig<typeof import('./pdfToMapImage')>()),
   openPdf: pdf.openPdf,
+  shrinkImage: pdf.shrinkImage,
 }));
 
 import { LocationMapTab } from './LocationMapTab';
@@ -84,6 +85,7 @@ const pdfFile = () => new File(['%PDF-1.7'], 'Floor 2.pdf', { type: 'application
 
 beforeEach(() => {
   vi.clearAllMocks();
+  pdf.shrinkImage.mockImplementation(async (f: File) => f);
   role.current = 'viewer';
   globalThis.URL.createObjectURL = vi.fn(() => 'blob:map');
   globalThis.URL.revokeObjectURL = vi.fn();
@@ -182,6 +184,66 @@ describe('LocationMapTab', () => {
           { location_id: 4, x_pct: 70, y_pct: 60 },
         ]),
       );
+    });
+  });
+
+  describe('pasting a screenshot', () => {
+    const paste = (files: File[]) => fireEvent.paste(window, { clipboardData: { files } });
+    const shot = () => new File(['\x89PNG'], 'image.png', { type: 'image/png' });
+
+    it('uploads a pasted image on a map with no image yet', async () => {
+      await adminOnEmptyMap();
+      paste([shot()]);
+      await waitFor(() => expect(api.putImage).toHaveBeenCalledTimes(1));
+      expect((api.putImage.mock.calls[0][1] as File).type).toBe('image/png');
+    });
+
+    it('asks before a paste replaces an existing image', async () => {
+      role.current = 'admin';
+      const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+      render(<LocationMapTab />);
+      await screen.findByTestId('location-map-edit');
+      paste([shot()]);
+      expect(confirm).toHaveBeenCalled();
+      expect(api.putImage).not.toHaveBeenCalled();
+      confirm.mockRestore();
+    });
+
+    it('ignores a paste from a viewer', async () => {
+      render(<LocationMapTab />);
+      await screen.findByTestId('location-map-pin-3-people');
+      paste([shot()]);
+      expect(api.putImage).not.toHaveBeenCalled();
+    });
+
+    it('ignores a paste with no image in it', async () => {
+      await adminOnEmptyMap();
+      paste([new File(['hello'], 'note.txt', { type: 'text/plain' })]);
+      expect(api.putImage).not.toHaveBeenCalled();
+    });
+
+    it('ignores a paste into the search box', async () => {
+      role.current = 'admin';
+      render(<LocationMapTab />);
+      const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+      const search = await screen.findByTestId('location-map-search');
+      fireEvent.paste(search, { clipboardData: { files: [shot()] } });
+      expect(confirm).not.toHaveBeenCalled();
+      expect(api.putImage).not.toHaveBeenCalled();
+      confirm.mockRestore();
+    });
+  });
+
+  describe('large images', () => {
+    it('shrinks an image over 5 MB before uploading it', async () => {
+      const small = new File(['x'], 'big.webp', { type: 'image/webp' });
+      pdf.shrinkImage.mockResolvedValue(small);
+      await adminOnEmptyMap();
+      const big = new File(['\x89PNG'], 'big.png', { type: 'image/png' });
+      Object.defineProperty(big, 'size', { value: 8 * 1024 * 1024 });
+      pickFile(big);
+      await waitFor(() => expect(api.putImage).toHaveBeenCalledWith(1, small));
+      expect(pdf.shrinkImage).toHaveBeenCalledWith(big, 5 * 1024 * 1024);
     });
   });
 
