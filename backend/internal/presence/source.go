@@ -16,19 +16,19 @@ import (
 // the scan transaction, so a stalled lookup must not hold it open.
 const lookupTimeout = 2 * time.Second
 
-// sourceStore is the storage surface Source needs; *storage.Storage satisfies it.
+// sourceStore is the storage surface TuningSource needs; *storage.Storage satisfies it.
 type sourceStore interface {
 	GetOrganizationByID(ctx context.Context, id int) (*organization.Organization, error)
 	ListOutputDevicesForLocation(ctx context.Context, orgID, locationID int) ([]outputdevice.OutputDevice, error)
 	GetOrgGeofenceDefaults(ctx context.Context, orgID int) (organization.GeofenceDefaults, error)
 }
 
-// Source reads the org and location tiers from the database, cached for a TTL:
+// TuningSource reads the org and location tiers from the database, cached for a TTL:
 // a tuning change reaches the layer within that long. A failed lookup keeps the
 // last good value (or, with none, leaves the tier empty so the lower tiers
 // apply), is logged, and is not retried until the TTL passes. It never fails a
 // scan. Safe for concurrent use.
-type Source struct {
+type TuningSource struct {
 	store sourceStore
 	ttl   time.Duration
 	geo   geofence.Config
@@ -45,8 +45,8 @@ type cached[T any] struct {
 	expires time.Time
 }
 
-func NewSource(store sourceStore, ttl time.Duration, log *zerolog.Logger) *Source {
-	return &Source{
+func NewTuningSource(store sourceStore, ttl time.Duration, log *zerolog.Logger) *TuningSource {
+	return &TuningSource{
 		store: store,
 		ttl:   ttl,
 		geo:   geofence.DefaultConfig(),
@@ -58,22 +58,22 @@ func NewSource(store sourceStore, ttl time.Duration, log *zerolog.Logger) *Sourc
 }
 
 // Org returns the org tier: organizations.metadata.presence_defaults.
-func (s *Source) Org(ctx context.Context, orgID int) Overrides {
-	return lookup(s, s.orgs, orgID, func(ctx context.Context) (Overrides, error) {
+func (s *TuningSource) Org(ctx context.Context, orgID int) Overrides {
+	return lookup(ctx, s, s.orgs, orgID, "org", func(ctx context.Context) (Overrides, error) {
 		org, err := s.store.GetOrganizationByID(ctx, orgID)
 		if err != nil || org == nil {
 			return Overrides{}, err
 		}
 		return OverridesFromMetadata(org.Metadata), nil
-	}, ctx, "org")
+	})
 }
 
 // LocationAgeOut returns the location tier: the longest resolved age-out of
 // the presence-mode outputs bound to the location (geofence's own tiers), so
 // the live map and the alarm agree on when someone left. Nil when the location
 // has none; egress outputs have no notion of departure and do not count.
-func (s *Source) LocationAgeOut(ctx context.Context, orgID, locationID int) *time.Duration {
-	return lookup(s, s.locs, [2]int{orgID, locationID}, func(ctx context.Context) (*time.Duration, error) {
+func (s *TuningSource) LocationAgeOut(ctx context.Context, orgID, locationID int) *time.Duration {
+	return lookup(ctx, s, s.locs, [2]int{orgID, locationID}, "location", func(ctx context.Context) (*time.Duration, error) {
 		devs, err := s.store.ListOutputDevicesForLocation(ctx, orgID, locationID)
 		if err != nil || len(devs) == 0 {
 			return nil, err
@@ -93,10 +93,10 @@ func (s *Source) LocationAgeOut(ctx context.Context, orgID, locationID int) *tim
 			}
 		}
 		return longest, nil
-	}, ctx, "location")
+	})
 }
 
-func lookup[K comparable, T any](s *Source, cache map[K]cached[T], key K, load func(context.Context) (T, error), ctx context.Context, tier string) T {
+func lookup[K comparable, T any](ctx context.Context, s *TuningSource, cache map[K]cached[T], key K, tier string, load func(context.Context) (T, error)) T {
 	now := s.now()
 	s.mu.Lock()
 	c, ok := cache[key]

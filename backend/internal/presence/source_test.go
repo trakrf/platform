@@ -50,10 +50,10 @@ type manualNow struct{ t time.Time }
 
 func (m *manualNow) now() time.Time { return m.t }
 
-func newTestSource(store *fakeSourceStore) (*Source, *manualNow) {
+func newTestSource(store *fakeSourceStore) (*TuningSource, *manualNow) {
 	clk := &manualNow{t: t0}
 	log := zerolog.Nop()
-	s := NewSource(store, 30*time.Second, &log)
+	s := NewTuningSource(store, 30*time.Second, &log)
 	s.now = clk.now
 	return s, clk
 }
