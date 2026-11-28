@@ -64,11 +64,18 @@ against the capture, that rule switched two of the four tags 15 and 22 times in
 
 ## Consequences
 
-- Fixed RFID readers keep the ordinary path. Enabling arbitration for them is
-  a config change, but it needs its own soak and two answers first: how it
-  interacts with `crossing`, which already decides From/To at multi-antenna
-  gates, and whether one margin fits RSSI that is not comparable across
-  readers and antennas.
+- **The problem is not BLE's.** Any technology with overlapping read points
+  has the same race, fixed RFID readers included. The default is BLE-only
+  because BLE gateways are what was soaked, so fixed readers keep the ordinary
+  path for now. Two questions come first, and both belong to one shared
+  presence engine rather than to this arbiter and `crossing` separately:
+  - which decision owns a move when a reader's antennas could feed both
+    arbitration and `crossing` (which already decides From/To at
+    multi-antenna gates);
+  - whether one margin fits RSSI from different hardware. Hardware that reads
+    consistently higher or lower needs a per-read-point offset, not a
+    different margin. This applies to mixed BLE gateway models too: every
+    capture so far comes from three identical GL-S10s.
 - A badge that leaves every room's strong coverage takes up to the silence
   (10 min) to be stored elsewhere. Rooms that each have a gateway are handled
   by rule 2 within seconds.
