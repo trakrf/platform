@@ -119,6 +119,9 @@ type ResolvedRead struct {
 	// Move is the location change the arbitrated row recorded, on at most one
 	// read per asset per message. Nil when the stored location did not change.
 	Move *ArbitratedMove
+	// PresenceTuning is the scan point's presence tier,
+	// scan_points.metadata.presence (ADR 0028): raw JSON, nil when unset.
+	PresenceTuning []byte
 }
 
 // ArbitratedMove is a change in an asset's stored location made by arbitration.
@@ -219,12 +222,13 @@ func resolveRead(ctx context.Context, tx pgx.Tx, orgID, scanDeviceID int, rd sca
 	}
 	var scanPointID int
 	var locationID *int
+	var presenceTuning []byte
 	err := tx.QueryRow(ctx,
-		`SELECT id, location_id
+		`SELECT id, location_id, metadata->'presence'
 		 FROM trakrf.scan_points
 		 WHERE org_id = $1 AND scan_device_id = $2 AND antenna_port = $3 AND deleted_at IS NULL`,
 		orgID, scanDeviceID, antennaPort,
-	).Scan(&scanPointID, &locationID)
+	).Scan(&scanPointID, &locationID, &presenceTuning)
 	if errors.Is(err, pgx.ErrNoRows) {
 		dropped["no_scan_point"]++
 		return ResolvedRead{}, false, nil
@@ -256,6 +260,7 @@ func resolveRead(ctx context.Context, tx pgx.Tx, orgID, scanDeviceID int, rd sca
 		EPC:             rd.EPC,
 		RSSI:            rd.RSSI,
 		ReaderTimestamp: rd.ReaderTimestamp,
+		PresenceTuning:  presenceTuning,
 	}, true, nil
 }
 

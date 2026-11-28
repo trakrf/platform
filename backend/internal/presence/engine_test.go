@@ -167,18 +167,22 @@ func TestEngine_OverflowDropsTheOldestObservations(t *testing.T) {
 func TestEngine_SnapshotIsNeverDroppedByAFullMailbox(t *testing.T) {
 	release := make(chan struct{})
 	e, _, _ := newTestEngine(t, &stubTuner{block: map[int]chan struct{}{1: release}}, stubStored{}, 1)
-	for asset := 100; asset < 105; asset++ {
-		e.Observe(fixedObs(1, asset, 5, 0))
+	e.Observe(fixedObs(1, 100, 5, 0)) // taken by the actor, which blocks on it
+	require.Eventually(t, func() bool { return e.actor(1).queued() == 0 }, time.Second, time.Millisecond)
+	for asset := 101; asset < 105; asset++ {
+		e.Observe(fixedObs(1, asset, 5, 0)) // the mailbox is full from here on
 	}
 	done := make(chan []Record)
 	go func() {
-		recs, _ := e.Snapshot(context.Background(), 1)
+		recs, err := e.Snapshot(context.Background(), 1)
+		assert.NoError(t, err)
 		done <- recs
 	}()
 	close(release)
 	select {
 	case recs := <-done:
-		assert.NotEmpty(t, recs)
+		require.NotEmpty(t, recs)
+		assert.Equal(t, 100, recs[0].AssetID, "control runs as soon as the observation in hand is done")
 	case <-time.After(2 * time.Second):
 		t.Fatal("snapshot never answered")
 	}
