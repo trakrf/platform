@@ -2,7 +2,7 @@
 
 Date: 2026-11-28
 Status: Proposed
-Tracking: TRA-1369, TRA-1415, TRA-1414, TRA-1402, TRA-1118
+Tracking: TRA-1369, TRA-1415, TRA-1420, TRA-1414, TRA-1402, TRA-1118
 
 ## Context
 
@@ -14,21 +14,22 @@ Four parts of the backend read the same RF reads, and each has its own idea of
 - crossing: a 5 s window, a 30 s gap and at least 2 reads;
 - geofence: an RSSI threshold and an age-out, tuned per output → org → system
   (`geofence.Resolve`);
-- the location map (TRA-1402), which needs a live position and would
+- the location map, which needs a live position and would
   otherwise grow a fourth age-out.
 
 Kept apart, they disagree in front of a customer. The map can show someone in
 the Dock while the Dock alarm has just aged out, or an alarm can fire on a room
 the map shows as empty.
 
-Stored location is too slow for the map. ADR 0005 and TRA-1118 store one row
-per asset per minute, and ADR 0027 makes that row deliberately strict: a walker
-is stored within about 4 s of arriving (worst 8.8 s), but a still badge at a
-room boundary still moves about six times an hour, and TRA-1414 will make stored
-history wait for a stay (30–60 s). A map that polls stored location trails a
-walker by that much. TRA-1118 rejected a configurable bucket size "until
-someone asks"; people tracking is that ask, and this ADR answers it without
-changing the bucket.
+Stored location is too slow for the map. ADR 0005 and the minute-granularity
+work store one row per asset per minute, and ADR 0027 makes that row
+deliberately strict: a walker is stored within about 4 s of arriving (worst
+8.8 s), but a still badge at a room boundary still moves about six times an
+hour, and stays-not-passes will make stored history wait for a stay (30–60 s).
+A map that polls stored location trails a walker by that much. The
+minute-granularity work rejected a configurable bucket size "until someone
+asks"; people tracking is that ask, and this ADR answers it without changing
+the bucket.
 
 ## Decision
 
@@ -44,7 +45,7 @@ changing the bucket.
    the layer, with its own rules:
    - **Live map:** the live room, its confidence and its age-out.
    - **Stored history:** margin, dwell and the return rule (ADR 0027); later,
-     stays rather than passes (TRA-1414). It stays minute-granular.
+     stays rather than passes. It stays minute-granular.
    - **Crossing:** fade and grow at a gate.
    - **Alarms:** raw per-location presence, **never the arbitrated room**. A
      person who passes a door in 2 s must trip an egress alarm, and a dwell
@@ -94,7 +95,7 @@ changing the bucket.
 
    | Machine, keyed by | States | Transitions emit |
    |---|---|---|
-   | asset × location (heard) | unheard → heard → aged out | presence ON/OFF (TRA-1415), not-heard |
+   | asset × location (heard) | unheard → heard → aged out | presence ON/OFF (once geofence moves on), not-heard |
    | asset (live room) | unplaced → in room L (confidence) | live records |
    | asset (stored room) | at L → pending L′ → at L′ | stored move → webhooks, notifications |
    | output device | idle → on → refreshing → off | GPO drives, alarm rows |
@@ -144,7 +145,7 @@ changing the bucket.
    portal move reseeds the stored-room machine, the way a seed does after a
    restart, so a weak zone read on the far side cannot move the asset straight
    back; a replay fixture covers that hand-over. Until crossing moves onto the
-   layer (TRA-1415), the role is implied by device type
+   layer, the role is implied by device type
    (`ARBITRATION_DEVICE_TYPES`).
 
 8. **The live feed carries position records, not room changes.** One record
@@ -173,8 +174,8 @@ changing the bucket.
 ## Consequences
 
 - **Responsiveness comes from the live tier; stored history stays strict and
-  minute-granular.** Options 1 and 2 of TRA-1369 (a configurable bucket,
-  change-based storage) are not taken: parked-asset storage cost is
+  minute-granular.** A configurable bucket size and change-based storage are
+  not taken: parked-asset storage cost is
   unchanged, and the minute bucket keeps its free debounce of movement events.
   History cannot replay a fast walk at second resolution; that is accepted.
 - Fixed readers go through the same layer. Without arbitration each read
@@ -188,7 +189,7 @@ changing the bucket.
   returns within about one window of the asset being heard.
 - The arbiter's per-asset levels and the live room are computed from one
   `Signal` in one `Evaluate`, so they cannot disagree. Geofence and crossing
-  still keep their own windows until TRA-1415 moves them onto the layer; there
+  still keep their own windows until they move onto the layer; there
   the alarm guarantees above must hold, verified on a CS463 bench.
 - The live age-out reads output and org tuning through a short cache (30 s),
   so a tuning change reaches the map within that long. A failed lookup keeps
