@@ -13,8 +13,6 @@ var t0 = time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
 
 func at(ms int) time.Time { return t0.Add(time.Duration(ms) * time.Millisecond) }
 
-func ip(v int) *int { return &v }
-
 var win10 = SignalTuning{Window: 10 * time.Second}
 
 func TestSignal_LevelIsWindowMeanPerLocation(t *testing.T) {
