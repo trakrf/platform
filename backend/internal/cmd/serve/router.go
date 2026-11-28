@@ -68,6 +68,7 @@ func setupRouter(
 	webhooksHandler *webhookshandler.Handler,
 	testHandler *testhandler.Handler,
 	notificationRecipientsHandler *notificationrecipientshandler.Handler,
+	locationMapsHandler *locationmapshandler.Handler,
 	store *storage.Storage,
 	notificationRuntimes ...notification.RouteRegistrar,
 ) *chi.Mux {
@@ -239,9 +240,8 @@ func setupRouter(
 		// locations below it, live presence per pinned zone). Internal, and
 		// deliberately NOT capability-gated: a map is another view of the
 		// location and current-location base every org has. Reads open to any
-		// member; writes are paid mutations and admin-only. Built here rather
-		// than passed in because it needs nothing but the store.
-		locationmapshandler.NewHandler(store).RegisterRoutes(r, paidGate, middleware.RequireCurrentOrgRole(store, models.RoleAdmin))
+		// member; writes are paid mutations and admin-only.
+		locationMapsHandler.RegisterRoutes(r, paidGate, middleware.RequireCurrentOrgRole(store, models.RoleAdmin))
 
 		r.Get("/swagger/openapi.internal.json", swaggerspec.ServeJSON)
 		r.Get("/swagger/openapi.internal.yaml", swaggerspec.ServeYAML)

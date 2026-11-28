@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor, fireEvent } from '@testing-library/react';
-import type { MapPresence } from '@/types/locationMaps';
+import { render, screen, waitFor, fireEvent, act } from '@testing-library/react';
+import type { LiveRecord } from '@/types/locationMaps';
+import type { MapStreamFrame } from '@/lib/api/locationMaps';
 
 const api = vi.hoisted(() => ({
   list: vi.fn(),
@@ -9,12 +10,19 @@ const api = vi.hoisted(() => ({
   putImage: vi.fn(),
   putPins: vi.fn(),
   remove: vi.fn(),
-  presence: vi.fn(),
+}));
+
+/** The open map stream: the test pushes frames through it. */
+const stream = vi.hoisted(() => ({
+  open: vi.fn(),
+  onFrames: null as null | ((f: MapStreamFrame[]) => void),
+  close: vi.fn(),
 }));
 
 vi.mock('@/lib/api/locationMaps', async (orig) => ({
   ...(await orig<typeof import('@/lib/api/locationMaps')>()),
   locationMapsApi: api,
+  openLocationMapStream: stream.open,
 }));
 
 const role = vi.hoisted(() => ({ current: 'viewer' as string }));
@@ -32,24 +40,27 @@ vi.mock('@/hooks/locations/useLocations', () => ({
   }),
 }));
 
-const presence: MapPresence = {
-  map_location_id: 1,
-  generated_at: new Date().toISOString(),
-  zones: [
-    {
-      location_id: 3,
-      name: 'Office',
-      x_pct: 20,
-      y_pct: 30,
-      occupants: [
-        { asset_id: 10, name: 'Alice', external_key: 'B1', is_person: true, location_id: 3, location_name: 'Office', last_seen: new Date().toISOString() },
-        { asset_id: 11, name: 'Laptop cart', external_key: 'A1', is_person: false, location_id: 3, location_name: 'Office', last_seen: new Date().toISOString() },
-      ],
-    },
-    { location_id: 4, name: 'Dock', x_pct: 70, y_pct: 60, occupants: [] },
-  ],
-  unplaced: [],
+const rec = (asset_id: number, name: string, is_person: boolean, over: Partial<LiveRecord> = {}): LiveRecord => ({
+  kind: 'position',
+  asset_id,
+  observed_at: new Date().toISOString(),
+  source: 'rssi_arbiter',
+  location_id: 3,
+  confidence: 1,
+  stored_location_id: 3,
+  name,
+  external_key: `K${asset_id}`,
+  is_person,
+  ...over,
+});
+
+const snapshot: MapStreamFrame = {
+  type: 'snapshot',
+  records: [rec(10, 'Alice', true), rec(11, 'Laptop cart', false)],
 };
+
+/** Push frames down the open stream. */
+const push = (...frames: MapStreamFrame[]) => act(() => stream.onFrames!(frames));
 
 const pdf = vi.hoisted(() => ({ openPdf: vi.fn(), shrinkImage: vi.fn() }));
 vi.mock('./pdfToMapImage', async (orig) => ({
@@ -99,22 +110,69 @@ beforeEach(() => {
     },
   });
   api.getImageBlob.mockResolvedValue({ data: new Blob(['x'], { type: 'image/png' }) });
-  api.presence.mockResolvedValue({ data: { data: presence } });
+  stream.onFrames = null;
+  stream.open.mockImplementation((opts: { onFrames: (f: MapStreamFrame[]) => void }) => {
+    stream.onFrames = opts.onFrames;
+    return { close: stream.close };
+  });
 });
+
+/** Render, wait for the stream to open, and send it the snapshot. */
+async function renderLive() {
+  render(<LocationMapTab />);
+  await waitFor(() => expect(stream.onFrames).not.toBeNull());
+  push(snapshot);
+}
 
 describe('LocationMapTab', () => {
   it('opens the first map and draws live counts at each pinned zone', async () => {
-    render(<LocationMapTab />);
+    await renderLive();
+    expect(stream.open).toHaveBeenCalledWith(expect.objectContaining({ locationId: 1 }));
     await waitFor(() => expect(screen.getByTestId('location-map-pin-3-people').textContent).toBe('1'));
     expect(screen.getByTestId('location-map-pin-3-assets').textContent).toBe('1');
     expect(screen.getByTestId('location-map-pin-4-people').textContent).toBe('0');
-    expect(api.presence).toHaveBeenCalledWith(1, 3600);
     expect(screen.getByTestId('location-map-occupant-10').textContent).toContain('Alice');
+    expect(screen.getByTestId('location-map-occupant-10').textContent).toContain('live');
     expect(screen.queryByTestId('location-map-edit')).toBeNull();
   });
 
+  it('moves an asset when a record arrives, and shades both rooms while uncertain', async () => {
+    await renderLive();
+    push({ type: 'record', record: rec(10, 'Alice', true, { location_id: 4, alternate_location_id: 3, confidence: 0.3 }) });
+    expect(screen.getByTestId('location-map-pin-4-people').textContent).toBe('1');
+    expect(screen.getByTestId('location-map-pin-3-people').textContent).toBe('0');
+    expect(screen.getByTitle(/^Dock:.*uncertain/)).toBeTruthy();
+    expect(screen.getByTitle(/^Office:.*uncertain/)).toBeTruthy();
+    push({ type: 'record', record: rec(10, 'Alice', true, { location_id: 4 }) });
+    expect(screen.queryByTitle(/uncertain/)).toBeNull();
+  });
+
+  it('fades a not-heard asset, then removes it', async () => {
+    await renderLive();
+    vi.useFakeTimers();
+    try {
+      push({ type: 'record', record: rec(11, 'Laptop cart', false, { kind: 'not_heard' }) });
+      expect(screen.getByTestId('location-map-occupant-11').dataset.fading).toBe('true');
+      act(() => vi.advanceTimersByTime(1000));
+      expect(screen.queryByTestId('location-map-occupant-11')).toBeNull();
+      expect(screen.getByTestId('location-map-pin-3-assets').textContent).toBe('0');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('closes the stream while editing pins and reopens it after', async () => {
+    role.current = 'admin';
+    await renderLive();
+    fireEvent.click(screen.getByTestId('location-map-edit'));
+    expect(stream.close).toHaveBeenCalled();
+    expect(stream.open).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByText('Cancel'));
+    await waitFor(() => expect(stream.open).toHaveBeenCalledTimes(2));
+  });
+
   it('filters to people only', async () => {
-    render(<LocationMapTab />);
+    await renderLive();
     await waitFor(() => screen.getByTestId('location-map-occupant-11'));
     fireEvent.change(screen.getByLabelText('Show'), { target: { value: 'people' } });
     expect(screen.queryByTestId('location-map-occupant-11')).toBeNull();

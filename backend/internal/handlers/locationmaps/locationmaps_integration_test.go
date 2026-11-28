@@ -14,11 +14,13 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/require"
 
 	"github.com/trakrf/platform/backend/internal/handlers/locationmaps"
 	"github.com/trakrf/platform/backend/internal/middleware"
 	"github.com/trakrf/platform/backend/internal/models/locationmap"
+	"github.com/trakrf/platform/backend/internal/presence"
 	"github.com/trakrf/platform/backend/internal/testutil"
 	"github.com/trakrf/platform/backend/internal/util/jwt"
 )
@@ -28,10 +30,11 @@ var pngImage = []byte("\x89PNG\r\n\x1a\nintegration-test-png")
 func passThrough(next http.Handler) http.Handler { return next }
 
 type fixture struct {
-	t     *testing.T
-	r     chi.Router
-	db    *testutil.TestDB
-	orgID int
+	t      *testing.T
+	r      chi.Router
+	db     *testutil.TestDB
+	orgID  int
+	engine *presence.Engine
 }
 
 func newFixture(t *testing.T) *fixture {
@@ -40,8 +43,13 @@ func newFixture(t *testing.T) *fixture {
 	orgID := testutil.CreateTestAccount(t, db.AdminPool)
 	r := chi.NewRouter()
 	r.Use(middleware.RequestID)
-	locationmaps.NewHandler(db.Store).RegisterRoutes(r, passThrough, passThrough)
-	return &fixture{t: t, r: r, db: db, orgID: orgID}
+	log := zerolog.Nop()
+	engine := presence.NewEngine(presence.EngineConfig{System: presence.System(10*time.Second, 6)},
+		presence.NewTuningSource(db.Store, time.Minute, &log), presence.StoredFromReports{Lister: db.Store},
+		presence.NewFeed(presence.RealClock{}, 0), &log)
+	t.Cleanup(engine.Stop)
+	locationmaps.NewHandler(db.Store, engine).RegisterRoutes(r, passThrough, passThrough)
+	return &fixture{t: t, r: r, db: db, orgID: orgID, engine: engine}
 }
 
 func (f *fixture) do(method, path string, body any, hdr map[string]string) *httptest.ResponseRecorder {
@@ -172,82 +180,4 @@ func TestLocationMaps_Pins(t *testing.T) {
 	require.Equal(t, http.StatusOK, rr.Code)
 	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &got))
 	require.Empty(t, got.Data.Pins, "empty list clears the pins")
-}
-
-func TestLocationMaps_Presence(t *testing.T) {
-	f := newFixture(t)
-	ctx := context.Background()
-	site := f.location("SITE", nil)
-	roomA := f.location("ROOM-A", &site)
-	cupboard := f.location("CUPBOARD", &roomA)
-	roomB := f.location("ROOM-B", &site)
-	hall := f.location("HALL", &site)
-	f.uploadPNG(site)
-	rr := f.do(http.MethodPut, fmt.Sprintf("/api/v1/location-maps/%d/pins", site), map[string]any{"pins": []locationmap.Pin{
-		{LocationID: roomA, XPct: 20, YPct: 20}, {LocationID: roomB, XPct: 80, YPct: 20},
-	}}, nil)
-	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
-
-	badge := testutil.CreateTestAsset(t, f.db.AdminPool, f.orgID, "BADGE-1")
-	_, err := f.db.AdminPool.Exec(ctx, `UPDATE trakrf.assets SET metadata = '{"person": "true"}' WHERE id = $1`, badge.ID)
-	require.NoError(t, err)
-	pallet := testutil.CreateTestAsset(t, f.db.AdminPool, f.orgID, "PALLET-1")
-	stale := testutil.CreateTestAsset(t, f.db.AdminPool, f.orgID, "STALE-1")
-	wanderer := testutil.CreateTestAsset(t, f.db.AdminPool, f.orgID, "HALL-1")
-
-	scan := func(assetID, locID int, at time.Time) {
-		_, err := f.db.AdminPool.Exec(ctx, `
-			INSERT INTO trakrf.asset_scans (timestamp, org_id, asset_id, location_id) VALUES ($1, $2, $3, $4)`,
-			at, f.orgID, assetID, locID)
-		require.NoError(t, err)
-	}
-	now := time.Now()
-	scan(badge.ID, roomB, now.Add(-30*time.Minute)) // moved…
-	scan(badge.ID, roomA, now.Add(-time.Minute))    // …to Room A
-	scan(pallet.ID, cupboard, now.Add(-2*time.Minute))
-	scan(stale.ID, roomB, now.Add(-3*time.Hour))
-	scan(wanderer.ID, hall, now.Add(-time.Minute))
-	testutil.RefreshAssetScanLatest(t, f.db.AdminPool)
-
-	get := func(q string) locationmap.Presence {
-		rr := f.do(http.MethodGet, fmt.Sprintf("/api/v1/location-maps/%d/presence%s", site, q), nil, nil)
-		require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
-		var out struct{ Data locationmap.Presence }
-		require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &out))
-		return out.Data
-	}
-
-	p := get("")
-	require.Len(t, p.Zones, 2)
-	zone := map[int]locationmap.ZoneOccupancy{}
-	for _, z := range p.Zones {
-		zone[z.LocationID] = z
-	}
-	ids := func(occ []locationmap.Occupant) []int {
-		out := []int{}
-		for _, o := range occ {
-			out = append(out, o.AssetID)
-		}
-		return out
-	}
-	require.ElementsMatch(t, []int{badge.ID, pallet.ID}, ids(zone[roomA].Occupants), "badge's latest zone + cupboard rolled up")
-	require.Empty(t, zone[roomB].Occupants, "badge moved out; stale asset excluded")
-	require.Equal(t, []int{wanderer.ID}, ids(p.Unplaced))
-	for _, o := range zone[roomA].Occupants {
-		require.Equal(t, o.AssetID == badge.ID, o.IsPerson)
-		if o.AssetID == pallet.ID {
-			require.Equal(t, cupboard, o.LocationID)
-			require.Equal(t, "CUPBOARD", o.LocationName)
-		}
-	}
-
-	all := get("?seen_within=0")
-	for _, z := range all.Zones {
-		if z.LocationID == roomB {
-			require.Equal(t, []int{stale.ID}, ids(z.Occupants))
-		}
-	}
-
-	rr = f.do(http.MethodGet, fmt.Sprintf("/api/v1/location-maps/%d/presence?seen_within=-5", site), nil, nil)
-	require.Equal(t, http.StatusBadRequest, rr.Code)
 }

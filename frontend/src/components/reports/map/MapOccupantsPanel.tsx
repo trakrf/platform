@@ -12,20 +12,24 @@ interface Props {
   presence: MapPresence | null;
   selectedZone: number | null;
   onClearZone: () => void;
-  /** The last poll failed; what is shown may be out of date. */
+  /** The live stream dropped; what is shown may be out of date. */
   stale: boolean;
 }
 
 function OccupantRow({ o, zoneName }: { o: MapOccupant; zoneName: string }) {
   const Icon = o.is_person ? User : Package;
   return (
-    <li className="flex items-start gap-2 py-1.5" data-testid={`location-map-occupant-${o.asset_id}`}>
+    <li
+      className={`flex items-start gap-2 py-1.5 transition-opacity duration-1000 ${o.fading ? 'opacity-30' : ''}`}
+      data-testid={`location-map-occupant-${o.asset_id}`}
+      data-fading={o.fading ? 'true' : undefined}
+    >
       <Icon className="w-4 h-4 mt-0.5 shrink-0 text-gray-400" />
       <div className="min-w-0">
         <div className="truncate text-sm text-gray-900 dark:text-gray-100">{o.name}</div>
         <div className="text-xs text-gray-500 dark:text-gray-400">
           {o.location_name && o.location_name !== zoneName ? `${o.location_name} · ` : ''}
-          {relativeTime(o.last_seen)}
+          {o.last_seen ? relativeTime(o.last_seen) : 'live'}
         </div>
       </div>
     </li>

@@ -3,9 +3,9 @@
  * below it pinned on the image and a live count of the people and assets in
  * each pinned zone. Admins upload the image and place the pins here.
  *
- * Presence is the same current-location data the Current tab shows, rolled
- * up to the nearest pinned zone. A marker shows the zone, not a position
- * inside it.
+ * Presence is each asset's live room from the presence layer (TRA-1430),
+ * streamed per asset and rolled up here to the nearest pinned zone. A marker
+ * shows the zone, not a position inside it.
  */
 
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -20,7 +20,7 @@ import { LocationMapCanvas, type MapMarker } from './LocationMapCanvas';
 import { MapOccupantsPanel } from './MapOccupantsPanel';
 import { PdfPagePicker } from './PdfPagePicker';
 import { isPdf, openPdf, PDF_TYPE, rasterizeToFit, shrinkImage, type PdfDocument } from './pdfToMapImage';
-import { descendantsOf, filterPresence, type OccupantKind } from './mapPresence';
+import { buildPresence, descendantsOf, filterPresence, type OccupantKind } from './mapPresence';
 import { useLocationMapData } from './useLocationMapData';
 
 const ADMIN_ROLES = ['owner', 'admin'];
@@ -57,8 +57,10 @@ export function LocationMapTab() {
   const [pdf, setPdf] = useState<{ doc: PdfDocument; name: string; page: number } | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
 
-  const { maps, mapsLoaded, reloadMaps, map, setMap, imageUrl, presence, presenceError } =
-    useLocationMapData(selectedId, seenWithin, editing);
+  const { maps, mapsLoaded, reloadMaps, map, setMap, imageUrl, records, streamError } = useLocationMapData(
+    selectedId,
+    editing,
+  );
 
   // Open the first map once the list arrives.
   useEffect(() => {
@@ -69,6 +71,10 @@ export function LocationMapTab() {
   const pinnable = useMemo(
     () => (selectedId == null ? [] : descendantsOf(selectedId, locations)),
     [selectedId, locations],
+  );
+  const presence = useMemo(
+    () => (map && records ? buildPresence(map.location_id, map.pins, locations, records, seenWithin) : null),
+    [map, records, locations, seenWithin],
   );
   const filtered = useMemo(() => (presence ? filterPresence(presence, { kind, q }) : null), [presence, kind, q]);
 
@@ -89,6 +95,7 @@ export function LocationMapTab() {
         y_pct: z.y_pct,
         people: z.occupants.filter((o) => o.is_person).length,
         assets: z.occupants.filter((o) => !o.is_person).length,
+        uncertain: z.uncertain,
       }));
     }
     return (map?.pins ?? []).map((p) => ({ ...p, name: nameOf.get(p.location_id) ?? '', people: 0, assets: 0 }));
@@ -436,7 +443,7 @@ export function LocationMapTab() {
             )}
           </div>
           {!editing && (
-            <MapOccupantsPanel presence={filtered} selectedZone={selectedZone} onClearZone={() => setSelectedZone(null)} stale={presenceError} />
+            <MapOccupantsPanel presence={filtered} selectedZone={selectedZone} onClearZone={() => setSelectedZone(null)} stale={streamError} />
           )}
         </div>
       )}

@@ -1,21 +1,28 @@
 /**
  * Data for the location map tab (TRA-1402): the org's maps, the selected
- * map and its image, and live presence polled every POLL_MS.
+ * map and its image, and each asset's live record from the map's stream
+ * (TRA-1430). While paused (editing pins) the stream is closed; reopening it
+ * starts from a fresh snapshot.
  */
 
 import { useCallback, useEffect, useState } from 'react';
-import { locationMapsApi } from '@/lib/api/locationMaps';
-import type { LocationMap, LocationMapSummary, MapPresence } from '@/types/locationMaps';
+import { locationMapsApi, openLocationMapStream } from '@/lib/api/locationMaps';
+import { API_BASE_URL } from '@/lib/api/client';
+import { useAuthStore } from '@/stores/authStore';
+import type { LocationMap, LocationMapSummary } from '@/types/locationMaps';
+import { applyFrame, dropIfNotHeard, type LiveRecords } from './mapPresence';
 
-export const POLL_MS = 5000;
+/** How long a not-heard asset takes to fade off the map. */
+export const FADE_MS = 1000;
 
-export function useLocationMapData(selectedId: number | null, seenWithinSeconds: number, paused: boolean) {
+export function useLocationMapData(selectedId: number | null, paused: boolean) {
   const [maps, setMaps] = useState<LocationMapSummary[]>([]);
   const [mapsLoaded, setMapsLoaded] = useState(false);
   const [map, setMap] = useState<LocationMap | null>(null);
   const [imageUrl, setImageUrl] = useState<string | null>(null);
-  const [presence, setPresence] = useState<MapPresence | null>(null);
-  const [presenceError, setPresenceError] = useState(false);
+  /** null until the stream's first snapshot. */
+  const [records, setRecords] = useState<LiveRecords | null>(null);
+  const [streamError, setStreamError] = useState(false);
 
   const reloadMaps = useCallback(async () => {
     try {
@@ -47,7 +54,6 @@ export function useLocationMapData(selectedId: number | null, seenWithinSeconds:
   }, [selectedId]);
 
   useEffect(() => {
-    setPresence(null);
     void reloadMap();
   }, [reloadMap]);
 
@@ -77,29 +83,43 @@ export function useLocationMapData(selectedId: number | null, seenWithinSeconds:
     };
   }, [mapId, sha]);
 
-  // Live presence.
+  // Live records over the map's stream. A not-heard asset fades for FADE_MS,
+  // then goes; when it aged out is the presence layer's call, not the map's.
   useEffect(() => {
+    setRecords(null);
     if (mapId == null || paused) return;
-    let cancelled = false;
-    const tick = async () => {
-      if (typeof document !== 'undefined' && document.hidden) return;
-      try {
-        const { data } = await locationMapsApi.presence(mapId, seenWithinSeconds);
-        if (!cancelled) {
-          setPresence(data.data);
-          setPresenceError(false);
+    const timers = new Set<ReturnType<typeof setTimeout>>();
+    const handle = openLocationMapStream({
+      baseURL: API_BASE_URL,
+      locationId: mapId,
+      getToken: () => useAuthStore.getState().token,
+      onUnauthorized: async () => {
+        try {
+          return await useAuthStore.getState().refresh();
+        } catch {
+          return false;
         }
-      } catch {
-        if (!cancelled) setPresenceError(true);
-      }
-    };
-    void tick();
-    const timer = setInterval(tick, POLL_MS);
+      },
+      onOpen: () => setStreamError(false),
+      onError: () => setStreamError(true),
+      onFrames: (frames) => {
+        setRecords((prev) => frames.reduce(applyFrame, prev ?? new Map()));
+        for (const f of frames) {
+          if (f.type !== 'record' || f.record.kind !== 'not_heard') continue;
+          const id = f.record.asset_id;
+          const t = setTimeout(() => {
+            timers.delete(t);
+            setRecords((prev) => (prev ? dropIfNotHeard(prev, id) : prev));
+          }, FADE_MS);
+          timers.add(t);
+        }
+      },
+    });
     return () => {
-      cancelled = true;
-      clearInterval(timer);
+      handle.close();
+      timers.forEach(clearTimeout);
     };
-  }, [mapId, seenWithinSeconds, paused, map?.pins]);
+  }, [mapId, paused, map?.pins]);
 
-  return { maps, mapsLoaded, reloadMaps, map, setMap, reloadMap, imageUrl, presence, presenceError };
+  return { maps, mapsLoaded, reloadMaps, map, setMap, reloadMap, imageUrl, records, streamError };
 }
