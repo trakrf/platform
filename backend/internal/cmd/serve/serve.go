@@ -292,26 +292,35 @@ func Run(ctx context.Context, info buildinfo.Info, frontendFS fs.FS) error {
 		// through Evaluate, which never queues a trigger.
 		musterEvaluators = ingest.MultiEvaluator{geofenceEngine, musterEngine, assetEventEvaluator}
 
+		subscriberEvaluators := ingest.MultiEvaluator{musterEngine, assetEventEvaluator}
+		subscriber := ingest.NewSubscriber(mqttCfg, store, topicRegistry, subscriberEvaluators, readBroadcaster, log)
+
+		// TRA-1365: BLE gateways at room density all hear the same badge; the
+		// arbiter stores the strongest one's location instead of the first
+		// message of each minute. Fixed RFID readers keep the ordinary path.
+		crossingCfg := crossing.ConfigFromEnv()
+		// TRA-1420: each org's ingest actor builds its own stateful stages, so the
+		// crossing tracker's and the arbiter's state belong to that actor alone.
+		// The geofence engine stays shared: its state is locked per org, and the
+		// simulator drives it too.
+		//
 		// Hardware reads reach geofence through its detection stage instead, so its
 		// fan-out must leave the engine out: Evaluate would decide each read a second
 		// time, and anything it fired would be recorded and driven outside the scan
 		// transaction, with no trigger. Geofence runs first, so the relay decision is
 		// not behind the other writes.
-		detector := detection.NewPipeline(log,
-			geofenceEngine.Stage(store, recorder),
-			assetevent.NewMoveStage(store, recorder),
-			crossing.NewStage(crossing.NewTracker(crossing.ConfigFromEnv()), store, recorder),
-		)
-		subscriberEvaluators := ingest.MultiEvaluator{musterEngine, assetEventEvaluator}
-
-		subscriber := ingest.NewSubscriber(mqttCfg, store, topicRegistry, subscriberEvaluators, readBroadcaster, log)
-		subscriber.SetDetector(detector)
-		// TRA-1365: BLE gateways at room density all hear the same badge; the
-		// arbiter stores the strongest one's location instead of the first
-		// message of each minute. Fixed RFID readers keep the ordinary path.
-		arbStage := arbitration.NewStage(arbitration.New(arbCfg), store)
-		arbStage.SetTuning(presenceSystem, presenceTuning)
-		subscriber.SetArbiter(arbStage, arbCfg)
+		subscriber.SetStages(func() ingest.Stages {
+			arbStage := arbitration.NewStage(arbitration.New(arbCfg), store)
+			arbStage.SetTuning(presenceSystem, presenceTuning)
+			return ingest.Stages{
+				Detector: detection.NewPipeline(log,
+					geofenceEngine.Stage(store, recorder),
+					assetevent.NewMoveStage(store, recorder),
+					crossing.NewStage(crossing.NewTracker(crossingCfg), store, recorder),
+				),
+				Arbiter: arbStage,
+			}
+		}, arbCfg)
 		subscriber.SetPresence(presenceEngine)
 		if err := subscriber.Start(); err != nil {
 			log.Error().Err(err).Msg("Failed to start MQTT subscriber")

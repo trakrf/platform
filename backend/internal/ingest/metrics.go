@@ -29,6 +29,11 @@ var (
 		Help: "asset_scans minute rows moved to a new location by zone arbitration.",
 	})
 
+	metricMailboxDropped = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "ingest_mailbox_dropped_total",
+		Help: "MQTT messages dropped, oldest first, because a mailbox was full, by mailbox.",
+	}, []string{"mailbox"}) // org, fallback
+
 	metricReadsDropped = promauto.NewCounterVec(prometheus.CounterOpts{
 		Name: "ingest_reads_dropped_total",
 		Help: "Parsed reads dropped during derivation, by reason.",
