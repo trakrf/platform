@@ -6,9 +6,8 @@ import (
 	"github.com/trakrf/platform/backend/internal/models/report"
 )
 
-// storedSnapshotLimit bounds the stored locations one snapshot reads: the same
-// bound the location map's presence query uses, far above what a floor plan can
-// show.
+// storedSnapshotLimit bounds the stored locations one snapshot reads, org-wide:
+// far above what a floor plan can show.
 const storedSnapshotLimit = 5000
 
 // currentLocationLister is the current-locations report; *storage.Storage
@@ -18,7 +17,7 @@ type currentLocationLister interface {
 }
 
 // StoredFromReports is a StoredSource over the current-locations report, the
-// same source the reports and the polled map read.
+// same source the reports read.
 type StoredFromReports struct{ Lister currentLocationLister }
 
 func (s StoredFromReports) StoredLocations(ctx context.Context, orgID int) ([]StoredLocation, error) {
