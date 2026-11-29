@@ -297,6 +297,44 @@ describe('AddSubscriberForm', () => {
       expect(subscribe).toHaveBeenCalledWith({ recipientId: 2, channels: ['email', 'sms'] });
     });
 
+    it('does not subscribe when the form is submitted directly without consent', () => {
+      renderForm();
+      pickBen();
+
+      fireEvent.submit(screen.getByTestId('add-subscriber-form'));
+
+      expect(subscribe).not.toHaveBeenCalled();
+      expect(onDone).not.toHaveBeenCalled();
+      expect(screen.getByTestId('add-subscriber-sms-consent-error')).toHaveTextContent(
+        'Confirm the contact agreed to SMS alerts, or untick SMS, to subscribe.'
+      );
+      expect(consent()).toHaveAttribute('aria-invalid', 'true');
+    });
+
+    it('does not create a new contact when the form is submitted without consent', () => {
+      renderForm();
+      fireEvent.click(screen.getByTestId('add-subscriber-mode-new'));
+      fireEvent.change(screen.getByTestId('add-subscriber-name'), { target: { value: 'Dee' } });
+      fireEvent.change(screen.getByTestId('add-subscriber-phone-code'), { target: { value: '+1' } });
+      fireEvent.change(screen.getByTestId('add-subscriber-phone-number'), { target: { value: '5551112222' } });
+
+      fireEvent.submit(screen.getByTestId('add-subscriber-form'));
+
+      expect(create).not.toHaveBeenCalled();
+      expect(subscribe).not.toHaveBeenCalled();
+      expect(screen.getByTestId('add-subscriber-sms-consent-error')).toBeInTheDocument();
+    });
+
+    it('clears the consent error once consent is ticked', () => {
+      renderForm();
+      pickBen();
+      fireEvent.submit(screen.getByTestId('add-subscriber-form'));
+      fireEvent.click(consent());
+
+      expect(screen.queryByTestId('add-subscriber-sms-consent-error')).not.toBeInTheDocument();
+      expect(consent()).toHaveAttribute('aria-invalid', 'false');
+    });
+
     it('shows the consent box before any contact is picked, inactive', () => {
       renderForm();
 

@@ -9,6 +9,8 @@ interface SmsConsentCheckboxProps {
   /** SMS is ticked under "Send alerts by"; until then the box is shown but inactive. */
   smsChosen: boolean;
   checked: boolean;
+  /** The form was submitted with SMS chosen and this box unticked. */
+  showError: boolean;
   disabled: boolean;
   onChange: (checked: boolean) => void;
 }
@@ -25,20 +27,26 @@ export function SmsConsentCheckbox({
   assetName,
   smsChosen,
   checked,
+  showError,
   disabled,
   onChange,
 }: SmsConsentCheckboxProps) {
+  const ticked = smsChosen && checked;
   return (
     <div
       data-testid="add-subscriber-sms-consent"
-      className="p-3 border border-gray-200 dark:border-gray-700 rounded-lg bg-white dark:bg-gray-800"
+      className={`p-3 border rounded-lg bg-white dark:bg-gray-800 ${
+        showError ? 'border-red-500 dark:border-red-500' : 'border-gray-200 dark:border-gray-700'
+      }`}
     >
       <label className="flex items-start gap-2 text-sm text-gray-700 dark:text-gray-300">
         <input
           type="checkbox"
           data-testid="add-subscriber-sms-consent-checkbox"
-          checked={smsChosen && checked}
+          checked={ticked}
           disabled={disabled || !smsChosen}
+          aria-invalid={showError}
+          aria-describedby="add-subscriber-sms-consent-hint"
           onChange={(e) => onChange(e.target.checked)}
           className="mt-0.5 h-4 w-4 shrink-0 text-blue-600 border-gray-300 dark:border-gray-600 rounded focus:ring-blue-500 disabled:opacity-50"
         />
@@ -56,12 +64,23 @@ export function SmsConsentCheckbox({
           .
         </span>
       </label>
-      {!(smsChosen && checked) && (
-        <p className="mt-1 ml-6 text-xs text-gray-500 dark:text-gray-400">
-          {smsChosen
-            ? 'Required to subscribe by SMS. Untick SMS if they have not agreed.'
-            : 'Choose SMS above to subscribe by text; this confirmation is then required.'}
+      {showError ? (
+        <p
+          id="add-subscriber-sms-consent-hint"
+          role="alert"
+          data-testid="add-subscriber-sms-consent-error"
+          className="mt-1 ml-6 text-xs text-red-600 dark:text-red-400"
+        >
+          Confirm the contact agreed to SMS alerts, or untick SMS, to subscribe.
         </p>
+      ) : (
+        !ticked && (
+          <p id="add-subscriber-sms-consent-hint" className="mt-1 ml-6 text-xs text-gray-500 dark:text-gray-400">
+            {smsChosen
+              ? 'Required to subscribe by SMS. Untick SMS if they have not agreed.'
+              : 'Choose SMS above to subscribe by text; this confirmation is then required.'}
+          </p>
+        )
       )}
     </div>
   );

@@ -20,7 +20,6 @@ import type { NotificationChannel } from '@/types/notifications';
 const CHANNELS: NotificationChannel[] = ['email', 'sms'];
 const CHANNEL_LABELS: Record<NotificationChannel, string> = { email: 'Email', sms: 'SMS' };
 
-
 type Mode = 'existing' | 'new';
 type NewField = 'name' | 'email' | 'phone';
 
@@ -428,6 +427,7 @@ export function AddSubscriberForm({ assetId, assetName, onDone, onCancel }: AddS
         assetName={assetName}
         smsChosen={wantsSms}
         checked={smsConsent}
+        showError={submitted && needsSmsConsent}
         disabled={locked}
         onChange={setSmsConsent}
       />
