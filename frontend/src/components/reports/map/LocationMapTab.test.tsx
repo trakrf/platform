@@ -25,9 +25,10 @@ vi.mock('@/lib/api/locationMaps', async (orig) => ({
   openLocationMapStream: stream.open,
 }));
 
-const role = vi.hoisted(() => ({ current: 'viewer' as string }));
+const role = vi.hoisted(() => ({ current: 'viewer' as string, org: 1 }));
 vi.mock('@/stores', () => ({
-  useOrgStore: (sel: (s: { currentRole: string }) => unknown) => sel({ currentRole: role.current }),
+  useOrgStore: (sel: (s: { currentRole: string; currentOrg: { id: number } }) => unknown) =>
+    sel({ currentRole: role.current, currentOrg: { id: role.org } }),
 }));
 
 vi.mock('@/hooks/locations/useLocations', () => ({
@@ -98,6 +99,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   pdf.shrinkImage.mockImplementation(async (f: File) => f);
   role.current = 'viewer';
+  role.org = 1;
   globalThis.URL.createObjectURL = vi.fn(() => 'blob:map');
   globalThis.URL.revokeObjectURL = vi.fn();
   api.list.mockResolvedValue({ data: { data: [{ location_id: 1, location_name: 'Warehouse', pin_count: 2, updated_at: '' }] } });
@@ -169,6 +171,25 @@ describe('LocationMapTab', () => {
     expect(stream.open).toHaveBeenCalledTimes(1);
     fireEvent.click(screen.getByText('Cancel'));
     await waitFor(() => expect(stream.open).toHaveBeenCalledTimes(2));
+  });
+
+  it("drops the previous org's map and opens the new org's on an org switch", async () => {
+    const { rerender } = render(<LocationMapTab />);
+    await waitFor(() => expect(stream.onFrames).not.toBeNull());
+    push(snapshot);
+    await waitFor(() => expect(screen.getByTestId('location-map-occupant-10')).toBeTruthy());
+
+    api.list.mockResolvedValue({ data: { data: [{ location_id: 4, location_name: 'Dock', pin_count: 0, updated_at: '' }] } });
+    api.get.mockResolvedValue({
+      data: { data: { location_id: 4, location_name: 'Dock', content_type: 'image/png', byte_size: 10, sha256: 'def', updated_at: '', pins: [] } },
+    });
+    role.org = 2;
+    rerender(<LocationMapTab />);
+
+    expect(stream.close).toHaveBeenCalled();
+    expect(screen.queryByTestId('location-map-occupant-10')).toBeNull();
+    await waitFor(() => expect(stream.open).toHaveBeenLastCalledWith(expect.objectContaining({ locationId: 4 })));
+    expect(api.list).toHaveBeenCalledTimes(2);
   });
 
   it('filters to people only', async () => {

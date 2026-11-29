@@ -40,7 +40,13 @@ const selectClass =
 const buttonClass =
   'px-3 py-1.5 text-sm rounded bg-gray-100 dark:bg-gray-700 text-gray-700 dark:text-gray-200 hover:bg-gray-200 dark:hover:bg-gray-600 disabled:opacity-50';
 
+/** Keyed on the org, so a switch drops every bit of the old org's map state and closes its stream. */
 export function LocationMapTab() {
+  const orgId = useOrgStore((s) => s.currentOrg?.id);
+  return <OrgLocationMap key={orgId ?? 'none'} />;
+}
+
+function OrgLocationMap() {
   const currentRole = useOrgStore((s) => s.currentRole);
   const canEdit = !!currentRole && ADMIN_ROLES.includes(currentRole);
   const { locations } = useLocations();
