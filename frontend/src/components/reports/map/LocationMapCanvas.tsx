@@ -16,6 +16,8 @@ export interface MapMarker {
   y_pct: number;
   people: number;
   assets: number;
+  /** Someone here may be in a neighbouring room: drawn dashed amber. */
+  uncertain?: boolean;
 }
 
 interface Props {
@@ -72,10 +74,13 @@ export function LocationMapCanvas({
             <button
               type="button"
               onClick={() => onSelect(m.location_id)}
-              title={`${m.name}: ${m.people} people, ${m.assets} assets`}
+              title={`${m.name}: ${m.people} people, ${m.assets} assets${m.uncertain ? ' (room uncertain)' : ''}`}
               className={`flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-semibold shadow transition-colors ${
                 selected ? 'ring-2 ring-offset-1 ring-blue-400' : ''
-              } ${total > 0 ? 'bg-blue-600 text-white' : 'bg-gray-500/90 text-white'}`}
+              } ${m.uncertain ? 'outline-dashed outline-2 outline-offset-1 outline-amber-400' : ''} ${
+                total > 0 ? 'bg-blue-600 text-white' : 'bg-gray-500/90 text-white'
+              }`}
+              data-uncertain={m.uncertain ? 'true' : undefined}
             >
               <MapPin className="w-3 h-3" />
               {editing ? (

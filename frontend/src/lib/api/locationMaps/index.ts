@@ -7,12 +7,7 @@
  */
 
 import { apiClient } from '../client';
-import type {
-  LocationMap,
-  LocationMapSummary,
-  MapPin,
-  MapPresence,
-} from '@/types/locationMaps';
+import type { LocationMap, LocationMapSummary, MapPin } from '@/types/locationMaps';
 
 interface Envelope<T> {
   data: T;
@@ -56,10 +51,6 @@ export const locationMapsApi = {
     apiClient.put<Envelope<LocationMap>>(`${base(locationId)}/pins`, { pins }),
 
   remove: (locationId: number) => apiClient.delete(base(locationId)),
-
-  /** seenWithinSeconds: 0 = no limit. */
-  presence: (locationId: number, seenWithinSeconds: number) =>
-    apiClient.get<Envelope<MapPresence>>(`${base(locationId)}/presence`, {
-      params: { seen_within: seenWithinSeconds },
-    }),
 };
+
+export { openLocationMapStream, parseMapFrames, type MapStreamFrame } from './stream';

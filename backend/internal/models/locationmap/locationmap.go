@@ -36,36 +36,3 @@ type Summary struct {
 	PinCount     int       `json:"pin_count"`
 	UpdatedAt    time.Time `json:"updated_at"`
 }
-
-// Occupant is a person or asset whose current location is inside a map's
-// subtree. LocationID is where it actually is, which may sit below the pin it
-// is drawn at.
-type Occupant struct {
-	AssetID      int       `json:"asset_id"`
-	Name         string    `json:"name"`
-	ExternalKey  string    `json:"external_key"`
-	IsPerson     bool      `json:"is_person"`
-	LocationID   int       `json:"location_id"`
-	LocationName string    `json:"location_name"`
-	LastSeen     time.Time `json:"last_seen"`
-}
-
-// ZoneOccupancy is one pinned location and who is in it, including everyone
-// in a location below it that has no pin of its own.
-type ZoneOccupancy struct {
-	LocationID int        `json:"location_id"`
-	Name       string     `json:"name"`
-	XPct       float64    `json:"x_pct"`
-	YPct       float64    `json:"y_pct"`
-	Occupants  []Occupant `json:"occupants"`
-}
-
-// Presence is the live picture for one map. Unplaced holds occupants inside
-// the map's subtree whose location has no pinned ancestor-or-self, so nobody
-// on site silently drops off the map.
-type Presence struct {
-	MapLocationID int             `json:"map_location_id"`
-	GeneratedAt   time.Time       `json:"generated_at"`
-	Zones         []ZoneOccupancy `json:"zones"`
-	Unplaced      []Occupant      `json:"unplaced"`
-}

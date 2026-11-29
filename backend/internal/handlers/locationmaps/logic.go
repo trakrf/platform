@@ -57,27 +57,3 @@ func validatePins(mapLocationID int, pins []locationmap.Pin) error {
 	}
 	return nil
 }
-
-// rollUp finds the pin a location is drawn at: the location itself when it is
-// pinned, else its nearest pinned ancestor below the map location. ok is false
-// when the walk reaches the map location (or leaves the subtree) without
-// meeting a pin. parents maps every location in the subtree to its parent.
-func rollUp(mapLocationID int, parents map[int]*int, pinned map[int]bool, locationID int) (int, bool) {
-	cur := locationID
-	// The step cap guards against a parent cycle the location writes forbid
-	// but this walk cannot assume away.
-	for steps := 0; steps <= len(parents); steps++ {
-		if cur == mapLocationID {
-			return 0, false
-		}
-		if pinned[cur] {
-			return cur, true
-		}
-		parent, inSubtree := parents[cur]
-		if !inSubtree || parent == nil {
-			return 0, false
-		}
-		cur = *parent
-	}
-	return 0, false
-}

@@ -1,6 +1,7 @@
 package serve
 
 import (
+	locationmapshandler "github.com/trakrf/platform/backend/internal/handlers/locationmaps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -73,7 +74,7 @@ func setupTestRouter(t *testing.T, notificationRuntimes ...notification.RouteReg
 	testHandler := testhandler.NewHandler(store)
 	webhooksHandler := webhookshandler.NewHandler(store, webhook.NewClient(true))
 
-	return setupRouter(authHandler, orgsHandler, usersHandler, assetsHandler, locationsHandler, inventoryHandler, reportsHandler, scanDevicesHandler, scanPointsHandler, outputDevicesHandler, readerConfigHandler, lookupHandler, healthHandler, frontendHandler, readstreamHandler, musteringHandler, kitsHandler, webhooksHandler, testHandler, notificationRecipientsHandler, store, notificationRuntimes...)
+	return setupRouter(authHandler, orgsHandler, usersHandler, assetsHandler, locationsHandler, inventoryHandler, reportsHandler, scanDevicesHandler, scanPointsHandler, outputDevicesHandler, readerConfigHandler, lookupHandler, healthHandler, frontendHandler, readstreamHandler, musteringHandler, kitsHandler, webhooksHandler, testHandler, notificationRecipientsHandler, locationmapshandler.NewHandler(store, nil), store, notificationRuntimes...)
 }
 
 func TestRouterSetup(t *testing.T) {

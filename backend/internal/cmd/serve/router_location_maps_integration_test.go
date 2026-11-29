@@ -75,8 +75,9 @@ func TestLocationMaps_ThroughTheRealRouter(t *testing.T) {
 	require.Equal(t, http.StatusOK, rec.Code, "any member reads the image")
 	require.Equal(t, "image/png", rec.Header().Get("Content-Type"))
 
-	rec = do(viewer, http.MethodGet, fmt.Sprintf("/api/v1/location-maps/%d/presence", site), "", nil)
-	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	// Mounted and open to any member; this router has no presence engine.
+	rec = do(viewer, http.MethodGet, fmt.Sprintf("/api/v1/location-maps/%d/stream", site), "", nil)
+	require.Equal(t, http.StatusServiceUnavailable, rec.Code, rec.Body.String())
 
 	rec = do(viewer, http.MethodDelete, fmt.Sprintf("/api/v1/location-maps/%d", site), "", nil)
 	require.Equal(t, http.StatusForbidden, rec.Code)
