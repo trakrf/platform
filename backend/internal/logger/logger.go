@@ -1,6 +1,7 @@
 package logger
 
 import (
+	"log/slog"
 	"os"
 	"time"
 
@@ -42,6 +43,8 @@ func Initialize(cfg *Config) *zerolog.Logger {
 
 	globalLogger = &logger
 	log.Logger = logger
+	// log/slog callers get the same profile as zerolog callers.
+	slog.SetDefault(slog.New(newSlogHandler(logger)))
 
 	return &logger
 }
