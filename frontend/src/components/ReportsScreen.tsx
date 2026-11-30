@@ -15,7 +15,7 @@ import { ExportModal } from '@/components/export';
 import { useCurrentLocations, useReportsFilters } from '@/hooks/reports';
 import { useReportHydration } from '@/hooks/reports/useReportHydration';
 import { useExport } from '@/hooks/useExport';
-import { getFreshnessStatus } from '@/lib/reports/utils';
+import { getFreshnessStatus, isSeenToday } from '@/lib/reports/utils';
 import {
   generateCurrentLocationsCSV,
   generateCurrentLocationsExcel,
@@ -93,7 +93,7 @@ export default function ReportsScreen() {
 
     allData.forEach((item) => {
       const status = getFreshnessStatus(item.asset_last_seen);
-      if (status === 'live' || status === 'today') {
+      if (isSeenToday(item.asset_last_seen)) {
         seenToday++;
       }
       if (status === 'stale') {
