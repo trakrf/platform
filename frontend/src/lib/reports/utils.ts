@@ -36,6 +36,7 @@ export const TIME_RANGE_OPTIONS: { value: TimeRangeFilter; label: string }[] = [
  */
 export function matchesTimeRange(lastSeen: string, filter: TimeRangeFilter): boolean {
   if (filter === 'all') return true;
+  if (filter === 'today') return isSeenToday(lastSeen);
   const status = getFreshnessStatus(lastSeen);
   if (filter === 'week') return status !== 'stale'; // live, today, or recent
   return status === filter;
@@ -216,6 +217,15 @@ export function getFreshnessStatus(lastSeen: string): FreshnessStatus {
   if (minutes < 24 * 60) return 'today';
   if (minutes < 7 * 24 * 60) return 'recent';
   return 'stale';
+}
+
+/**
+ * Seen in the last 24 hours. The freshness buckets are exclusive, so an asset
+ * seen minutes ago is 'live', not 'today' — and it still counts as seen today.
+ */
+export function isSeenToday(lastSeen: string): boolean {
+  const status = getFreshnessStatus(lastSeen);
+  return status === 'live' || status === 'today';
 }
 
 /**

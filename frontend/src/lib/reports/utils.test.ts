@@ -1,5 +1,12 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { getFreshnessStatus, formatDuration, formatRelativeTime } from './utils';
+import {
+  getFreshnessStatus,
+  isSeenToday,
+  matchesTimeRange,
+  formatDuration,
+  formatRelativeTime,
+  type TimeRangeFilter,
+} from './utils';
 
 describe('getFreshnessStatus', () => {
   beforeEach(() => {
@@ -39,6 +46,52 @@ describe('getFreshnessStatus', () => {
   it('returns "today" at exactly 15 minutes', () => {
     const fifteenMinAgo = new Date('2025-01-27T11:45:00Z').toISOString();
     expect(getFreshnessStatus(fifteenMinAgo)).toBe('today');
+  });
+});
+
+describe('time range filtering', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2025-01-27T12:00:00Z'));
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const fiveMinAgo = '2025-01-27T11:55:00Z';
+  const twoHoursAgo = '2025-01-27T10:00:00Z';
+  const threeDaysAgo = '2025-01-24T12:00:00Z';
+  const twoWeeksAgo = '2025-01-13T12:00:00Z';
+
+  describe('isSeenToday', () => {
+    it.each([
+      ['5 minutes ago', fiveMinAgo, true],
+      ['2 hours ago', twoHoursAgo, true],
+      ['3 days ago', threeDaysAgo, false],
+      ['2 weeks ago', twoWeeksAgo, false],
+    ])('seen %s', (_label, lastSeen, expected) => {
+      expect(isSeenToday(lastSeen)).toBe(expected);
+    });
+  });
+
+  // The ranges nest: Live is inside Today, which is inside Last 7 days.
+  describe('matchesTimeRange', () => {
+    const cases: [string, string, Record<TimeRangeFilter, boolean>][] = [
+      ['5 minutes ago', fiveMinAgo, { all: true, live: true, today: true, week: true, stale: false }],
+      ['2 hours ago', twoHoursAgo, { all: true, live: false, today: true, week: true, stale: false }],
+      ['3 days ago', threeDaysAgo, { all: true, live: false, today: false, week: true, stale: false }],
+      ['2 weeks ago', twoWeeksAgo, { all: true, live: false, today: false, week: false, stale: true }],
+    ];
+
+    describe.each(cases)('seen %s', (_label, lastSeen, expected) => {
+      it.each(Object.entries(expected) as [TimeRangeFilter, boolean][])(
+        'filter "%s" -> %s',
+        (filter, matches) => {
+          expect(matchesTimeRange(lastSeen, filter)).toBe(matches);
+        },
+      );
+    });
   });
 });
 
