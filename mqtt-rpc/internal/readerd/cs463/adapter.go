@@ -392,6 +392,19 @@ func (a *Adapter) SetOperProfile(ctx context.Context, cfg readerrpc.ReaderConfig
 				"cs463: antenna enablement not applied (wanted %v, reader has %v) — refusing to report success",
 				enabledPorts, gotPorts)
 		}
+		// The ports can land while the power does not: on vendor web application
+		// 1.4.92 the servlet enables the antenna and then throws. Compared the way
+		// it was sent, at one decimal place: a CS463 stores exactly what the servlet
+		// was given (16.25 reads back as 16.2), so a finer request is not a failure.
+		oneDecimal := func(v float64) string { return strconv.FormatFloat(v, 'f', 1, 64) }
+		for _, ac := range cfg.Antennas {
+			if got, ok := after.Powers[ac.Antenna]; ac.Enabled && (!ok || oneDecimal(got) != oneDecimal(ac.PowerDBm)) {
+				_ = a.ops.Logout(ctx, session)
+				return readerrpc.SetConfigResult{}, fmt.Errorf(
+					"cs463: antenna %d power not applied (wanted %.1f dBm, reader has %.1f) — refusing to report success",
+					ac.Antenna, ac.PowerDBm, got)
+			}
+		}
 	}
 	if needEvent {
 		// modEvent re-writes the golden event with the customer's dedup/antDiff
