@@ -125,7 +125,7 @@ func (f *fakeOps) SetProfilePower(ctx context.Context, profileID string, antenna
 	return f.setErr
 }
 
-func (f *fakeOps) CreateProfile(ctx context.Context, session, profileID string, txPowerDBm float64) error {
+func (f *fakeOps) CreateProfile(ctx context.Context, session, profileID string, antennaPort int, txPowerDBm float64) error {
 	f.callOrder = append(f.callOrder, "CreateProfile")
 	return nil
 }
