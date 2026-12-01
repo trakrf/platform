@@ -24,6 +24,10 @@ UPLINKS_FILE="${UPLINKS_FILE:-/etc/trakrf/uplinks.conf}"
 
 DEMO_ADDR=192.168.8.10/24
 DEMO_POOL=192.168.8.100,192.168.8.199
+# Every CSL reader ships static at 192.168.25.160 with gateway .1. A second
+# address on the same bridge reaches a factory-fresh one with no other box and
+# no extra cable; DHCP and DNS stay on the first address.
+FACTORY_ADDR=192.168.25.1/24
 DEMO_SSID="${DEMO_SSID:-TrakRF}"         # same SSID/PSK as the Slate it replaces,
 DEMO_PSK="${DEMO_PSK:-trakrf.id}"        # so devices re-join untouched
 KIOSK_URL="${KIOSK_URL:-http://localhost:8080}"
@@ -48,7 +52,7 @@ step_packages() {
   export DEBIAN_FRONTEND=noninteractive
   apt-get update -qq
   apt-get install -y -qq curl git podman mosquitto-clients postgresql-client \
-    rsync iw dnsmasq-base openssh-server apache2-utils >/dev/null
+    rsync iw dnsmasq-base openssh-server apache2-utils sshpass jq >/dev/null
   loginctl enable-linger "$STACK_USER"
   echo 'net.ipv4.ip_unprivileged_port_start=443' > /etc/sysctl.d/99-trakrf-rootless-ports.conf
   sysctl -q --system
@@ -173,7 +177,7 @@ step_demo_lan() {
 
   con_exists br-demo || nmcli con add type bridge ifname br-demo con-name br-demo >/dev/null
   nmcli con modify br-demo bridge.stp no \
-    ipv4.method shared ipv4.addresses "$DEMO_ADDR" ipv4.shared-dhcp-range "$DEMO_POOL" \
+    ipv4.method shared ipv4.addresses "$DEMO_ADDR,$FACTORY_ADDR" ipv4.shared-dhcp-range "$DEMO_POOL" \
     ipv6.method disabled connection.autoconnect yes \
     connection.autoconnect-slaves yes
 
