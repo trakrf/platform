@@ -30,15 +30,19 @@ type readerOps interface {
 	LoginServlet(ctx context.Context) error
 	LogoutServlet(ctx context.Context) error
 	SetProfilePower(ctx context.Context, profileID string, antennaCount int, enabledPorts []int, powers map[int]float64, profileFields map[string]string) error
-	CreateProfile(ctx context.Context, session, profileID string, txPowerDBm float64) error
+	CreateProfile(ctx context.Context, session, profileID string, antennaPort int, txPowerDBm float64) error
 	EnableEvent(ctx context.Context, session, eventID string, enable bool) error
 	DirectIOOutput(ctx context.Context, port int, on bool) error
 }
 
 // AdapterConfig holds the static facts the adapter needs about this reader.
 type AdapterConfig struct {
-	// AntennaCount is the number of physical antenna ports (CS463 = 4).
+	// AntennaCount is the highest antenna port number (4 on both models: a
+	// CS203X's two antennas are ports 3 and 4).
 	AntennaCount int
+	// DefaultAntenna is the one port a newly created profile arms. Zero means 1,
+	// the CS463's first port; a CS203X has no port 1 and reads on 4.
+	DefaultAntenna int
 	// EventID is the reader event bound to the active operation profile; it is
 	// re-armed (disable then enable) after every profile write so inventory
 	// resumes on the new configuration.
@@ -197,21 +201,25 @@ func (a *Adapter) ensureProfile(ctx context.Context) error {
 		_ = a.ops.Logout(ctx, session) // exists — hands off (operator owns tuning)
 		return nil
 	}
-	if err := a.ops.CreateProfile(ctx, session, NameProfile, DefaultProfileTxPowerDBm); err != nil {
+	port := a.cfg.DefaultAntenna
+	if port == 0 {
+		port = 1
+	}
+	if err := a.ops.CreateProfile(ctx, session, NameProfile, port, DefaultProfileTxPowerDBm); err != nil {
 		_ = a.ops.Logout(ctx, session)
 		return fmt.Errorf("cs463: create profile: %w", err)
 	}
 	_ = a.ops.Logout(ctx, session) // release /API before the servlet login
 
-	// Phase B (servlet): actually enable antenna 1 (setOperProfile cannot).
+	// Phase B (servlet): actually enable the antenna (setOperProfile cannot).
 	if err := a.ops.LoginServlet(ctx); err != nil {
 		return fmt.Errorf("cs463: servlet login for profile: %w", err)
 	}
 	err = a.ops.SetProfilePower(ctx, NameProfile, a.cfg.AntennaCount,
-		[]int{1}, map[int]float64{1: DefaultProfileTxPowerDBm}, map[string]string{})
+		[]int{port}, map[int]float64{port: DefaultProfileTxPowerDBm}, map[string]string{})
 	_ = a.ops.LogoutServlet(ctx)
 	if err != nil {
-		return fmt.Errorf("cs463: enable antenna 1 on profile: %w", err)
+		return fmt.Errorf("cs463: enable antenna %d on profile: %w", port, err)
 	}
 	return nil
 }
@@ -383,6 +391,19 @@ func (a *Adapter) SetOperProfile(ctx context.Context, cfg readerrpc.ReaderConfig
 			return readerrpc.SetConfigResult{}, fmt.Errorf(
 				"cs463: antenna enablement not applied (wanted %v, reader has %v) — refusing to report success",
 				enabledPorts, gotPorts)
+		}
+		// The ports can land while the power does not: on vendor web application
+		// 1.4.92 the servlet enables the antenna and then throws. Compared the way
+		// it was sent, at one decimal place: a CS463 stores exactly what the servlet
+		// was given (16.25 reads back as 16.2), so a finer request is not a failure.
+		oneDecimal := func(v float64) string { return strconv.FormatFloat(v, 'f', 1, 64) }
+		for _, ac := range cfg.Antennas {
+			if got, ok := after.Powers[ac.Antenna]; ac.Enabled && (!ok || oneDecimal(got) != oneDecimal(ac.PowerDBm)) {
+				_ = a.ops.Logout(ctx, session)
+				return readerrpc.SetConfigResult{}, fmt.Errorf(
+					"cs463: antenna %d power not applied (wanted %.1f dBm, reader has %.1f) — refusing to report success",
+					ac.Antenna, ac.PowerDBm, got)
+			}
 		}
 	}
 	if needEvent {

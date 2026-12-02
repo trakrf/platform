@@ -18,10 +18,10 @@ import (
 const DefaultProfileTxPowerDBm = 30.0
 
 // CreateProfile creates the operation profile ENTRY via /API setOperProfile with sane
-// defaults and antenna 1 selected. setOperProfile cannot ENABLE the antenna on this
+// defaults and one antenna selected. setOperProfile cannot ENABLE the antenna on this
 // firmware (the footgun), so the caller follows with a servlet SetProfilePower to
-// actually enable port 1 (see Adapter.ensureProfile).
-func (c *Client) CreateProfile(ctx context.Context, session, profileID string, txPowerDBm float64) error {
+// actually enable that port (see Adapter.ensureProfile).
+func (c *Client) CreateProfile(ctx context.Context, session, profileID string, antennaPort int, txPowerDBm float64) error {
 	p := url.Values{
 		"profile_id":              {profileID},
 		"linkProfile":             {"1"},
@@ -31,7 +31,7 @@ func (c *Client) CreateProfile(ctx context.Context, session, profileID string, t
 		"queryAlgorithm":          {"DynamicQ"},
 		"reflectedPowerThreshold": {"24"},
 		"tagModel":                {"ANY"},
-		"antenna_port":            {"1"},
+		"antenna_port":            {strconv.Itoa(antennaPort)},
 		"transmitPower":           {strconv.FormatFloat(txPowerDBm, 'f', 1, 64)},
 	}
 	// Dwell 500ms on EVERY antenna slot (1..16), enabled or not, so any antenna the
