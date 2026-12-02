@@ -32,7 +32,6 @@ FACTORY_ADDR=192.168.25.1/24
 DEMO_SSID="${DEMO_SSID:-TrakRF}"         # same SSID/PSK as the Slate it replaces,
 DEMO_PSK="${DEMO_PSK:-trakrf.id}"        # so devices re-join untouched
 KIOSK_URL="${KIOSK_URL:-http://localhost:8080}"
-DEMO_HOST="${DEMO_HOST:-app.demo-1.trakrf.id}"   # the EliteDesk keeps app.demo.trakrf.id
 
 log() { printf '==> %s\n' "$*"; }
 die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
@@ -170,8 +169,7 @@ step_demo_lan() {
     || die "$UPLINK_IF holds no default route; bring a Wi-Fi uplink up first (this step removes Ethernet from uplink duty)"
 
   local tmp; tmp="$(mktemp)"
-  sed "s|@DEMO_HOST@|$DEMO_HOST|" "$FILES/dnsmasq-shared-trakrf.conf" > "$tmp"
-  install_file "$tmp" /etc/NetworkManager/dnsmasq-shared.d/trakrf.conf 644 >/dev/null
+  install_file "$FILES/dnsmasq-shared-trakrf.conf" /etc/NetworkManager/dnsmasq-shared.d/trakrf.conf 644 >/dev/null
   sed "s|@FACTORY_ADDR@|$FACTORY_ADDR|" "$FILES/nm-dispatcher-factory-addr" > "$tmp"
   install_file "$tmp" /etc/NetworkManager/dispatcher.d/50-trakrf-factory-addr 755 >/dev/null
   rm -f "$tmp"
