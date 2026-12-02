@@ -320,7 +320,7 @@ step_seed() {   # the daemon's env file, then the clean reboot a new CloudServer
   t=$(secret_get "${KEYU}_TRAKRF_PASS"); [ -n "$t" ] || die "no ${KEYU}_TRAKRF_PASS"
   [ "$MODEL" = cs463 ] || extra="READERD_MODEL=$MODEL"
   printf 'READER_API_USER=trakrf\nREADER_API_PASS=%s\n%s\n' "$t" "$extra" |
-    rssh 'umask 077; mkdir -p /opt/trakrf && grep -v "^$" > /opt/trakrf/mqtt-rpcd.env && sed "s/PASS=.*/PASS=…/" /opt/trakrf/mqtt-rpcd.env | tr "\n" " "; echo' ||
+    rssh 'umask 077; mkdir -p /opt/trakrf && grep -v "^$" > /opt/trakrf/mqtt-rpcd.env || exit 1; sed "s/PASS=.*/PASS=…/" /opt/trakrf/mqtt-rpcd.env | tr "\n" " "; echo' ||
     die "could not write the daemon's settings; the reader was not rebooted"
   rssh 'sync; (sleep 1; systemctl reboot) >/dev/null 2>&1 &'; echo "reboot sent $(date -u +%T)"
   wait_api
@@ -332,7 +332,8 @@ step_install() {   # the daemon, its rollback guard and the recover login, built
 
 step_recover() {   # the one credential a site's IT is given; it opens no shell
   secret_put "${KEYU}_RECOVER_PASS" "$(gen_pass 20)"
-  secret_get "${KEYU}_RECOVER_PASS" | sh "$REPO/deploy/edge/mqtt-rpc/set-recover-password.sh" "$READER"
+  secret_get "${KEYU}_RECOVER_PASS" | sh "$REPO/deploy/edge/mqtt-rpc/set-recover-password.sh" "$READER" ||
+    die "could not set the recover password on the reader; the one in the secrets file is not on it"
   rssh 'passwd -S recover | cut -d" " -f1,2'
 }
 

@@ -119,7 +119,3 @@ At the screen: Alt+F4 closes Chrome, and it relaunches 10 s later unless
 - Fixed readers being commissioned and validated offline (no network onsite)
   is a separate design, not this kit. Commissioning them from this box on a
   bench is [`deploy/edge/cs463/`](../cs463/README.md).
-- The factory-subnet address on `br-demo` has not been applied on a ThinkPad
-  yet. After `sudo ./setup-host.sh demo-lan`, `ip -4 addr show br-demo` must
-  list both `192.168.8.10/24` and `192.168.25.1/24`, and DHCP must still hand
-  out `192.168.8.x`.

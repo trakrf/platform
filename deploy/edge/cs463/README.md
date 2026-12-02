@@ -24,9 +24,11 @@ bench router:
 
 1. `sudo ../laptop/setup-host.sh packages demo-lan`. It gives the LAN bridge a
    second address, `192.168.25.1/24`, which is how a factory-fresh reader at
-   `192.168.25.160` is reached. Check with `ip -4 addr show br-demo`.
+   `192.168.25.160` is reached. Check with `ip -4 addr show br-demo`: it must
+   list both addresses, and still does after a reboot.
 2. This repo, with its tags (`git fetch --tags`), and Go: `(cd mqtt-rpc && go build ./...)`
    must pass. The installer cross-builds the daemon from this checkout.
+   `setup-host.sh` does not install Go: `sudo apt-get install golang-go`.
 3. An SSH key: `ssh-keygen -t ed25519` if `~/.ssh/id_ed25519.pub` is missing.
 4. `cp commission.env.example commission.env` and fill it in. For the kit's own
    stack: `BROKER_HOST=192.168.8.10`, `BROKER_PORT=1883`, `BROKER_TLS=false`,
@@ -35,7 +37,12 @@ bench router:
    mode `600`), one `NAME=value` per line: `BROKER_USER`, `BROKER_PASS`,
    `API_EMAIL`, `API_PASSWORD`. On the kit the broker credential is in
    `/srv/trakrf/secrets/.env` and the login in `/srv/trakrf/secrets/logins.passwords`.
-   The login's current org must be the one `ORG_SLUG` names.
+   The login's current org must be the one `ORG_SLUG` names. Both files are
+   readable only by the stack's own user, so read them with `sudo`.
+6. The lease table is readable only by root. In `commission.env`, set
+   `DHCP_LEASES_CMD='sudo cat /var/lib/NetworkManager/dnsmasq-br-demo.leases'`,
+   and run `sudo -v` just before `first`. Without it `first` ends in "no DHCP
+   lease after 90 s" with the real error hidden.
 
 `just test-commission` runs the scripts' own checks, with no reader attached.
 
@@ -63,6 +70,28 @@ can be in progress at once.
 
 Every step can be run again. It finds before it creates, keeps a password it has
 already generated, and never replaces a factory backup.
+
+`./commission-one.sh <reader> <place> <location-key> "<Location name>"` runs
+steps 1 to 10 and `poweroff` for one factory-fresh reader, in order. It stops at
+the first step that exits with an error, pauses for the plug-in, the antenna and
+the tag, and resumes from a named step with `FROM=<step>`. `health` and
+`poweroff` report without failing, so read their last lines.
+
+What to expect:
+
+- **Wait for the vendor app, not for ping.** A reader answers ping about a
+  minute before its app does. `first` run in that gap stops with "model: not
+  reported". Run it again; `commission-one.sh` waits for the app itself.
+- **The reader key is lower case.** A key typed off the label in capitals is
+  refused.
+- **`release` prints nothing for about three minutes.** It is not hung.
+- **`dhcp_reserve` leaves the SSH alias on the old lease.** Once the reader takes
+  the pinned address, every step fails with "No route to host" until `HostName`
+  for that reader in `~/.ssh/config` is changed to the pinned address.
+- **To rename a place**, run `register` with the new place, then `cloudserver`,
+  `seed`, `ready` and `health`, and delete the old device and location in the
+  app. `register` accepts a location key that already exists, so two readers can
+  share one location.
 
 Other steps: `output <reader> <place> <gpo-port> <name>` (an alarm output on the
 reader), `gpo_pulse`, `recover_login` (logs in as a site operator would, and
@@ -134,8 +163,10 @@ from the recovery partition over the debug serial port, for either model
 - Every step, on a bench CS203X, three times from factory state, against a
   broker with TLS and a plain one. (`release` ran once, before it learned to
   refuse a release that does not know the model.)
-- `baseline` on a CS463 (web application 1.3.23).
-- Not yet on a CS463: the other steps. They are the commands that commissioned
-  CS463s before, moved here and re-arranged, and the cleanup plan is pinned to a
-  CS463's own lists in `test_factory_cleanup.py`.
-- Not yet anywhere: `dhcp_reserve`, and the kit's `192.168.25.1/24` address.
+- Steps 1 to 10 and `poweroff`, on six CS463s from
+  factory state, on the ThinkPad kit against its own stack. Five of them through
+  `commission-one.sh`. `dhcp_reserve` on one.
+- The kit's `192.168.25.1/24` address, including across a reboot.
+- A commissioned CS463 with the kit's uplink off: it kept reading, and after a
+  power cycle it took its lease, reconnected and read again with no internet.
+- Not yet anywhere: `address_static`.
