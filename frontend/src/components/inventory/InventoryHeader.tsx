@@ -4,6 +4,7 @@ import type { ExportFormat } from '@/types/export';
 import { InventorySearchBar } from './InventorySearchBar';
 import { ScanModeToggle } from './ScanModeToggle';
 import { useDeviceStore } from '@/stores';
+import { useUIStore } from '@/stores/uiStore';
 import { PaidGate } from '@/components/entitlement';
 
 interface InventoryHeaderProps {
@@ -54,6 +55,8 @@ export function InventoryHeader({
 }: InventoryHeaderProps) {
   const scanButtonActive = useDeviceStore((state) => state.scanButtonActive); // UI button state
   const toggleScanButton = useDeviceStore((state) => state.toggleScanButton);
+  // Camera mode has no reader round to start or stop (TRA-1333).
+  const isCamera = useUIStore((state) => state.scanTabMode) === 'camera';
 
   return (
     <div className="px-4 md:px-6 py-4 border-b border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 flex-shrink-0">
@@ -65,6 +68,7 @@ export function InventoryHeader({
           </h3>
           <div className="flex items-center space-x-1">
             <ScanModeToggle />
+            {!isCamera && (
             <button
               onClick={() => toggleScanButton()}
               disabled={readerState === 'Disconnected' || readerState === 'Busy' || readerState === 'Connecting'}
@@ -81,6 +85,7 @@ export function InventoryHeader({
             >
               {scanButtonActive ? <Pause className="w-3.5 h-3.5 sm:w-4 sm:h-4" /> : <Play className="w-3.5 h-3.5 sm:w-4 sm:h-4" />}
             </button>
+            )}
             <button
               onClick={onUploadCSV}
               disabled={isProcessingCSV}
@@ -143,6 +148,7 @@ export function InventoryHeader({
         </div>
         <div className="flex items-center space-x-2">
           <ScanModeToggle />
+          {!isCamera && (
           <button
             onClick={() => toggleScanButton()}
             disabled={readerState === 'Disconnected' || readerState === 'Busy' || readerState === 'Connecting'}
@@ -160,6 +166,7 @@ export function InventoryHeader({
             <span className="md:hidden text-xs">{scanButtonActive ? '⏸' : '▶'}</span>
             <span className="hidden md:inline">{scanButtonActive ? 'Stop' : 'Start'}</span>
           </button>
+          )}
           <button
             onClick={onUploadCSV}
             disabled={isProcessingCSV}
