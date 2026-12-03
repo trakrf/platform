@@ -4,6 +4,7 @@ import { useDeviceStore } from '@/stores/deviceStore';
 const MODES: { value: ScanTabMode; label: string }[] = [
   { value: 'rfid', label: 'RFID' },
   { value: 'barcode', label: 'Barcode' },
+  { value: 'camera', label: 'Camera' },
 ];
 
 interface ScanModeToggleProps {
@@ -16,7 +17,7 @@ interface ScanModeToggleProps {
 }
 
 /**
- * RFID | Barcode segmented toggle (TRA-1031). Uncontrolled it drives the Scan
+ * RFID | Barcode | Camera segmented toggle (TRA-1031, TRA-1333). Uncontrolled it drives the Scan
  * tab's uiStore.scanTabMode; the Kits tab passes mode/onSelect to bind its
  * per-view mode instead (TRA-1033). Session-local either way.
  */
