@@ -72,7 +72,7 @@ func (s *Service) Signup(ctx context.Context, request auth.SignupRequest, userAg
 	var usr user.User
 	userQuery := `
 		INSERT INTO trakrf.users (email, name, phone, password_hash)
-		VALUES ($1, $2, $3, $4)
+		VALUES (lower($1), $2, $3, $4)
 		RETURNING id, email, name, password_hash, last_login_at, settings, metadata, created_at, updated_at
 	`
 	err = tx.QueryRow(ctx, userQuery, request.Email, request.Name, request.Phone, passwordHash).Scan(
@@ -223,7 +223,7 @@ func (s *Service) signupWithInvitation(ctx context.Context, request auth.SignupR
 	var usr user.User
 	userQuery := `
 		INSERT INTO trakrf.users (email, name, password_hash)
-		VALUES ($1, $2, $3)
+		VALUES (lower($1), lower($2), $3)
 		RETURNING id, email, name, password_hash, last_login_at, settings, metadata, created_at, updated_at
 	`
 	err = tx.QueryRow(ctx, userQuery, request.Email, request.Email, passwordHash).Scan(

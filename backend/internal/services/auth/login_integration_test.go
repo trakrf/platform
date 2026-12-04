@@ -73,3 +73,36 @@ func TestLogin_PopulatesLastLoginAt(t *testing.T) {
 	assert.True(t, resp2.User.LastLoginAt.After(*resp.User.LastLoginAt),
 		"second login timestamp %v must be after first %v", resp2.User.LastLoginAt, resp.User.LastLoginAt)
 }
+
+// An address typed with different case than at invite/signup must still log in,
+// and the stored address must be lowercase whatever case it was written with.
+func TestLogin_EmailCaseInsensitive(t *testing.T) {
+	t.Setenv("JWT_SECRET", "login-test")
+	store, cleanup := testutil.SetupTestDB(t)
+	defer cleanup()
+	pool := store.Pool().(*pgxpool.Pool)
+	ctx := context.Background()
+
+	orgID := testutil.CreateTestAccount(t, pool)
+	hash, err := password.Hash("s3cret!!")
+	require.NoError(t, err)
+
+	var userID int
+	require.NoError(t, pool.QueryRow(ctx, `
+		INSERT INTO trakrf.users (name, email, password_hash)
+		VALUES ('Case Test', 'case-test@example.com', $1) RETURNING id`, hash,
+	).Scan(&userID))
+	_, err = pool.Exec(ctx, `
+		INSERT INTO trakrf.org_users (org_id, user_id, role, status)
+		VALUES ($1, $2, 'admin', 'active')`, orgID, userID)
+	require.NoError(t, err)
+
+	svc := NewService(pool, store, nil)
+	stubJWT := func(int, string, *int) (string, error) { return "stub-token", nil }
+	_, err = svc.Login(ctx, authmodels.LoginRequest{Email: "CASE-Test@Example.com", Password: "s3cret!!"},
+		"", "", password.Compare, stubJWT)
+	require.NoError(t, err)
+
+	_, err = pool.Exec(ctx, `INSERT INTO trakrf.users (name, email, password_hash) VALUES ('x', 'Mixed@Example.com', 'x')`)
+	require.Error(t, err, "a mixed-case email must be rejected by the lowercase CHECK")
+}

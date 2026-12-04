@@ -95,7 +95,7 @@ func (c *Client) SendPasswordResetEmail(toEmail, resetURL, token string) error {
 		Subject: fmt.Sprintf("%s Reset your password", getEmailPrefix()),
 		Html: fmt.Sprintf(`
 			<h2>Reset your password</h2>
-			<p>Click the link below to reset your TrakRF password. This link expires in 24 hours.</p>
+			<p>Click the link below to reset your TrakRF password. This link expires in 72 hours.</p>
 			<p><a href="%s">Reset Password</a></p>
 			<p>If you didn't request this, you can safely ignore this email.</p>
 			%s
