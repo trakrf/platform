@@ -8,8 +8,14 @@ export type TabType = 'scan' | 'settings' | 'locate' | 'kits' | 'help' | 'assets
 export type TabId = TabType;
 
 // Scan tab read mode (TRA-1031). Session-local, never persisted — always
-// boots as 'rfid'; barcode is the secondary use case.
-export type ScanTabMode = 'rfid' | 'barcode';
+// boots as 'rfid'; barcode is the secondary use case. 'camera' decodes
+// barcodes from the device camera and needs no reader (TRA-1331).
+export type ScanTabMode = 'rfid' | 'barcode' | 'camera';
+
+/** Modes whose reads are barcodes: the CS108's scanner, or the camera. */
+export function isBarcodeScanMode(mode: ScanTabMode): boolean {
+  return mode === 'barcode' || mode === 'camera';
+}
 
 // Notification interface
 interface Notification {

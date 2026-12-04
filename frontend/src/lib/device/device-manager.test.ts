@@ -45,6 +45,14 @@ describe('resolveModeForTab kits view modes (TRA-1033)', () => {
     expect(resolveModeForTab('kits', 'barcode', 'rfid')).toBe(ReaderMode.INVENTORY);
   });
 
+  it('scan tab in camera mode parks a connected reader in IDLE (TRA-1333)', () => {
+    expect(resolveModeForTab('scan', 'camera')).toBe(ReaderMode.IDLE);
+  });
+
+  it('kits tab in camera mode parks a connected reader in IDLE (TRA-1333)', () => {
+    expect(resolveModeForTab('kits', 'rfid', 'camera')).toBe(ReaderMode.IDLE);
+  });
+
   it('kits mode defaults to rfid when omitted', () => {
     expect(resolveModeForTab('kits', 'rfid')).toBe(ReaderMode.INVENTORY);
   });
