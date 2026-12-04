@@ -108,7 +108,7 @@ the bucket.
    transition.
 
 6. **One actor per org.** Each org's live and heard machines are owned by one
-   goroutine with a bounded mailbox (`backend/internal/presence/actor.go`).
+   goroutine with a bounded mailbox (`backend/internal/actor/actor.go`).
    Clock ticks (age-out) go into the same mailbox, so nothing else touches the
    state and there are no cross-org locks. Order only matters within an asset,
    and an asset belongs to one org. Overflow drops the oldest reads and counts
@@ -118,18 +118,21 @@ the bucket.
    stored locations. The org is also the sharding key if the engine ever runs
    on more than one replica.
 
-   **Dispatch is not in this ADR's first step.** Today every MQTT message is
-   handled on one paho goroutine, in arrival order across all orgs
-   (`OrderMatters` is never set false). The live tier is handed to the org's
-   actor after commit and never blocks that goroutine, but the scan
-   transaction itself still runs on it, so one slow org still delays the
-   others. Moving the whole per-message pipeline into the org's actor is the
-   next step. It must keep `OrderMatters` at its default: with it false, paho
-   runs each message in a goroutine of its own
-   (`paho.mqtt.golang` `router.go`, `matchAndDispatch`), which loses per-org
-   order. The handler must instead route by topic from the in-memory registry
-   and enqueue without blocking. It needs a CS463 bench check (alarm ON
-   latency, age-out OFF, refresh) before it reaches an org with live alarms.
+   **Ingest runs on the org's actor too (TRA-1420).** The paho handler runs on
+   one goroutine for every org, in arrival order (`OrderMatters` is never set
+   false: with it false, paho runs each message in a goroutine of its own,
+   `paho.mqtt.golang` `router.go`, `matchAndDispatch`, which loses per-org
+   order). So it only routes: topic → org from the in-memory registry, then an
+   enqueue on that org's ingest actor that never blocks and never takes a
+   database connection. The actor does the audit insert, the parse, the scan
+   transaction, post-commit evaluation and the hand-off to the live tier, with
+   its own crossing tracker and arbiter, so one slow org no longer delays
+   another. A topic the registry misses goes to one fallback actor, which
+   audits it and resolves it in the database before handing it to its org.
+   Both mailboxes drop the oldest message on overflow
+   (`ingest_mailbox_dropped_total`) and are dropped on stop. It needs a CS463
+   bench check (alarm ON latency, age-out OFF, refresh) before it reaches an
+   org with live alarms.
 
 7. **Each scan point has a role, and the engine owns every role.** One
    component owns each move (ADR 0027), engine-wide:

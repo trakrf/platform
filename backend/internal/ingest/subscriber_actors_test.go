@@ -1,0 +1,212 @@
+package ingest
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	mqtt "github.com/eclipse/paho.mqtt.golang"
+	dto "github.com/prometheus/client_model/go"
+	"github.com/rs/zerolog"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/trakrf/platform/backend/internal/models/scandevice"
+	"github.com/trakrf/platform/backend/internal/models/scanread"
+	"github.com/trakrf/platform/backend/internal/services/topicroute"
+	"github.com/trakrf/platform/backend/internal/storage"
+)
+
+// orgMessage is a CS463 message on topic "org<N>" whose single read's EPC is
+// its id, so the store can tell messages apart.
+type orgMessage struct {
+	mqtt.Message
+	org int
+	id  string
+}
+
+func (m orgMessage) Topic() string { return fmt.Sprintf("org%d", m.org) }
+func (m orgMessage) Payload() []byte {
+	return []byte(`{"tags":[{"epc":"` + m.id + `","antennaPort":1,"rssi":-50,"timeStampOfRead":1}]}`)
+}
+
+// actorStore is a scanStore safe for the actors' concurrent use. A topic
+// "org<N>" resolves to org N. A scan of org N waits while hold[N] is open, and
+// announces that it started on started.
+type actorStore struct {
+	mu        sync.Mutex
+	audits    int
+	persisted []string // EPCs, in the order their scans ran
+	hold      map[int]chan struct{}
+	started   chan int
+}
+
+func newActorStore() *actorStore {
+	return &actorStore{hold: map[int]chan struct{}{}, started: make(chan int, 16)}
+}
+
+func (a *actorStore) InsertRawTagScan(context.Context, string, []byte) (int64, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.audits++
+	return int64(a.audits), nil
+}
+
+func (a *actorStore) ResolveScanTopic(_ context.Context, topic string) (storage.ScanRoute, bool, error) {
+	var org int
+	if _, err := fmt.Sscanf(topic, "org%d", &org); err != nil {
+		return storage.ScanRoute{}, false, nil
+	}
+	return storage.ScanRoute{OrgID: org, ScanDeviceID: org, DeviceType: scandevice.DeviceTypeCS463}, true, nil
+}
+
+func (a *actorStore) PersistReads(_ context.Context, orgID, _ int, _ int64, _ time.Time, reads []scanread.Read) (storage.PersistResult, error) {
+	a.started <- orgID
+	a.mu.Lock()
+	hold := a.hold[orgID]
+	a.mu.Unlock()
+	if hold != nil {
+		<-hold
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for _, r := range reads {
+		a.persisted = append(a.persisted, strings.ToLower(r.EPC))
+	}
+	return storage.PersistResult{}, nil
+}
+
+func (a *actorStore) PersistReadsDetect(context.Context, int, int, int64, time.Time, []scanread.Read, storage.DetectFunc) (storage.PersistResult, error) {
+	panic("no detector in these tests")
+}
+
+func (a *actorStore) PersistReadsArbitrated(context.Context, int, int, int64, time.Time, []scanread.Read, storage.ArbitrateFunc, storage.DetectFunc) (storage.PersistResult, error) {
+	panic("no arbiter in these tests")
+}
+
+func (a *actorStore) stall(org int) chan struct{} {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	c := make(chan struct{})
+	a.hold[org] = c
+	return c
+}
+
+func (a *actorStore) got() []string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return append([]string(nil), a.persisted...)
+}
+
+func (a *actorStore) auditCount() int {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.audits
+}
+
+// routes is a TopicLister for the registry.
+type routes map[string]storage.ScanRoute
+
+func (r routes) ListScanTopics(context.Context) (map[string]storage.ScanRoute, error) { return r, nil }
+
+// newActorSubscriber registers topics org1 and org2 with the registry; any
+// other org's topic is a registry miss.
+func newActorSubscriber(t *testing.T, store *actorStore, mailbox int) *Subscriber {
+	t.Helper()
+	log := zerolog.Nop()
+	reg := topicroute.NewRegistry(routes{
+		"org1": {OrgID: 1, ScanDeviceID: 1, DeviceType: scandevice.DeviceTypeCS463},
+		"org2": {OrgID: 2, ScanDeviceID: 2, DeviceType: scandevice.DeviceTypeCS463},
+	}, log)
+	require.NoError(t, reg.Reconcile(context.Background()))
+	s := &Subscriber{store: store, registry: reg, mailbox: mailbox, log: log}
+	t.Cleanup(s.Stop)
+	return s
+}
+
+func waitStarted(t *testing.T, store *actorStore, org int) {
+	t.Helper()
+	select {
+	case got := <-store.started:
+		require.Equal(t, org, got)
+	case <-time.After(time.Second):
+		t.Fatalf("org %d's scan never started", org)
+	}
+}
+
+func orgDrops(t *testing.T) float64 {
+	t.Helper()
+	m := &dto.Metric{}
+	require.NoError(t, metricMailboxDropped.WithLabelValues("org").Write(m))
+	return m.GetCounter().GetValue()
+}
+
+func TestActors_StalledOrgDoesNotDelayAnotherOrgsReads(t *testing.T) {
+	store := newActorStore()
+	release := store.stall(1)
+	s := newActorSubscriber(t, store, 0)
+
+	s.handleMessage(nil, orgMessage{org: 1, id: "a1"})
+	waitStarted(t, store, 1)
+	s.handleMessage(nil, orgMessage{org: 1, id: "a2"}) // queues behind the stall
+	s.handleMessage(nil, orgMessage{org: 2, id: "b1"})
+
+	require.Eventually(t, func() bool { return assert.ObjectsAreEqual([]string{"b1"}, store.got()) },
+		time.Second, time.Millisecond, "org 2's read is stored while org 1 is stalled")
+
+	close(release)
+	require.Eventually(t, func() bool { return len(store.got()) == 3 }, time.Second, time.Millisecond)
+	assert.Equal(t, []string{"b1", "a1", "a2"}, store.got(), "org 1's reads kept their order")
+}
+
+func TestActors_OverflowDropsTheOldestMessageAndCountsIt(t *testing.T) {
+	store := newActorStore()
+	release := store.stall(1)
+	s := newActorSubscriber(t, store, 2)
+	before := orgDrops(t)
+
+	s.handleMessage(nil, orgMessage{org: 1, id: "a0"})
+	waitStarted(t, store, 1)
+	for _, id := range []string{"a1", "a2", "a3", "a4"} {
+		s.handleMessage(nil, orgMessage{org: 1, id: id})
+	}
+	assert.Equal(t, 2.0, orgDrops(t)-before)
+
+	close(release)
+	require.Eventually(t, func() bool { return len(store.got()) == 3 }, time.Second, time.Millisecond)
+	assert.Equal(t, []string{"a0", "a3", "a4"}, store.got(), "the two oldest waiting were dropped")
+	assert.Equal(t, 3, store.auditCount(), "a dropped message is never audited: it was never handled")
+}
+
+func TestActors_RegistryMissIsAuditedOnceAndReachesItsOrg(t *testing.T) {
+	store := newActorStore()
+	s := newActorSubscriber(t, store, 0)
+
+	s.handleMessage(nil, orgMessage{org: 7, id: "c1"})
+
+	require.Eventually(t, func() bool { return len(store.got()) == 1 }, time.Second, time.Millisecond)
+	assert.Equal(t, []string{"c1"}, store.got())
+	assert.Equal(t, 1, store.auditCount())
+}
+
+func TestActors_StopDropsEveryMailbox(t *testing.T) {
+	store := newActorStore()
+	release := store.stall(1)
+	s := newActorSubscriber(t, store, 0)
+
+	s.handleMessage(nil, orgMessage{org: 1, id: "a1"})
+	waitStarted(t, store, 1)
+	s.handleMessage(nil, orgMessage{org: 1, id: "a2"})
+	s.Stop()
+	close(release)
+	s.handleMessage(nil, orgMessage{org: 2, id: "b1"})
+	s.handleMessage(nil, orgMessage{org: 7, id: "c1"})
+
+	require.Eventually(t, func() bool { return len(store.got()) == 1 }, time.Second, time.Millisecond)
+	assert.Never(t, func() bool { return len(store.got()) > 1 }, 50*time.Millisecond, time.Millisecond,
+		"the message in hand finished; nothing queued or later ran")
+	assert.Equal(t, []string{"a1"}, store.got())
+}
