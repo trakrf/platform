@@ -23,6 +23,7 @@ type fakeReco struct {
 
 	// profile-create tracking (for ensureProfile tests)
 	createProfileCalls int
+	createProfilePort  int
 	servletPorts       []int // enabledPorts passed to SetProfilePower
 }
 
@@ -101,7 +102,8 @@ func (f *fakeReco) SetProfilePower(ctx context.Context, profileID string, antenn
 	f.servletPorts = enabledPorts
 	return nil
 }
-func (f *fakeReco) CreateProfile(ctx context.Context, s, profileID string, txPowerDBm float64) error {
+func (f *fakeReco) CreateProfile(ctx context.Context, s, profileID string, antennaPort int, txPowerDBm float64) error {
+	f.createProfilePort = antennaPort
 	f.createProfileCalls++
 	f.profiles[profileID] = true // now it exists
 	return nil
@@ -327,5 +329,21 @@ func TestAdapterReconcileUnsupportedOps(t *testing.T) {
 	a := &Adapter{cfg: AdapterConfig{AntennaCount: 2}}
 	if err := a.Reconcile(context.Background()); err == nil {
 		t.Fatal("reconcile must error when rec is nil")
+	}
+}
+
+func TestEnsureProfileArmsTheConfiguredAntenna(t *testing.T) {
+	// A CS203X has no port 1: its internal antenna is port 4.
+	f := newMatchingFake(2)
+	delete(f.profiles, NameProfile)
+	a := &Adapter{cfg: AdapterConfig{AntennaCount: 4, DefaultAntenna: 4}, rec: f, ops: f}
+	if err := a.ensureProfile(context.Background()); err != nil {
+		t.Fatalf("ensureProfile: %v", err)
+	}
+	if f.createProfilePort != 4 {
+		t.Errorf("profile created on port %d, want 4", f.createProfilePort)
+	}
+	if len(f.servletPorts) != 1 || f.servletPorts[0] != 4 {
+		t.Errorf("servlet must enable only port 4, got %v", f.servletPorts)
 	}
 }

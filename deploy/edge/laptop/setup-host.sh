@@ -24,6 +24,11 @@ UPLINKS_FILE="${UPLINKS_FILE:-/etc/trakrf/uplinks.conf}"
 
 DEMO_ADDR=192.168.8.10/24
 DEMO_POOL=192.168.8.100,192.168.8.199
+# Every CSL reader ships static at 192.168.25.160 with gateway .1. A second
+# address on the same bridge reaches a factory-fresh one with no other box and
+# no extra cable; DHCP and DNS stay on the first address. NetworkManager keeps
+# only one address on a `shared` connection, so a dispatcher script adds this one.
+FACTORY_ADDR=192.168.25.1/24
 DEMO_SSID="${DEMO_SSID:-TrakRF}"         # same SSID/PSK as the Slate it replaces,
 DEMO_PSK="${DEMO_PSK:-trakrf.id}"        # so devices re-join untouched
 KIOSK_URL="${KIOSK_URL:-http://localhost:8080}"
@@ -48,7 +53,7 @@ step_packages() {
   export DEBIAN_FRONTEND=noninteractive
   apt-get update -qq
   apt-get install -y -qq curl git podman mosquitto-clients postgresql-client \
-    rsync iw dnsmasq-base openssh-server apache2-utils >/dev/null
+    rsync iw dnsmasq-base openssh-server apache2-utils sshpass jq >/dev/null
   loginctl enable-linger "$STACK_USER"
   echo 'net.ipv4.ip_unprivileged_port_start=443' > /etc/sysctl.d/99-trakrf-rootless-ports.conf
   sysctl -q --system
@@ -167,6 +172,8 @@ step_demo_lan() {
   local tmp; tmp="$(mktemp)"
   sed "s|@DEMO_HOST@|$DEMO_HOST|" "$FILES/dnsmasq-shared-trakrf.conf" > "$tmp"
   install_file "$tmp" /etc/NetworkManager/dnsmasq-shared.d/trakrf.conf 644 >/dev/null
+  sed "s|@FACTORY_ADDR@|$FACTORY_ADDR|" "$FILES/nm-dispatcher-factory-addr" > "$tmp"
+  install_file "$tmp" /etc/NetworkManager/dispatcher.d/50-trakrf-factory-addr 755 >/dev/null
   rm -f "$tmp"
   [ -f /etc/NetworkManager/dnsmasq-shared.d/dhcp-hosts-trakrf.conf ] \
     || printf '# dhcp-host=<mac>,192.168.8.20,cs463\n' > /etc/NetworkManager/dnsmasq-shared.d/dhcp-hosts-trakrf.conf
@@ -202,6 +209,13 @@ step_demo_lan() {
   fi
 
   nmcli con up br-demo >/dev/null
+  # The dispatcher runs just after the bridge is up; give it a few seconds.
+  for _ in 1 2 3 4 5; do
+    ip -4 addr show br-demo | grep -qF "inet $FACTORY_ADDR " && break
+    sleep 1
+  done
+  ip -4 addr show br-demo | grep -qF "inet $FACTORY_ADDR " \
+    || die "br-demo did not take $FACTORY_ADDR (is NetworkManager-dispatcher enabled?)"
   nmcli con up br-demo-wired >/dev/null 2>&1 || log "  $WIRED_IF: no carrier (fine until the PoE switch is plugged in)"
   con_exists br-demo-ap && { nmcli con up br-demo-ap >/dev/null || log "  WARNING: AP failed to start"; }
   ip -4 route show default dev "$UPLINK_IF" | grep -q . || die "uplink default route lost after demo-lan"

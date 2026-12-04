@@ -61,8 +61,9 @@ lint: check-contributing lint-edge (frontend "lint") (backend "lint") (cli "lint
 # quoting slip is found by Tim rather than by CI.
 lint-edge:
     shellcheck deploy/edge/smoke-test.sh deploy/edge/laptop/setup-host.sh deploy/edge/laptop/seed.sh deploy/edge/laptop/files/trakrf-kiosk
+    shellcheck -x deploy/edge/cs463/*.sh
 
-test: test-ops test-release-guards test-db-init test-env-drift test-bootstrap (frontend "test") (backend "test") (cli "test")
+test: test-ops test-release-guards test-db-init test-env-drift test-bootstrap test-commission (frontend "test") (backend "test") (cli "test")
 
 build: (frontend "build") (backend "build") (cli "build")
 
@@ -137,6 +138,11 @@ test-ops:
 # tag decision. Pure bash, no registry or cluster needed.
 test-release-guards:
     @./scripts/test-release-guards.sh
+
+# The reader commissioning scripts' offline self-checks: no reader, no network.
+test-commission:
+    bash deploy/edge/cs463/test-lib.sh
+    cd deploy/edge/cs463 && python3 -B -m unittest -q test_factory_cleanup
 
 # The on-reader daemon (its own Go module) and its deploy scripts. Customer
 # readers keep whatever updater and rollback guard they were installed with, so

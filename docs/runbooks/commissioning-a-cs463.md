@@ -4,12 +4,18 @@ Takes a factory-fresh CSL CS463 to a reader that publishes reads to a TrakRF
 environment, with `mqtt-rpcd` running on it. Reads only: an alarm on a GPO port
 is a [separate step](cs463-alarm-output.md) on top of this one.
 
-Steps 0 to 7 and the install were executed on real readers; where one has a
-command, it is the command that ran. The fault texts and recovery timings on
-the [status page](cs463-status-and-updates.md) come from the daemon's source
-and documentation, not from a reader made to fail. The daemon's contract is in
+Every step here was executed on real readers; where one has a command, it is
+the command that ran. The fault texts and recovery timings on the
+[status page](cs463-status-and-updates.md) come from the daemon's source and
+documentation, not from a reader made to fail. The daemon's contract is in
 [`mqtt-rpc/README.md`](../../mqtt-rpc/README.md) and its installer in
 [`deploy/edge/mqtt-rpc/README.md`](../../deploy/edge/mqtt-rpc/README.md).
+
+**Each section is one step of
+[`deploy/edge/cs463/commission.sh`](../../deploy/edge/cs463/README.md)**, named
+under its heading. The script is how readers get commissioned; this page says
+what each step does and how to check it by hand. A CS203X takes the same steps,
+and what differs for it is in that README.
 
 **The order matters.** Move the reader to the address it ships with right
 after SSH and the clock (§3), so later checks run on that address. Register it
@@ -25,7 +31,8 @@ and that is common. The reader is ready when its retained status reads
 ## 0. Before you start
 
 **The environment must already ingest MQTT.** Confirm the backend subscriber is
-connected (`just ops logs <env>` shows `MQTT subscriber started`). A reader
+connected: its log shows `MQTT subscriber started` (`just ops logs <env>` on a
+cluster, `journalctl --user -u backend` on an edge box). A reader
 publishing into an environment that isn't subscribed looks exactly like a broken
 reader, and you will debug the wrong end.
 
@@ -34,9 +41,10 @@ You need:
 - **A LAN with a `192.168.25.0/24` leg.** CSL readers ship with a static
   `192.168.25.160/24`, gateway `192.168.25.1`, WiFi off (user manual §5.5). Give
   the router a second address on that subnet and the reader is reachable without
-  renumbering anything. This page assumes you reach that router over SSH as
-  `<router>`. **Power up one factory-fresh reader per segment at a time:** they
-  all claim the same address until §3 moves them.
+  renumbering anything; the operator machine can be that router, as the
+  [ThinkPad kit](../../deploy/edge/laptop/README.md) is. **Power up one
+  factory-fresh reader per segment at a time:** they all claim that address
+  until §3 moves them, seconds later (`first` runs §1 to §3 in one go).
 - **An operator machine** with Go (the installer cross-builds the daemon),
   `python3`, `curl`, `openssl`, `mosquitto-clients`, and optionally `sshpass`
   for the first password login. It needs this repo with its tags
@@ -62,9 +70,9 @@ You need:
   A whole-file `-CAfile anchors.pem` check proves nothing here: a bundle that
   leads with an intermediate passes it.
 
-- **The environment's broker credential** (`username` / `password` from the
-  `trakrf-mosquitto-auth` secret in the environment's namespace). It is a shared
-  credential; there is no per-reader one yet.
+- **The environment's broker credential**, from whoever runs it (a cluster keeps
+  it in its `trakrf-mosquitto-auth` secret, an edge box in
+  `/srv/trakrf/secrets/.env`). It is shared; there is no per-reader one yet.
 - **A password manager entry** to receive four new passwords (§2, §8).
 - **The site's network details** (§3): DHCP or a static address, and its DNS
   servers.
@@ -75,7 +83,7 @@ Every `/API` call is an HTTP GET with the password in the query string. Keep it
 out of shell history and out of `ps` by feeding `curl` its URL on stdin:
 
 ```sh
-B=http://<reader>/API          # through a tunnel: ssh -f -N -L 127.0.0.1:8160:192.168.25.160:80 <router>
+B=http://<reader>/API
 login() {
   printf 'url = "%s?command=login&username=root&password=%s"\n' "$B" "$READER_PASS" \
     | curl -s --config - | grep -oE 'session_id=[^<]+' | cut -d= -f2
@@ -91,7 +99,7 @@ another address). The daemon has its own user (§8), so you never block it.
 
 ## 1. Baseline
 
-With `READER_PASS=csl` (the factory default, about to change):
+Steps: `baseline`, and `link` once SSH works. With `READER_PASS=csl` (the factory default, about to change):
 
 | Read | Command | What to check |
 |---|---|---|
@@ -107,14 +115,17 @@ behaviour: for example, `setOperProfile` cannot set antenna enablement, so the
 daemon writes that through the web servlet. A reader on a different build is a
 bench exercise first, not a field one.
 
-**The serial number is not exposed over `/API`** on this build; read it off the
-label if the record needs it.
+**The serial number and the model** are in `getReaderStatus`
+(`reader_serial_number`, `Model name`), on web application 1.3.23 and 1.4.92
+alike. `baseline` prints both and stops if the model is not the key's.
 
-**Choose the reader key now:** `cs463-` + the last three MAC octets, lower case
-(`00:05:7B:xx:yy:zz` → `cs463-xxyyzz`). It becomes the reader ID, the MQTT client
-id and the SSH alias, and is derivable from the reader without a label.
+**Choose the reader key now:** the model, then the last three MAC octets, lower
+case (`00:05:7B:xx:yy:zz` → `cs463-xxyyzz`, or `cs203x-xxyyzz`). It is the
+argument to every step, the reader ID, the MQTT client id and the SSH alias.
 
 ## 2. Replace both default passwords
+
+Step: `access`. It writes the new passwords to the secrets file first.
 
 The web/API `root` and the SSH `root` both ship as `csl`. They are separate
 accounts; change both. The device has no local firewall, so these passwords are
@@ -152,14 +163,17 @@ working), add the daemon's `trakrf` user (§8), and an operator account if asked
 
 ## 3. SSH, the clock and the address
 
-**SSH.** Reach the reader through the router and give it an alias, so the
-installer's `install.sh <alias>` works unchanged:
+Steps: `access` (SSH), then `address_dhcp` to get it off the factory address.
+`setup` sets the reader ID and the clock afterwards, and `address_static <ip>`
+moves it to a site address once the site has given one.
+
+**SSH.** Give the reader an alias, so the installer's `install.sh <alias>` works
+unchanged (add `ProxyJump <router>` only if the reader sits behind one):
 
 ```
 Host cs463-xxyyzz
     HostName 192.168.25.160
     User root
-    ProxyJump <router>
     HostKeyAlias cs463-xxyyzz
 ```
 
@@ -207,11 +221,10 @@ Run the change **on the reader against `localhost`**, so the request does not
 depend on the address it is about to drop. It takes effect immediately, with no
 reboot, and your SSH session to the old address hangs, which is expected.
 
-1. Make the new address reachable from the bench. For DHCP, reserve an address
-   for the reader's MAC on the bench router (on OpenWrt: a `dhcp` `host` entry
-   with `mac` and `ip`). For a site static address, give the bench router a
-   further address on the site's subnet, the way it has one on
-   `192.168.25.0/24`.
+1. Make the new address reachable from the bench. DHCP needs nothing more
+   (`dhcp_reserve` pins the lease if you want it pinned). For a site static
+   address, give the bench router a further address on the site's subnet, the
+   way it has one on `192.168.25.0/24`.
 2. Send one `setNetworkConfig`. **For a static address, set the address and
    the DNS together in the same call**; it writes both connman and the vendor
    config, and the result survived a reboot on a bench reader:
@@ -223,8 +236,8 @@ reboot, and your SSH session to the old address hangs, which is expected.
    ssh cs463-xxyyzz '… curl -s "http://localhost/API?session_id=$S&command=setNetworkConfig&type=ethernet&dhcpmode=1"'
    ```
 
-3. Point the SSH alias and any tunnel at the new address (for DHCP, the lease
-   is in `/tmp/dhcp.leases` on OpenWrt) and confirm `ssh cs463-xxyyzz true`.
+3. Point the SSH alias at the new address (for DHCP, read it from the bench
+   DHCP server's lease table) and confirm `ssh cs463-xxyyzz true`.
 4. Read back what the reader now uses, and resolve the broker with it:
 
    ```sh
@@ -240,13 +253,17 @@ reboot, and your SSH session to the old address hangs, which is expected.
 
 ## 4. Back up the factory config
 
-Before deleting anything, take a copy you can diff against or restore from:
+Step: `access` takes it, before the passwords change. Before deleting anything,
+take a copy you can diff against or restore from:
 
 ```sh
 ssh cs463-xxyyzz 'tar -C /opt/EmbeddedGlassFish -czf - config cert' > cs463-xxyyzz-factory.tgz
 ```
 
 ## 5. Remove every publishing entity
+
+Step: `setup`. It derives the deletes from the reader's own lists, and disables
+any event the factory left armed (a CS203X ships with its Default Event enabled).
 
 The factory image carries demo CloudServers and the events, actions, heartbeats
 and notifications that point at them. Left in place they collide with the
@@ -259,7 +276,8 @@ notification has a non-empty `server_id`; and
 
 ## 6. Register the reader in the platform
 
-In the customer's org, **Scan Devices → Create**:
+Step: `register <reader> <place> [location-key] [location-name]`, through the
+platform's API. By hand, in the customer's org, **Scan Devices → Create**:
 
 | Field | Value |
 |---|---|
@@ -283,19 +301,16 @@ Then add the reader's **location** and one **scan point per connected antenna**
 scan point without a location still produces raw scans, but nothing downstream
 can say where a read happened.
 
-**Check it from the database rather than the UI** (read-only):
-
-```sql
-SELECT id, name, type, transport, publish_topic, is_active
-  FROM trakrf.scan_devices WHERE org_id = <org_id>;
-SELECT name, antenna_port, location_id, is_active
-  FROM trakrf.scan_points WHERE scan_device_id = <scan_device_id>;
-```
+The step prints the device, scan point, antenna port and location it left,
+and running it again changes nothing. With database access, the same facts are
+in `trakrf.scan_devices` and `trakrf.scan_points`.
 
 The backend subscribes as soon as the device is saved; no restart. Its log shows
 `subscribed … topic=<topic>` followed by `topic registry reconciled added=1`.
 
 ## 7. The golden CloudServer
+
+Step: `cloudserver <reader> <place>`, then `seed`, which reboots.
 
 The daemon finds its broker by reading this entry, and the golden event
 publishes through it by name. It is the one golden entity the daemon does not
@@ -363,9 +378,12 @@ after a boot, waiting for the kernel's random pool.
 
 ## 8. Install `mqtt-rpcd`
 
+Steps: `seed`, `install`, `recover`, `ready <reader> <place>`,
+`release <reader> <place>`, `recover_login`.
+
 **Connect the antenna to ANT 1 first, finger-tight, before anything below.** The
 daemon's first reconcile creates `TrakRF mqtt-rpc Profile` as antenna-1-only at
-30 dBm and arms it immediately. Transmitting into an open or badly seated port
+30 dBm and arms it immediately. (A CS203X arms its internal antenna, port 4.) Transmitting into an open or badly seated port
 trips the reader's reflected-power guard (§9) and halts inventory.
 
 **Seed the env file before installing.** `install.sh` creates
@@ -434,6 +452,8 @@ export MQTT_URL    # mqtts://<user>:<password>@<broker-host>:8883, read from a f
 # 18:25:10 online <version> api=healthy golden=applied
 ```
 
+`ready` waits for exactly this, so no RPC is sent before the daemon has
+subscribed: its first broker connection after a boot can take minutes.
 `-watch` prints one line per change. The reader is ready on
 `online … api=healthy golden=applied`, with no `cloudserver_fault`. Every other
 line it can show, and what to do about each, is on the
@@ -452,7 +472,7 @@ power-off. The same page covers each, with what the reader replies and refuses.
 
 ## 9. Verify
 
-Work through [Verifying and soaking a CS463](cs463-verify-and-soak.md). Green is
+Steps: `health <reader> <place>` and `rpc <reader> <place>`. Work through [Verifying and soaking a CS463](cs463-verify-and-soak.md). Green is
 not clean, so each check there names the evidence to read:
 
 - **The reader is actually reading:** a non-zero `DataRate` and no new
@@ -485,8 +505,9 @@ table on the [same page](cs463-verify-and-soak.md#soak).
   check, and the §2 table (`csl` refused on the `/API`, the web form and SSH).
 - `listUsers` shows only `root`, `trakrf` and any operator account, and the
   password manager holds every password, the `recover` one included.
-- **Power it down cleanly, never by pulling power:** `systemctl poweroff`, or
-  `mqtt-rpcctl shutdown` (§8). The daemon drives every GPO off when it stops
+- **Power it down cleanly, never by pulling power:** the `poweroff` step (it
+  stops the daemon, drives every output off, and powers off only if each was
+  acknowledged), `systemctl poweroff`, or `mqtt-rpcctl shutdown` (§8). The daemon drives every GPO off when it stops
   and again when it starts, so a reader with an
   [alarm output](cs463-alarm-output.md) can be powered off as it is. That holds
   for the release §8 installs; a reader on a
