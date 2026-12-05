@@ -9,7 +9,7 @@
  */
 import { useBarcodeStore } from '../../stores/barcodeStore';
 import { useTagStore } from '../../stores/tagStore';
-import { useUIStore } from '../../stores/uiStore';
+import { useUIStore, isBarcodeScanMode } from '../../stores/uiStore';
 import { useKitStore, getKitsScanMode } from '../../stores/kitStore';
 
 export interface BarcodeReadPayload {
@@ -28,11 +28,13 @@ export function routeBarcodeRead(payload: BarcodeReadPayload): void {
   });
 
   const { activeTab, scanTabMode } = useUIStore.getState();
-  const inScanBarcode = activeTab === 'scan' && scanTabMode === 'barcode';
+  // Barcode and Camera modes both feed the inventory pipeline: a camera read
+  // is a barcode read from another source (TRA-1333).
+  const inScanBarcode = activeTab === 'scan' && isBarcodeScanMode(scanTabMode);
   // Kits tab in barcode mode feeds the same pipeline (TRA-1033) — kit flows
   // read their member list from tagStore.
   const inKitsBarcode =
-    activeTab === 'kits' && getKitsScanMode(useKitStore.getState()) === 'barcode';
+    activeTab === 'kits' && isBarcodeScanMode(getKitsScanMode(useKitStore.getState()));
   if (inScanBarcode || inKitsBarcode) {
     useTagStore.getState().addTag({
       epc: payload.barcode,

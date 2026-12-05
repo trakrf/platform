@@ -15,7 +15,7 @@ import (
 func (s *Storage) CreateInvitation(ctx context.Context, orgID int, email string, role models.OrgRole, tokenHash string, invitedBy int, expiresAt time.Time) (int, error) {
 	query := `
 		INSERT INTO trakrf.org_invitations (org_id, email, role, token, invited_by, expires_at)
-		VALUES ($1, $2, $3, $4, $5, $6)
+		VALUES ($1, lower($2), $3, $4, $5, $6)
 		RETURNING id
 	`
 	var id int
@@ -123,7 +123,7 @@ func (s *Storage) IsEmailMember(ctx context.Context, orgID int, email string) (b
 		SELECT EXISTS(
 			SELECT 1 FROM trakrf.org_users ou
 			JOIN trakrf.users u ON u.id = ou.user_id
-			WHERE ou.org_id = $1 AND u.email = $2 AND ou.deleted_at IS NULL AND u.deleted_at IS NULL
+			WHERE ou.org_id = $1 AND u.email = lower($2) AND ou.deleted_at IS NULL AND u.deleted_at IS NULL
 		)
 	`
 	var exists bool
@@ -139,7 +139,7 @@ func (s *Storage) HasPendingInvitation(ctx context.Context, orgID int, email str
 	query := `
 		SELECT EXISTS(
 			SELECT 1 FROM trakrf.org_invitations
-			WHERE org_id = $1 AND email = $2
+			WHERE org_id = $1 AND email = lower($2)
 			  AND expires_at > NOW()
 			  AND cancelled_at IS NULL
 			  AND accepted_at IS NULL
