@@ -79,9 +79,21 @@ describe('ReaderPowerPanel', () => {
     expect(screen.getByText(/the reader refused: already going down: reboot/i)).toBeInTheDocument();
   });
 
-  it('says what happens next once a shutdown is accepted', () => {
+  it('says what happens next once a shutdown is accepted, and stays usable', () => {
     setup(both, { sent: 'shutdown' });
     expect(screen.getByText(/shutting down/i)).toHaveTextContent(/power-cycle it on site/i);
-    expect(screen.getByRole('button', { name: /^reboot$/i })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /^reboot$/i })).toBeEnabled();
+  });
+
+  it('does not blame the network for an unpaid org', () => {
+    setup(both, { error: { response: { status: 402 } } });
+    expect(screen.getByText(/needs an active subscription/i)).toBeInTheDocument();
+  });
+
+  it("shows the server's reason for other client errors", () => {
+    setup(both, {
+      error: { response: { status: 404, data: { error: { detail: 'scan device not found' } } } },
+    });
+    expect(screen.getByText('scan device not found')).toBeInTheDocument();
   });
 });

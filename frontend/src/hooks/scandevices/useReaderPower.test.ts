@@ -35,6 +35,22 @@ describe('useReaderPower', () => {
     await waitFor(() => expect(result.current.sent).toBe('reboot'));
   });
 
+  it('clears the last acknowledgement when another action is sent', async () => {
+    vi.mocked(scanDevicesApi.readerPower)
+      .mockResolvedValueOnce({
+        data: { data: { action: 'reboot', in_ms: 2000 } },
+      } as Awaited<ReturnType<typeof scanDevicesApi.readerPower>>)
+      .mockRejectedValueOnce({ response: { status: 409 } });
+    const { result } = renderHook(() => useReaderPower(10), {
+      wrapper: wrapper(),
+    });
+    await act(() => result.current.power('reboot'));
+    await waitFor(() => expect(result.current.sent).toBe('reboot'));
+    await act(() => result.current.power('reboot'));
+    await waitFor(() => expect(result.current.error).toBeTruthy());
+    expect(result.current.sent).toBeNull();
+  });
+
   it('leaves nothing marked sent when the reader refuses', async () => {
     vi.mocked(scanDevicesApi.readerPower).mockRejectedValue({
       response: { status: 409 },

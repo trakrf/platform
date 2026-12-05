@@ -6,7 +6,8 @@ import type { ReaderPowerAction } from '@/types/scandevices';
 
 /**
  * Cleanly reboot or power off a fixed reader. `sent` is the action the reader
- * acknowledged; after that it goes offline, so there is nothing to poll.
+ * last acknowledged, cleared when another is sent; the reader then goes offline,
+ * so there is nothing to poll.
  */
 export function useReaderPower(deviceId: number) {
   const [sent, setSent] = useState<ReaderPowerAction | null>(null);
@@ -15,6 +16,7 @@ export function useReaderPower(deviceId: number) {
       await ensureOrgContext();
       return (await scanDevicesApi.readerPower(deviceId, action)).data.data;
     },
+    onMutate: () => setSent(null),
     onSuccess: (res) => setSent(res.action),
   });
   return {

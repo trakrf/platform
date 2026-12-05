@@ -151,7 +151,7 @@ func TestPower_RelaysTheMethodAndWhoAsked(t *testing.T) {
 		h, org, dev := softwareFixture(t, d, &fakeReleases{})
 		rr := do(t, h, org, http.MethodPost, fmt.Sprintf("/api/v1/scan-devices/%d/reader-power", dev), `{"action":"`+action+`"}`)
 		require.Equal(t, http.StatusAccepted, rr.Code, rr.Body.String())
-		assert.Equal(t, []powerCall{{method, "software@t.com"}}, d.powCalls)
+		assert.Equal(t, []powerCall{{method, "user:1"}}, d.powCalls)
 		assert.Contains(t, rr.Body.String(), `"action":"`+action+`"`)
 	}
 }

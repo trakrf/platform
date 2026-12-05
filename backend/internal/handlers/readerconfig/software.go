@@ -8,6 +8,7 @@ package readerconfig
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 
@@ -160,12 +161,13 @@ func (h *Handler) Power(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	requestedBy := ""
+	// The reader gets a user id, not an email: its rpc topic is on a shared broker.
+	requestedBy, email := "", ""
 	if c := middleware.GetUserClaims(r); c != nil {
-		requestedBy = c.Email
+		requestedBy, email = fmt.Sprintf("user:%d", c.UserID), c.Email
 	}
 	logger.Get().Info().Str("action", req.Action).Str("base", base).Int("org_id", orgID).
-		Str("requested_by", requestedBy).Str("request_id", reqID).Msg("reader power action requested")
+		Str("requested_by", requestedBy).Str("email", email).Str("request_id", reqID).Msg("reader power action requested")
 	res, err := h.daemon.Power(r.Context(), base, method, requestedBy)
 	if err != nil {
 		var pe *readercontrol.PowerRefusedError

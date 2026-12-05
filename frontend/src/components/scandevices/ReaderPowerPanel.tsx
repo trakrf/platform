@@ -1,5 +1,5 @@
-// ReaderPowerPanel — cleanly reboot or power off a fixed reader from the app
-// (TRA-1316). A clean reboot is the remote fix for a wedged reader; a clean
+// ReaderPowerPanel — cleanly reboot or power off a fixed reader from the app.
+// A clean reboot is the remote fix for a wedged reader; a clean
 // shutdown comes before planned power work, and needs someone on site to undo.
 
 import { useState } from 'react';
@@ -33,8 +33,11 @@ function errorText(err: unknown): string | null {
   const status = e.response?.status;
   const detail = e.response?.data?.error?.detail;
   if (status === 409 && detail) return `The reader refused: ${detail}`;
+  if (status === 402) return 'Rebooting or shutting down a reader needs an active subscription.';
   if (status === 403) return 'Only an org admin can reboot or shut down a reader.';
+  if (status === 503) return 'Reader control is not available on this server.';
   if (status === 504) return 'No reply from the reader. It may already be going down.';
+  if (status && status < 500 && detail) return detail;
   return 'Could not reach the reader. Is it online?';
 }
 
@@ -45,7 +48,9 @@ export function ReaderPowerPanel({ deviceId }: ReaderPowerPanelProps) {
 
   if (!software?.supports_reboot && !software?.supports_shutdown) return null;
 
-  const busy = isPending || sent != null;
+  // Not locked after an ack: a reader back from a reboot can need another, and
+  // one still going down refuses (409) on its own.
+  const busy = isPending;
   const failed = errorText(error);
   const button = 'rounded px-3 py-1.5 disabled:opacity-50';
 
