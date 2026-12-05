@@ -10,6 +10,7 @@
 import { SinglePointLocationField } from './SinglePointLocationField';
 import { AntennaSettingsPanel } from './AntennaSettingsPanel';
 import { ReaderSoftwarePanel } from './ReaderSoftwarePanel';
+import { ReaderPowerPanel } from './ReaderPowerPanel';
 import { deviceProfile } from '@/lib/scandevices/deviceProfile';
 import type { ScanDevice } from '@/types/scandevices';
 
@@ -26,6 +27,7 @@ export function ReaderPointsSection({ device }: ReaderPointsSectionProps) {
       <div className="space-y-4">
         <AntennaSettingsPanel deviceId={device.id} />
         <ReaderSoftwarePanel deviceId={device.id} />
+        <ReaderPowerPanel deviceId={device.id} />
       </div>
     );
   }
