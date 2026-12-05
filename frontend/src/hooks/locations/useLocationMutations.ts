@@ -57,7 +57,14 @@ export function useLocationMutations() {
   const deleteMutation = useMutation({
     mutationFn: async (id: number) => {
       await ensureOrgContext();
-      await locationsApi.delete(id);
+      try {
+        await locationsApi.delete(id);
+      } catch (err) {
+        // 404 means the location is already gone — typically an earlier delete
+        // that finished on the server after its response was lost. The outcome
+        // the caller asked for holds, so treat it as success.
+        if ((err as { response?: { status?: number } })?.response?.status !== 404) throw err;
+      }
       return id;
     },
     onSuccess: (id) => {

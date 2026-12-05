@@ -106,6 +106,32 @@ describe('useLocationMutations', () => {
     expect(cached).toBeUndefined();
   });
 
+  // A slow delete can finish on the server after its response is lost. The
+  // retry then gets 404, and the location is gone all the same.
+  it('should treat 404 on delete as already deleted', async () => {
+    vi.mocked(locationsApi.delete).mockRejectedValue({ response: { status: 404 } });
+    useLocationStore.getState().addLocation(mockLocation);
+
+    const { result } = renderHook(() => useLocationMutations(), {
+      wrapper: createWrapper(),
+    });
+
+    await expect(result.current.delete(1)).resolves.toBe(1);
+    expect(useLocationStore.getState().getLocationById(1)).toBeUndefined();
+  });
+
+  it('should still fail a delete on other errors', async () => {
+    vi.mocked(locationsApi.delete).mockRejectedValue({ response: { status: 502 } });
+    useLocationStore.getState().addLocation(mockLocation);
+
+    const { result } = renderHook(() => useLocationMutations(), {
+      wrapper: createWrapper(),
+    });
+
+    await expect(result.current.delete(1)).rejects.toBeTruthy();
+    expect(useLocationStore.getState().getLocationById(1)).toBeDefined();
+  });
+
   it('should expose loading states', () => {
     const { result } = renderHook(() => useLocationMutations(), {
       wrapper: createWrapper(),
