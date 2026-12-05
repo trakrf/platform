@@ -116,7 +116,7 @@ func (s *Storage) GetUserByEmail(ctx context.Context, email string) (*user.User,
 		SELECT id, email, name, password_hash, last_login_at, settings, metadata, created_at, updated_at,
 		       is_superadmin, last_org_id, must_change_password
 		FROM trakrf.users
-		WHERE email = $1 AND deleted_at IS NULL
+		WHERE email = lower($1) AND deleted_at IS NULL
 	`
 
 	var usr user.User
@@ -152,7 +152,7 @@ func (s *Storage) UpdateUser(ctx context.Context, id int, request user.UpdateUse
 		argPos++
 	}
 	if request.Email != nil {
-		updates = append(updates, fmt.Sprintf("email = $%d", argPos))
+		updates = append(updates, fmt.Sprintf("email = lower($%d)", argPos))
 		args = append(args, *request.Email)
 		argPos++
 	}
