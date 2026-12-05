@@ -15,6 +15,7 @@ two kits never claim one name.
 | Uplink (venue, house, hotspot) | built-in `wlp3s0` (ath11k) | NM profiles `uplink-*` from `/etc/trakrf/uplinks.conf` |
 | Demo LAN 192.168.8.0/24, box = `.10` | USB dongle (TP-Link Archer T3U, `rtw88_8822bu`) as AP + `enp2s0f0` | bridge `br-demo`, NM shared mode (DHCP .100–.199, DNS) |
 | CS463 | Ethernet through an 802.3at PoE switch | on `br-demo`, so **Ethernet is never an uplink** |
+| Factory-fresh reader at `192.168.25.160` | the same Ethernet | `br-demo` also holds `192.168.25.1/24`, with no DHCP on it |
 | Remote access | Tailscale (`trakrf-demo-1`) | key-based OpenSSH over the tailnet; Tailscale SSH **off** |
 | Screen | GDM autologin as `kiosk` | Chrome `--kiosk http://localhost:8080` |
 
@@ -44,8 +45,10 @@ sudo deploy/edge/laptop/setup-host.sh
 sudo tailscale up --hostname=trakrf-demo-1     # no --ssh: see "Why" below
 
 # 4. Stack: deploy/edge/README.md "First-time bring-up", steps 2-4, except:
-systemctl --user mask cloudflared.service traefik.service   # see below
-systemctl --user start mosquitto.service backend.service
+systemctl --user mask traefik.service   # see below
+#    The tunnel token goes in /srv/trakrf/secrets/cloudflared.env (mode 600) as
+#    TUNNEL_TOKEN=<token>. It is this box's own tunnel, not the EliteDesk's.
+systemctl --user start mosquitto.service backend.service cloudflared.service
 
 # 5. Seed: the org plus its logins. Add people to /srv/trakrf/secrets/logins.conf
 #    (email|name|role|superadmin); passwords land in logins.passwords.
@@ -58,11 +61,16 @@ sudo reboot
 
 ### Why each piece is the way it is
 
-- **cloudflared and Traefik are masked.** Tailscale is the remote path, and the
-  kiosk browses `http://localhost:8080`. `localhost` is a secure context, so Web
-  Bluetooth to the CS108 works without TLS. Unmask Traefik and issue an
-  `app.demo-1.trakrf.id` cert (`deploy/edge/README.md` "TLS cert") only if a
-  second laptop has to join.
+- **cloudflared runs, Traefik is masked.** The Cloudflare Tunnel publishes the
+  app at `https://app.demo-1.trakrf.id` and goes straight to
+  `http://backend:8080`, so nothing on the box terminates TLS. The app is on the
+  public internet behind only its login: every login in `logins.conf` must have
+  a generated password.
+- **The kiosk browses `http://localhost:8080`**, so it works with no uplink.
+  `localhost` is a secure context, so Web Bluetooth to the CS108 works without
+  TLS. A second laptop on the demo LAN uses the public name, through the
+  tunnel, and so needs the uplink. The demo LAN's DNS does not answer that name
+  with this box's address: nothing here listens on 443.
 - **`apparmor` step.** Ubuntu 26.04 ships a host profile for
   `/usr/sbin/mosquitto` that also confines the binary inside the rootless
   container, so the broker can't open `/mosquitto/config/mosquitto.conf`.
@@ -116,4 +124,5 @@ At the screen: Alt+F4 closes Chrome, and it relaunches 10 s later unless
   (then `podman unshare chown 1883:1883` the passwd file and restart
   mosquitto and the backend), rather than re-entering a new one on each device.
 - Fixed readers being commissioned and validated offline (no network onsite)
-  is a separate design, not this kit.
+  is a separate design, not this kit. Commissioning them from this box on a
+  bench is [`deploy/edge/cs463/`](../cs463/README.md).

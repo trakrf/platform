@@ -33,6 +33,20 @@ describe('ScanModeToggle (TRA-1031)', () => {
     expect(useUIStore.getState().scanTabMode).toBe('barcode');
   });
 
+  it('offers RFID | Barcode | Camera, in that order (TRA-1333)', () => {
+    render(<ScanModeToggle />);
+    const labels = screen.getAllByRole('button').map((b) => b.textContent);
+    expect(labels).toEqual(['RFID', 'Barcode', 'Camera']);
+  });
+
+  it('clicking Camera switches the mode and stops a running round (TRA-1333)', () => {
+    useDeviceStore.setState({ scanButtonActive: true });
+    render(<ScanModeToggle />);
+    fireEvent.click(screen.getByRole('button', { name: 'Camera' }));
+    expect(useDeviceStore.getState().scanButtonActive).toBe(false);
+    expect(useUIStore.getState().scanTabMode).toBe('camera');
+  });
+
   it('re-clicking the active mode is a no-op', () => {
     useDeviceStore.setState({ scanButtonActive: true });
     render(<ScanModeToggle />);

@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"reflect"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -125,7 +126,7 @@ func (f *fakeOps) SetProfilePower(ctx context.Context, profileID string, antenna
 	return f.setErr
 }
 
-func (f *fakeOps) CreateProfile(ctx context.Context, session, profileID string, txPowerDBm float64) error {
+func (f *fakeOps) CreateProfile(ctx context.Context, session, profileID string, antennaPort int, txPowerDBm float64) error {
 	f.callOrder = append(f.callOrder, "CreateProfile")
 	return nil
 }
@@ -346,6 +347,45 @@ func TestSetOperProfile_DisableAntenna(t *testing.T) {
 	}
 }
 
+func TestSetOperProfile_PowerNotAppliedFails(t *testing.T) {
+	// Seen on a reader running vendor web application 1.4.92: the servlet
+	// enabled the antenna, threw, and left the power where it was. The ports
+	// matched, so the change was reported as applied.
+	before := profile("TrakRF", "4", map[int]float64{4: 30.0})
+	after := profile("TrakRF", "4", map[int]float64{4: 30.0})
+	f := &fakeOps{profiles: []Profile{before, after}}
+	a := newAdapter(f)
+	_, err := a.SetOperProfile(context.Background(), readerrpc.ReaderConfig{
+		Antennas: []readerrpc.AntennaConfig{{Antenna: 4, Enabled: true, PowerDBm: 27.0}},
+	}, false)
+	if err == nil {
+		t.Fatal("a power the reader did not take must not be reported as applied")
+	}
+	if !strings.Contains(err.Error(), "power not applied") {
+		t.Errorf("error = %v, want it to say the power was not applied", err)
+	}
+	if len(f.enableSeq) != 0 {
+		t.Errorf("the event must not be re-armed after a failed write, got %v", f.enableSeq)
+	}
+}
+
+func TestSetOperProfile_PowerReadsBackAtOneDecimal(t *testing.T) {
+	// The servlet is sent one decimal place, and a CS463 stores exactly that:
+	// 16.25 read back as 16.2 and 16.75 as 16.8 on a bench reader. A request
+	// finer than the reader's resolution is applied, not failed.
+	for _, tc := range []struct{ asked, stored float64 }{{16.25, 16.2}, {16.75, 16.8}, {16.5, 16.5}, {16, 16}} {
+		before := profile("TrakRF", "4", map[int]float64{4: 30.0})
+		after := profile("TrakRF", "4", map[int]float64{4: tc.stored})
+		f := &fakeOps{profiles: []Profile{before, after}}
+		a := newAdapter(f)
+		if _, err := a.SetOperProfile(context.Background(), readerrpc.ReaderConfig{
+			Antennas: []readerrpc.AntennaConfig{{Antenna: 4, Enabled: true, PowerDBm: tc.asked}},
+		}, false); err != nil {
+			t.Errorf("asked %v, reader stored %v: %v", tc.asked, tc.stored, err)
+		}
+	}
+}
+
 func TestSetOperProfile_VerifyMismatchFails(t *testing.T) {
 	before := profile("TrakRF", "1,2", map[int]float64{1: 30.0, 2: 22.5})
 	after := profile("TrakRF", "", map[int]float64{1: 25.0}) // servlet wiped antenna_port
@@ -462,7 +502,7 @@ func TestSetOperProfile_PhaseSequencingReleasesSessions(t *testing.T) {
 	a := newAdapter(f)
 
 	if _, err := a.SetOperProfile(context.Background(), readerrpc.ReaderConfig{
-		Antennas: []readerrpc.AntennaConfig{{Antenna: 1, Enabled: true, PowerDBm: 25.0}},
+		Antennas: []readerrpc.AntennaConfig{{Antenna: 1, Enabled: true, PowerDBm: 30.0}}, // the power the fake reads back
 	}, false); err != nil {
 		t.Fatalf("SetOperProfile: %v", err)
 	}
@@ -491,7 +531,7 @@ func TestSetOperProfile_LoginServletBeforeWrite(t *testing.T) {
 	a := newAdapter(f)
 
 	if _, err := a.SetOperProfile(context.Background(), readerrpc.ReaderConfig{
-		Antennas: []readerrpc.AntennaConfig{{Antenna: 1, Enabled: true, PowerDBm: 25.0}},
+		Antennas: []readerrpc.AntennaConfig{{Antenna: 1, Enabled: true, PowerDBm: 30.0}}, // the power the fake reads back
 	}, false); err != nil {
 		t.Fatalf("SetOperProfile: %v", err)
 	}

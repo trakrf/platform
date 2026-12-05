@@ -16,6 +16,7 @@ import { ConfigurationSpinner } from '@/components/ConfigurationSpinner';
 import { useSortableInventory } from '@/hooks/useSortableInventory';
 import { usePagination } from '@/hooks/usePagination';
 import { BrowserSupportBanner } from '@/components/inventory/BrowserSupportBanner';
+import { CameraPanel } from '@/components/inventory/CameraPanel';
 import { ProcessingOverlay } from '@/components/loaders/ProcessingOverlay';
 import { ErrorBanner } from '@/components/banners/ErrorBanner';
 import { InventoryHeader } from '@/components/inventory/InventoryHeader';
@@ -40,6 +41,10 @@ export default function InventoryScreen() {
 
   const readerState = useDeviceStore((state) => state.readerState);
   const scanTabMode = useUIStore((state) => state.scanTabMode);
+  // Camera mode reads through the device camera and needs no reader, so the
+  // reader spinner, the Bluetooth banner and the trigger hint don't apply
+  // (TRA-1333).
+  const isCamera = scanTabMode === 'camera';
   const tags = useTagStore((state) => state.tags);
   const clearTags = useTagStore((state) => state.clearTags);
   const sortColumn = useTagStore((state) => state.sortColumn);
@@ -375,8 +380,10 @@ export default function InventoryScreen() {
 
   return (
     <div className="h-full flex flex-col p-2 md:p-3 space-y-2">
-      <ConfigurationSpinner readerState={readerState} mode={scanTabMode === 'barcode' ? 'Barcode' : 'RFID'} />
-      <BrowserSupportBanner />
+      {!isCamera && (
+        <ConfigurationSpinner readerState={readerState} mode={scanTabMode === 'barcode' ? 'Barcode' : 'RFID'} />
+      )}
+      {!isCamera && <BrowserSupportBanner />}
 
       <input
         ref={fileInputRef}
@@ -432,6 +439,11 @@ export default function InventoryScreen() {
           isAuthenticated={isAuthenticated}
         />
 
+        {isCamera && (
+          <div className="px-4 md:px-6 pt-3">
+            <CameraPanel />
+          </div>
+        )}
 
         {tags.length === 0 ? (
           <div className="flex-1 flex items-center justify-center p-12">
@@ -443,7 +455,11 @@ export default function InventoryScreen() {
                 {readerState === ReaderState.SCANNING ? 'Searching for items...' : 'No items scanned'}
               </h3>
               <p className="text-gray-500 dark:text-gray-400">
-                {readerState === ReaderState.SCANNING ? 'Scan in progress, items will appear here' : 'Press and hold trigger button to start scanning'}
+                {isCamera
+                  ? 'Barcodes read by the camera will appear here'
+                  : readerState === ReaderState.SCANNING
+                    ? 'Scan in progress, items will appear here'
+                    : 'Press and hold trigger button to start scanning'}
               </p>
             </div>
           </div>
