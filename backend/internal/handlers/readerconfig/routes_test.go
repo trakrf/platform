@@ -26,6 +26,11 @@ func TestRegisterRoutes_UpdateIsAdminGatedAndReadIsNot(t *testing.T) {
 	r.ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/api/v1/scan-devices/1/reader-software/update", bytes.NewBufferString(`{"version":"v2"}`)))
 	assert.Equal(t, http.StatusForbidden, rr.Code)
 
+	// Rebooting or powering off a reader takes a site offline: admin only.
+	rr = httptest.NewRecorder()
+	r.ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/api/v1/scan-devices/1/reader-power", bytes.NewBufferString(`{"action":"reboot"}`)))
+	assert.Equal(t, http.StatusForbidden, rr.Code)
+
 	rr = httptest.NewRecorder()
 	r.ServeHTTP(rr, withOrg(httptest.NewRequest(http.MethodGet, "/api/v1/scan-devices/1/reader-software", nil), 1))
 	assert.NotEqual(t, http.StatusForbidden, rr.Code, "reading the version needs no admin")
@@ -53,6 +58,7 @@ func TestRegisterRoutes_ReaderRoutesOutlastTheServerWriteTimeout(t *testing.T) {
 	for _, c := range []struct{ method, path string }{
 		{http.MethodPost, "/api/v1/scan-devices/1/reader-software/update"},
 		{http.MethodPatch, "/api/v1/scan-devices/1/reader-config"},
+		{http.MethodPost, "/api/v1/scan-devices/1/reader-power"},
 	} {
 		req, err := http.NewRequest(c.method, srv.URL+c.path, bytes.NewBufferString(`{}`))
 		require.NoError(t, err)

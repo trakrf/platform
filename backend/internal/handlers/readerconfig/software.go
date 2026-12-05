@@ -13,6 +13,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/trakrf/platform/backend/internal/logger"
 	"github.com/trakrf/platform/backend/internal/middleware"
 	modelerrors "github.com/trakrf/platform/backend/internal/models/errors"
 	"github.com/trakrf/platform/backend/internal/readercontrol"
@@ -25,6 +26,7 @@ import (
 type DaemonRPC interface {
 	GetCapabilities(ctx context.Context, base string) (readerrpc.Capabilities, error)
 	UpdateDaemon(ctx context.Context, base string, p readerrpc.DaemonUpdateParams) (readerrpc.DaemonUpdateResult, error)
+	Power(ctx context.Context, base, method, requestedBy string) (readerrpc.PowerResult, error)
 }
 
 // ReleaseSource resolves a version to its signed manifest. *readerrelease.Source
@@ -108,9 +110,78 @@ func (h *Handler) GetSoftware(w http.ResponseWriter, r *http.Request) {
 	}
 	httputil.WriteJSON(w, http.StatusOK, map[string]any{"data": map[string]any{
 		// Nil for a daemon that predates version reporting.
-		"daemon":          caps.Daemon,
-		"supports_update": slices.Contains(caps.Supports, readerrpc.MethodDaemonUpdate),
+		"daemon":            caps.Daemon,
+		"supports_update":   slices.Contains(caps.Supports, readerrpc.MethodDaemonUpdate),
+		"supports_reboot":   slices.Contains(caps.Supports, readerrpc.MethodReboot),
+		"supports_shutdown": slices.Contains(caps.Supports, readerrpc.MethodShutdown),
 	}})
+}
+
+// PowerRequest is the body of POST .../reader-power.
+type PowerRequest struct {
+	Action string `json:"action"` // "reboot" or "shutdown"
+}
+
+var powerMethods = map[string]string{
+	"reboot":   readerrpc.MethodReboot,
+	"shutdown": readerrpc.MethodShutdown,
+}
+
+// @Summary  Cleanly reboot or power off a reader
+// @Tags     readerconfig,internal
+// @ID       readerconfig.power
+// @Accept   json
+// @Produce  json
+// @Param    scan_device_id path int true "Scan device id"
+// @Param    request body PowerRequest true "reboot or shutdown"
+// @Success  202 {object} map[string]interface{}
+// @Router   /api/v1/scan-devices/{scan_device_id}/reader-power [post]
+func (h *Handler) Power(w http.ResponseWriter, r *http.Request) {
+	reqID := middleware.GetRequestID(r.Context())
+	orgID, err := middleware.GetRequestOrgID(r)
+	if err != nil {
+		httputil.RespondMissingOrgContext(w, r, reqID)
+		return
+	}
+	if h.softwareUnavailable(w, r, reqID) {
+		return
+	}
+	var req PowerRequest
+	if err := httputil.DecodeJSONStrict(r, &req); err != nil {
+		httputil.RespondDecodeError(w, r, err, reqID)
+		return
+	}
+	method, ok := powerMethods[req.Action]
+	if !ok {
+		httputil.WriteJSONError(w, r, http.StatusBadRequest, modelerrors.ErrBadRequest, `action must be "reboot" or "shutdown"`, reqID)
+		return
+	}
+	base, ok := h.deviceBase(w, r, orgID, reqID)
+	if !ok {
+		return
+	}
+	requestedBy := ""
+	if c := middleware.GetUserClaims(r); c != nil {
+		requestedBy = c.Email
+	}
+	logger.Get().Info().Str("action", req.Action).Str("base", base).Int("org_id", orgID).
+		Str("requested_by", requestedBy).Str("request_id", reqID).Msg("reader power action requested")
+	res, err := h.daemon.Power(r.Context(), base, method, requestedBy)
+	if err != nil {
+		var pe *readercontrol.PowerRefusedError
+		switch {
+		case errors.As(err, &pe):
+			// Already going down, or an update is under way: routine, retry later.
+			httputil.WriteJSONError(w, r, http.StatusConflict, modelerrors.ErrConflict, pe.Reason, reqID)
+		case errors.Is(err, readercontrol.ErrNoReply):
+			// Sent, but the reply was lost: the reader may be going down.
+			httputil.WriteJSONError(w, r, http.StatusGatewayTimeout, modelerrors.ErrInternal, err.Error(), reqID)
+		default:
+			httputil.WriteJSONError(w, r, http.StatusBadGateway, modelerrors.ErrInternal, err.Error(), reqID)
+		}
+		return
+	}
+	httputil.WriteJSON(w, http.StatusAccepted, map[string]any{"data": res})
 }
 
 // @Summary  Start a remote update of a reader's daemon

@@ -135,3 +135,55 @@ func TestUpdateSoftware_UnknownDeviceIs404(t *testing.T) {
 	rr := do(t, h, org, http.MethodPost, "/api/v1/scan-devices/999999/reader-software/update", `{"version":"v2"}`)
 	assert.Equal(t, http.StatusNotFound, rr.Code)
 }
+
+func TestGetSoftware_ReportsPowerSupport(t *testing.T) {
+	d := &fakeDaemon{caps: readerrpc.Capabilities{Supports: []string{readerrpc.MethodReboot}}}
+	h, org, dev := softwareFixture(t, d, &fakeReleases{})
+	rr := do(t, h, org, http.MethodGet, fmt.Sprintf("/api/v1/scan-devices/%d/reader-software", dev), "")
+	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+	assert.Contains(t, rr.Body.String(), `"supports_reboot":true`)
+	assert.Contains(t, rr.Body.String(), `"supports_shutdown":false`)
+}
+
+func TestPower_RelaysTheMethodAndWhoAsked(t *testing.T) {
+	for action, method := range map[string]string{"reboot": readerrpc.MethodReboot, "shutdown": readerrpc.MethodShutdown} {
+		d := &fakeDaemon{powRes: readerrpc.PowerResult{Action: action, InMs: 2000}}
+		h, org, dev := softwareFixture(t, d, &fakeReleases{})
+		rr := do(t, h, org, http.MethodPost, fmt.Sprintf("/api/v1/scan-devices/%d/reader-power", dev), `{"action":"`+action+`"}`)
+		require.Equal(t, http.StatusAccepted, rr.Code, rr.Body.String())
+		assert.Equal(t, []powerCall{{method, "software@t.com"}}, d.powCalls)
+		assert.Contains(t, rr.Body.String(), `"action":"`+action+`"`)
+	}
+}
+
+// "Already going down" / "update under way" is routine: a typed 409, not a 502.
+func TestPower_RefusedIs409WithTheReason(t *testing.T) {
+	d := &fakeDaemon{powErr: &readercontrol.PowerRefusedError{Reason: "already going down: reboot"}}
+	h, org, dev := softwareFixture(t, d, &fakeReleases{})
+	rr := do(t, h, org, http.MethodPost, fmt.Sprintf("/api/v1/scan-devices/%d/reader-power", dev), `{"action":"reboot"}`)
+	require.Equal(t, http.StatusConflict, rr.Code, rr.Body.String())
+	assert.Contains(t, rr.Body.String(), `"type":"conflict"`)
+	assert.Contains(t, rr.Body.String(), "already going down: reboot")
+}
+
+func TestPower_LostReplyIs504(t *testing.T) {
+	d := &fakeDaemon{powErr: fmt.Errorf("readercontrol: Reader.Reboot on trakrf.id/x: %w", readercontrol.ErrNoReply)}
+	h, org, dev := softwareFixture(t, d, &fakeReleases{})
+	rr := do(t, h, org, http.MethodPost, fmt.Sprintf("/api/v1/scan-devices/%d/reader-power", dev), `{"action":"reboot"}`)
+	assert.Equal(t, http.StatusGatewayTimeout, rr.Code, rr.Body.String())
+}
+
+func TestPower_UnsentRequestIs502(t *testing.T) {
+	d := &fakeDaemon{powErr: errors.New("readercontrol: publish request: not connected")}
+	h, org, dev := softwareFixture(t, d, &fakeReleases{})
+	rr := do(t, h, org, http.MethodPost, fmt.Sprintf("/api/v1/scan-devices/%d/reader-power", dev), `{"action":"shutdown"}`)
+	assert.Equal(t, http.StatusBadGateway, rr.Code, rr.Body.String())
+}
+
+func TestPower_UnknownDeviceIs404(t *testing.T) {
+	d := &fakeDaemon{}
+	h, org, _ := softwareFixture(t, d, &fakeReleases{})
+	rr := do(t, h, org, http.MethodPost, "/api/v1/scan-devices/999999/reader-power", `{"action":"reboot"}`)
+	assert.Equal(t, http.StatusNotFound, rr.Code)
+	assert.Empty(t, d.powCalls)
+}
