@@ -128,9 +128,12 @@ the bucket.
    transaction, post-commit evaluation and the hand-off to the live tier, with
    its own crossing tracker and arbiter, so one slow org no longer delays
    another. A topic the registry misses goes to one fallback actor, which
-   audits it and resolves it in the database before handing it to its org.
-   Both mailboxes drop the oldest message on overflow
-   (`ingest_mailbox_dropped_total`) and are dropped on stop. It needs a CS463
+   audits it and resolves it in the database before handing it to its org, so
+   a later message for that org that hits the registry can overtake it; misses
+   only happen in the Subscribe/registry race, so that is accepted.
+   Both mailboxes drop the oldest message on overflow, counted by org in
+   `ingest_mailbox_dropped_total`, and are dropped on stop. A dropped message
+   was never audited, so it leaves no `tag_scans` row. It needs a CS463
    bench check (alarm ON latency, age-out OFF, refresh) before it reaches an
    org with live alarms.
 
