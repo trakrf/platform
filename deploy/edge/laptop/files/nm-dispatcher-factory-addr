@@ -1,0 +1,7 @@
+#!/bin/sh
+# NetworkManager keeps one address on a `shared` connection and drops any other
+# without an error. This puts the factory-reader address back on br-demo every
+# time the bridge comes up: at boot, and after any restart of the bridge.
+# @FACTORY_ADDR@ is filled in by setup-host.sh.
+[ "$1" = br-demo ] && [ "$2" = up ] || exit 0
+ip addr replace @FACTORY_ADDR@ dev br-demo

@@ -1,0 +1,140 @@
+#!/usr/bin/env bash
+# Offline self-check of the commissioning scripts: no reader, no network.
+# Run by `just test-commission`.
+set -u
+HERE=$(cd "$(dirname "$0")" && pwd)
+T=$(mktemp -d)
+trap 'rm -rf "$T"' EXIT
+fail=0
+eq() { [ "$2" = "$3" ] || { echo "FAIL $1: got '$2', want '$3'"; fail=1; }; }
+
+cat > "$T/commission.env" <<EOF
+ORG_SLUG=acme
+BROKER_HOST=broker.example
+BROKER_TLS=false
+BROKER_PORT=1883
+API_URL=
+SECRETS_FILE=$T/secrets.env
+DHCP_LEASES_CMD='cat $T/leases'
+EOF
+export COMMISSION_ENV="$T/commission.env" SSH_CONFIG="$T/ssh_config"
+# shellcheck source=deploy/edge/cs463/lib.sh
+. "$HERE/lib.sh"
+load_settings
+
+# settings: file values win, the rest default
+eq "setting from file" "$BROKER_PORT" 1883
+eq "default factory ip" "$FACTORY_IP" 192.168.25.160
+eq "default net mode" "$NET_MODE" dhcp
+
+# need: an empty setting stops the step and names itself
+out=$( (need ORG_SLUG API_URL) 2>&1 ); eq "need exit" $? 2
+case "$out" in *API_URL*) ;; *) echo "FAIL need: '$out' does not name API_URL"; fail=1 ;; esac
+(need ORG_SLUG BROKER_HOST) || { echo "FAIL need: set variables refused"; fail=1; }
+
+# reader key: model and MAC, nothing else accepted
+reader_parse cs203x-0a1b2c
+eq model "$MODEL" cs203x
+eq mac6 "$MAC6" 0a1b2c
+eq mac "$MAC" 00:05:7B:0A:1B:2C
+eq keyu "$KEYU" CS203X_0A1B2C
+eq svc "$SVC" ethernet_00057b0a1b2c_cable
+(reader_parse cs463-0A1B2C) 2>/dev/null; eq "upper-case key refused" $? 2
+(reader_parse foo-123456) 2>/dev/null; eq "unknown model refused" $? 2
+(reader_parse cs463-12345) 2>/dev/null; eq "short mac refused" $? 2
+eq "cs463 antenna" "$(model_antenna cs463)" 1
+eq "cs203x antenna" "$(model_antenna cs203x)" 4
+
+# secrets: one 0600 file, a name is written once, values are never sourced
+eq "absent secret" "$(secret_get NOPE)" ""
+secret_put CS203X_0A1B2C_WEB_PASS 'first'
+secret_put CS203X_0A1B2C_WEB_PASS 'second'
+eq "first write wins" "$(secret_get CS203X_0A1B2C_WEB_PASS)" first
+eq "one line" "$(grep -c '^CS203X_0A1B2C_WEB_PASS=' "$T/secrets.env")" 1
+eq "mode" "$(stat -c %a "$T/secrets.env")" 600
+secret_put BROKER_PASS 'p@ss w&rd/1'
+eq "raw value" "$(secret_get BROKER_PASS)" 'p@ss w&rd/1'
+out=$( (need_secret BROKER_PASS BROKER_USER) 2>&1 ); eq "need_secret exit" $? 2
+case "$out" in *BROKER_USER*) ;; *) echo "FAIL need_secret: '$out' does not name BROKER_USER"; fail=1 ;; esac
+p=$(gen_pass 24); eq "password length" "${#p}" 24
+case "$p" in *[!A-Za-z0-9]*) echo "FAIL gen_pass: not alphanumeric"; fail=1 ;; esac
+
+# a hand-written secrets file with no final newline and loose permissions is repaired, not corrupted
+keep=$SECRETS_FILE; SECRETS_FILE=$T/hand.env
+printf 'HAND=abc' > "$SECRETS_FILE"; chmod 644 "$SECRETS_FILE"
+secret_put NEWONE zzz
+eq "hand-written value intact" "$(secret_get HAND)" abc
+eq "new value readable" "$(secret_get NEWONE)" zzz
+eq "mode tightened" "$(stat -c %a "$SECRETS_FILE")" 600
+(secret_put EMPTY '') 2>/dev/null; eq "an empty secret is refused" $? 2
+eq "and not stored" "$(grep -c '^EMPTY=' "$SECRETS_FILE")" 0
+SECRETS_FILE=$keep
+
+# broker url: credentials are URL-encoded, scheme follows BROKER_TLS
+secret_put BROKER_USER 'reader user'
+eq "broker url" "$(broker_url)" 'mqtt://reader%20user:p%40ss%20w%26rd%2F1@broker.example:1883'
+# shellcheck disable=SC2034  # read by broker_url
+BROKER_TLS=true
+eq "tls scheme" "$(broker_url | cut -d: -f1)" mqtts
+
+# leases: dnsmasq table -> address, by MAC in either case; no entry is an error
+printf '1764547200 00:05:7b:0a:1b:2c 192.168.8.141 csl-7b0a1b2c 01:00:05:7b:0a:1b:2c\n1764547300 aa:bb:cc:dd:ee:ff 192.168.8.150 other *\n' > "$T/leases"
+eq "lease ip" "$(lease_ip 00:05:7B:0A:1B:2C)" 192.168.8.141
+lease_ip 00:05:7B:00:00:01 >/dev/null; eq "no lease" $? 1
+
+# ssh alias: one Host block per reader, updated in place, no jump host
+alias_set cs203x-0a1b2c 192.168.25.160 >/dev/null
+alias_set cs203x-0a1b2c 192.168.8.141 >/dev/null
+eq "one host block" "$(grep -c '^Host cs203x-0a1b2c$' "$T/ssh_config")" 1
+eq "address updated" "$(grep -A1 '^Host cs203x-0a1b2c$' "$T/ssh_config" | tail -1 | tr -s ' ')" " HostName 192.168.8.141"
+eq "host key alias" "$(grep -c 'HostKeyAlias cs203x-0a1b2c' "$T/ssh_config")" 1
+eq "no jump host" "$(grep -c ProxyJump "$T/ssh_config")" 0
+
+# platform steps: an API failure stops the step where it happens, with no write after it
+# shellcheck source=deploy/edge/cs463/platform.sh
+. "$HERE/platform.sh"
+CALLS=$T/calls
+# shellcheck disable=SC2317  # called by platform.sh, not from here
+curl() {   # stands in for the platform; STUB picks what is broken
+  local a method=GET url=''
+  for a in "$@"; do case $a in http*) url=${a#http://api.example} ;; GET | POST | PATCH | DELETE) method=$a ;; esac; done
+  case $url in */auth/login) method=POST ;; esac
+  echo "$method $url" >> "$CALLS"
+  case "$STUB:$method $url" in
+    *":POST /api/v1/auth/login") printf '{"data":{"access_token":"tok"}}' ;;
+    *":GET /api/v1/users/me") printf '{"data":{"current_org":{"identifier":"acme"}}}\n200' ;;
+    "list-down:GET /api/v1/scan-devices"*) printf 'error code: 502\n502' ;;
+    *":GET /api/v1/scan-devices?"*) printf '{"data":[]}\n200' ;;
+    "create-conflict:POST /api/v1/scan-devices") printf '{"title":"publish_topic already in use"}\n409' ;;
+    *) printf '{"data":{"id":7}}\n201' ;;
+  esac
+}
+# shellcheck disable=SC2034  # read by platform.sh
+API_URL=http://api.example
+secret_put API_EMAIL someone@example.com; secret_put API_PASSWORD pw
+reader_parse cs463-0a1b2c
+STUB=list-down; : > "$CALLS"
+out=$( (step_register dock-1) 2>&1 ); eq "register stops when the device list fails" $? 2
+case "$out" in *"HTTP 502"*) ;; *) echo "FAIL register: '$out' does not show the 502"; fail=1 ;; esac
+eq "no create after a failed lookup" "$(grep -c '^POST /api/v1/scan-devices' "$CALLS")" 0
+STUB=create-conflict; : > "$CALLS"
+out=$( (step_register dock-1) 2>&1 ); eq "register stops when the create is refused" $? 2
+eq "nothing after the refused create" "$(tail -1 "$CALLS")" "POST /api/v1/scan-devices"
+unset -f curl
+
+# the dispatcher refuses a bad step or reader before it reads settings or touches the network
+out=$(COMMISSION_ENV=/nonexistent bash "$HERE/commission.sh" 2>&1); eq "no args exit" $? 2
+case "$out" in *"steps:"*baseline*) ;; *) echo "FAIL usage: no step list in '$out'"; fail=1 ;; esac
+COMMISSION_ENV=/nonexistent bash "$HERE/commission.sh" nosuchstep cs463-0a1b2c >/dev/null 2>&1; eq "unknown step exit" $? 2
+out=$(COMMISSION_ENV=/nonexistent bash "$HERE/commission.sh" baseline bogus 2>&1); eq "bad reader exit" $? 2
+case "$out" in *"reader must be"*) ;; *) echo "FAIL bad reader: '$out'"; fail=1 ;; esac
+
+# nothing site-specific is committed: no bench or site subnet, no home directory, no cluster access
+# (/home/root is root's home on the reader, the one /home path that belongs here)
+if grep -rnEi '192\.168\.(8|112)\.|/home/[^r]|kubectl|just ops|ProxyJump|trakrf\.id' \
+    --include='*.sh' --include='*.py' --include='*.example' --exclude=test-lib.sh "$HERE"; then
+  echo "FAIL: site-specific value in the commissioning scripts"; fail=1
+fi
+
+[ $fail = 0 ] && echo "lib: ok"
+exit $fail

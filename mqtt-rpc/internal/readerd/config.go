@@ -19,7 +19,6 @@ import (
 // shares one source of truth with the CloudServer connection the reader already uses.
 const (
 	defaultCloudServerFile = "/opt/EmbeddedGlassFish/config/CloudServer"
-	defaultEventListFile   = "/opt/EmbeddedGlassFish/config/EventListCS463"
 	defaultCertDir         = "/opt/EmbeddedGlassFish/cert/CloudServer"
 	// defaultCloudServerID matches cs463.NameMQTTServer — the daemon both reads its
 	// broker config from this pre-created entry and references it by name in the
@@ -32,6 +31,24 @@ const (
 	defaultEventID      = "TrakRF mqtt-rpc Event"
 	defaultAntennaCount = 4
 )
+
+// readerModel holds what differs between the CSL fixed readers the daemon runs
+// on. Both run the same vendor software, which keeps one EventList per model on
+// disk and reads only its own.
+type readerModel struct {
+	eventListFile string
+	// defaultAntenna is the port the first profile arms. A CS203X has ports 3
+	// (external) and 4 (internal) and no port 1.
+	defaultAntenna int
+}
+
+// defaultModel keeps a reader installed before READERD_MODEL existed a CS463.
+const defaultModel = "cs463"
+
+var readerModels = map[string]readerModel{
+	"cs463":  {eventListFile: "/opt/EmbeddedGlassFish/config/EventListCS463", defaultAntenna: 1},
+	"cs203x": {eventListFile: "/opt/EmbeddedGlassFish/config/EventListCS203X", defaultAntenna: 4},
+}
 
 // errNoEnabledEvent is returned by parseEnabledEvent when the EventList parses but
 // contains no enabled event. LoadConfig treats this as recoverable (falls back to
@@ -52,6 +69,8 @@ type Config struct {
 	Broker       BrokerConfig
 	EventID      string
 	AntennaCount int
+	// DefaultAntenna is the port a newly created profile arms, from READERD_MODEL.
+	DefaultAntenna int
 	// Reconcile, when true (default), runs the golden-config reconcile whenever
 	// /API is healthy and the config is not yet applied (see Monitor).
 	Reconcile bool
@@ -164,6 +183,15 @@ func parseEnabledEvent(data []byte) (string, error) {
 func LoadConfig() (Config, error) {
 	var cfg Config
 
+	// Model first: an unknown one must stop the daemon rather than run a CS203X
+	// as a CS463, which arms an antenna it does not have and reports healthy.
+	modelName := envOr("READERD_MODEL", defaultModel)
+	model, ok := readerModels[modelName]
+	if !ok {
+		return Config{}, fmt.Errorf("readerd: unknown READERD_MODEL %q (want cs463 or cs203x)", modelName)
+	}
+	cfg.DefaultAntenna = model.defaultAntenna
+
 	// Broker: explicit env wins; else auto-discover from the reader's CloudServer.
 	if directURL := os.Getenv("READERD_BROKER_URL"); directURL != "" {
 		cfg.Broker = BrokerConfig{
@@ -209,7 +237,7 @@ func LoadConfig() (Config, error) {
 	if ev := os.Getenv("READERD_EVENT_ID"); ev != "" {
 		cfg.EventID = ev
 	} else {
-		evFile := envOr("READERD_EVENTLIST_FILE", defaultEventListFile)
+		evFile := envOr("READERD_EVENTLIST_FILE", model.eventListFile)
 		data, err := os.ReadFile(evFile)
 		if err != nil {
 			return Config{}, fmt.Errorf("readerd: read EventList file: %w", err)
