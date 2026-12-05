@@ -14,6 +14,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/trakrf/platform/backend/internal/arbitration"
+	"github.com/trakrf/platform/backend/internal/detection"
 	"github.com/trakrf/platform/backend/internal/models/scandevice"
 	"github.com/trakrf/platform/backend/internal/models/scanread"
 	"github.com/trakrf/platform/backend/internal/services/topicroute"
@@ -209,4 +211,91 @@ func TestActors_StopDropsEveryMailbox(t *testing.T) {
 	assert.Never(t, func() bool { return len(store.got()) > 1 }, 50*time.Millisecond, time.Millisecond,
 		"the message in hand finished; nothing queued or later ran")
 	assert.Equal(t, []string{"a1"}, store.got())
+}
+
+// detectStore sends the detector path (a non-nil Detector routes a scan to
+// PersistReadsDetect) through actorStore's PersistReads, so it is recorded.
+type detectStore struct{ *actorStore }
+
+func (d detectStore) PersistReadsDetect(ctx context.Context, orgID, scanDeviceID int, tagScanID int64, receivedAt time.Time, reads []scanread.Read, _ storage.DetectFunc) (storage.PersistResult, error) {
+	return d.actorStore.PersistReads(ctx, orgID, scanDeviceID, tagScanID, receivedAt, reads)
+}
+
+// L1 (TRA-1420): the stateful stages are built once per org, by that org's
+// actor, and never shared. A subscriber that built them once and handed the
+// same instance to every org would pass the other tests.
+func TestActors_EachOrgBuildsAndKeepsItsOwnStages(t *testing.T) {
+	store := newActorStore()
+	s := newActorSubscriber(t, store, 8)
+	s.store = detectStore{store}
+
+	log := zerolog.Nop()
+	var mu sync.Mutex
+	var built []*detection.Pipeline
+	s.SetStages(func() Stages {
+		p := detection.NewPipeline(&log)
+		mu.Lock()
+		built = append(built, p)
+		mu.Unlock()
+		return Stages{Detector: p}
+	}, arbitration.Config{})
+
+	s.handleMessage(nil, orgMessage{org: 1, id: "a1"})
+	s.handleMessage(nil, orgMessage{org: 2, id: "b1"})
+	s.handleMessage(nil, orgMessage{org: 1, id: "a2"})
+	require.Eventually(t, func() bool { return len(store.got()) == 3 }, time.Second, 5*time.Millisecond)
+
+	mu.Lock()
+	defer mu.Unlock()
+	require.Len(t, built, 2, "one set of stages per org, not per message")
+	s.mu.Lock()
+	org1, org2 := s.orgs[1].stages.Detector, s.orgs[2].stages.Detector
+	s.mu.Unlock()
+	require.NotNil(t, org1)
+	require.NotNil(t, org2)
+	assert.NotSame(t, org1, org2, "two orgs must not share a detector")
+	assert.ElementsMatch(t, built, []*detection.Pipeline{org1, org2}, "each org keeps the stages built for it")
+}
+
+// timedStore records the receivedAt each read was persisted with.
+type timedStore struct {
+	*actorStore
+	mu sync.Mutex
+	at map[string]time.Time
+}
+
+func (ts *timedStore) PersistReads(ctx context.Context, orgID, scanDeviceID int, tagScanID int64, receivedAt time.Time, reads []scanread.Read) (storage.PersistResult, error) {
+	ts.mu.Lock()
+	for _, r := range reads {
+		ts.at[strings.ToLower(r.EPC)] = receivedAt
+	}
+	ts.mu.Unlock()
+	return ts.actorStore.PersistReads(ctx, orgID, scanDeviceID, tagScanID, receivedAt, reads)
+}
+
+// L2 (TRA-1420): receivedAt is stamped when the message arrives, so time spent
+// waiting in a mailbox never shifts the server time its reads are judged at.
+func TestActors_ReceivedAtIsArrivalTimeNotProcessingTime(t *testing.T) {
+	store := newActorStore()
+	ts := &timedStore{actorStore: store, at: map[string]time.Time{}}
+	s := newActorSubscriber(t, store, 8)
+	s.store = ts
+
+	release := store.stall(1)
+	s.handleMessage(nil, orgMessage{org: 1, id: "a1"})
+	waitStarted(t, store, 1)
+
+	arrived := time.Now()
+	s.handleMessage(nil, orgMessage{org: 1, id: "a2"}) // queues behind the stall
+	const queued = 200 * time.Millisecond
+	time.Sleep(queued)
+	close(release)
+
+	require.Eventually(t, func() bool { return len(store.got()) == 2 }, time.Second, 5*time.Millisecond)
+	ts.mu.Lock()
+	got, ok := ts.at["a2"]
+	ts.mu.Unlock()
+	require.True(t, ok, "a2 was persisted")
+	assert.WithinDuration(t, arrived, got, queued/4,
+		"a2 is stamped when it arrived, not when its org's actor reached it %s later", queued)
 }
