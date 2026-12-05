@@ -45,7 +45,7 @@ func (a *Actor[T]) Submit(item T) bool {
 	}
 	dropped := len(a.items) >= a.capacity
 	if dropped {
-		a.items = a.items[1:]
+		a.items = a.pop()
 	}
 	a.items = append(a.items, item)
 	a.mu.Unlock()
@@ -100,10 +100,18 @@ func (a *Actor[T]) next() (func(), *T, bool) {
 	}
 	if len(a.items) > 0 {
 		item := a.items[0]
-		a.items = a.items[1:]
+		a.items = a.pop()
 		return nil, &item, true
 	}
 	return nil, nil, false
+}
+
+// pop drops the head, clearing its slot so the backing array does not keep it
+// alive until the next reallocation. Call with a.mu held.
+func (a *Actor[T]) pop() []T {
+	var zero T
+	a.items[0] = zero
+	return a.items[1:]
 }
 
 func (a *Actor[T]) run() {
