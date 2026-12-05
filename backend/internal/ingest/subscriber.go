@@ -202,6 +202,9 @@ func (s *Subscriber) handleMessage(_ mqtt.Client, m mqtt.Message) {
 	// Server time wins over reader timeStampOfRead, and it is the arrival time:
 	// time spent queued must not shift what the reads are judged at.
 	msg := message{topic: m.Topic(), payload: m.Payload(), receivedAt: time.Now()}
+	// A registry miss detours through the fallback before reaching its org, so a
+	// later message for that org which hits the registry can overtake it. Misses
+	// only happen in the Subscribe/registry race, so this is accepted.
 	if route, ok := s.registry.Lookup(msg.topic); ok {
 		s.enqueue(job{message: msg, route: route})
 		return

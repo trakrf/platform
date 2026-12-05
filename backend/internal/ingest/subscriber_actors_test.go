@@ -139,10 +139,10 @@ func waitStarted(t *testing.T, store *actorStore, org int) {
 	}
 }
 
-func orgDrops(t *testing.T) float64 {
+func orgDrops(t *testing.T, org string) float64 {
 	t.Helper()
 	m := &dto.Metric{}
-	require.NoError(t, metricMailboxDropped.WithLabelValues("org").Write(m))
+	require.NoError(t, metricMailboxDropped.WithLabelValues("org", org).Write(m))
 	return m.GetCounter().GetValue()
 }
 
@@ -168,14 +168,15 @@ func TestActors_OverflowDropsTheOldestMessageAndCountsIt(t *testing.T) {
 	store := newActorStore()
 	release := store.stall(1)
 	s := newActorSubscriber(t, store, 2)
-	before := orgDrops(t)
+	before, otherBefore := orgDrops(t, "1"), orgDrops(t, "2")
 
 	s.handleMessage(nil, orgMessage{org: 1, id: "a0"})
 	waitStarted(t, store, 1)
 	for _, id := range []string{"a1", "a2", "a3", "a4"} {
 		s.handleMessage(nil, orgMessage{org: 1, id: id})
 	}
-	assert.Equal(t, 2.0, orgDrops(t)-before)
+	assert.Equal(t, 2.0, orgDrops(t, "1")-before, "the drops are counted against the org that overflowed")
+	assert.Equal(t, 0.0, orgDrops(t, "2")-otherBefore)
 
 	close(release)
 	require.Eventually(t, func() bool { return len(store.got()) == 3 }, time.Second, time.Millisecond)

@@ -31,8 +31,8 @@ var (
 
 	metricMailboxDropped = promauto.NewCounterVec(prometheus.CounterOpts{
 		Name: "ingest_mailbox_dropped_total",
-		Help: "MQTT messages dropped, oldest first, because a mailbox was full, by mailbox.",
-	}, []string{"mailbox"}) // org, fallback
+		Help: "MQTT messages dropped, oldest first, because a mailbox was full, by mailbox and org.",
+	}, []string{"mailbox", "org_id"}) // mailbox: org, fallback; org_id is empty for the fallback
 
 	metricReadsDropped = promauto.NewCounterVec(prometheus.CounterOpts{
 		Name: "ingest_reads_dropped_total",

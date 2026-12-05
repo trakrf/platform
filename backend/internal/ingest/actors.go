@@ -1,6 +1,7 @@
 package ingest
 
 import (
+	"strconv"
 	"time"
 
 	"github.com/trakrf/platform/backend/internal/actor"
@@ -10,7 +11,8 @@ import (
 )
 
 // defaultMailbox is how many messages each org's mailbox, and the fallback's,
-// holds before the oldest is dropped.
+// holds before the oldest is dropped. A message dropped from an org's mailbox
+// was never audited, so it leaves no tag_scans row: only the drop counter.
 const defaultMailbox = 1024
 
 // message is one MQTT message as it arrived. receivedAt is stamped on arrival,
@@ -66,7 +68,7 @@ func (s *Subscriber) org(id int) *orgPipeline {
 	if s.newStages != nil {
 		p.stages = s.newStages()
 	}
-	p.Actor = actor.New(s.capacity(), metricMailboxDropped.WithLabelValues("org").Inc,
+	p.Actor = actor.New(s.capacity(), metricMailboxDropped.WithLabelValues("org", strconv.Itoa(id)).Inc,
 		func(j job) { s.derive(p.stages, j) })
 	s.orgs[id] = p
 	return p
@@ -81,7 +83,7 @@ func (s *Subscriber) fallbackActor() *actor.Actor[message] {
 		return nil
 	}
 	if s.fallback == nil {
-		s.fallback = actor.New(s.capacity(), metricMailboxDropped.WithLabelValues("fallback").Inc, func(m message) {
+		s.fallback = actor.New(s.capacity(), metricMailboxDropped.WithLabelValues("fallback", "").Inc, func(m message) {
 			if j, ok := s.resolve(m); ok {
 				s.enqueue(j)
 			}
