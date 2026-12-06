@@ -1,0 +1,101 @@
+name: Discord PR notifications
+
+# Posts pull request activity to the team Discord #github channel: PR opened
+# (or marked ready), review requested, review submitted, and merged.
+#
+# Discord's built-in GitHub endpoint (<webhook>/github) drops
+# pull_request "review_requested" events, so review requests never showed up
+# in #github. This posts them ourselves through a plain Discord webhook.
+#
+# Setup (needs repo or org admin; the repo is public, so never commit the URL):
+#   secret   DISCORD_GITHUB_WEBHOOK_URL  Discord webhook for #github
+#   variable DISCORD_USER_MAP (optional) JSON {"github-login": "discord-user-id"}
+#            so reviewers get a real @mention instead of their GitHub login.
+# Without the secret the job logs a notice and succeeds, so it never blocks a PR.
+#
+# pull_request_target (not pull_request) so PRs from forks can read the secret.
+# Safe here because the job never checks out or runs PR code; every PR-supplied
+# string reaches the shell only through env and is JSON-encoded by jq.
+
+on:
+  pull_request_target:
+    types: [opened, reopened, ready_for_review, review_requested, closed]
+  pull_request_review:
+    types: [submitted]
+
+permissions: {}
+
+jobs:
+  notify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Post to Discord
+        env:
+          WEBHOOK_URL: ${{ secrets.DISCORD_GITHUB_WEBHOOK_URL }}
+          USER_MAP: ${{ vars.DISCORD_USER_MAP }}
+          EVENT_NAME: ${{ github.event_name }}
+          ACTION: ${{ github.event.action }}
+          REPO: ${{ github.repository }}
+          NUMBER: ${{ github.event.pull_request.number }}
+          TITLE: ${{ github.event.pull_request.title }}
+          URL: ${{ github.event.pull_request.html_url }}
+          AUTHOR: ${{ github.event.pull_request.user.login }}
+          ACTOR: ${{ github.actor }}
+          DRAFT: ${{ github.event.pull_request.draft }}
+          MERGED: ${{ github.event.pull_request.merged }}
+          REVIEWER: ${{ github.event.requested_reviewer.login || github.event.requested_team.name }}
+          REVIEW_STATE: ${{ github.event.review.state }}
+          REVIEW_URL: ${{ github.event.review.html_url }}
+        run: |
+          set -euo pipefail
+          if [ -z "${WEBHOOK_URL}" ]; then
+            echo "::notice::DISCORD_GITHUB_WEBHOOK_URL is not set; skipping."
+            exit 0
+          fi
+
+          # GitHub login -> Discord mention, falling back to the login.
+          who() {
+            local id=""
+            if [ -n "${USER_MAP}" ]; then
+              id=$(jq -r --arg u "$1" '.[$u] // empty' <<<"${USER_MAP}" 2>/dev/null || true)
+            fi
+            if [ -n "${id}" ]; then printf '<@%s>' "${id}"; else printf '**%s**' "$1"; fi
+          }
+
+          link="[${REPO}#${NUMBER}](<${URL}>)"
+          msg=""
+          color=0
+          case "${EVENT_NAME}/${ACTION}" in
+            pull_request_target/opened|pull_request_target/reopened|pull_request_target/ready_for_review)
+              [ "${DRAFT}" = "true" ] && { echo "Draft PR; skipping."; exit 0; }
+              verb=${ACTION/ready_for_review/marked ready}
+              msg="🆕 $(who "${AUTHOR}") ${verb} ${link}"
+              color=3447003 ;;
+            pull_request_target/review_requested)
+              [ "${DRAFT}" = "true" ] && { echo "Draft PR; skipping."; exit 0; }
+              msg="👀 $(who "${REVIEWER}"), **${ACTOR}** requested your review on ${link}"
+              color=16776960 ;;
+            pull_request_target/closed)
+              [ "${MERGED}" = "true" ] || { echo "Closed without merge; skipping."; exit 0; }
+              msg="✅ **${ACTOR}** merged ${link}"
+              color=10181046 ;;
+            pull_request_review/submitted)
+              case "${REVIEW_STATE}" in
+                approved)          msg="👍 **${ACTOR}** approved ${link}"; color=5763719 ;;
+                changes_requested) msg="✋ **${ACTOR}** requested changes on ${link}"; color=15548997 ;;
+                *) echo "Review state ${REVIEW_STATE}; skipping."; exit 0 ;;
+              esac
+              msg="${msg} · $(who "${AUTHOR}")" ;;
+            *) echo "Unhandled ${EVENT_NAME}/${ACTION}"; exit 0 ;;
+          esac
+
+          payload=$(jq -n --arg content "${msg}" --arg title "${TITLE}" \
+            --arg url "${URL}" --argjson color "${color}" '{
+              content: $content,
+              embeds: [{title: $title, url: $url, color: $color}],
+              allowed_mentions: {parse: ["users"]}
+            }')
+          curl -fsS --retry 3 -H 'Content-Type: application/json' \
+            -d "${payload}" "${WEBHOOK_URL}" >/dev/null
+          echo "Posted: ${msg}"
