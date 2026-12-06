@@ -50,11 +50,13 @@ jobs:
       # decision is made here, inside the job, and not with a `paths-ignore`
       # trigger: lint-test is a required check on main, and a workflow that
       # never starts never reports, so the PR would stay blocked. What counts
-      # as documentation is scripts/ci-docs-only.sh, which is tested in
-      # `just test`. Pushes to main and preview always run everything.
+      # as documentation is scripts/ci-docs-only.sh; its tests run first, so a
+      # broken classifier fails the job instead of skipping it. Pushes to main
+      # and preview always run everything.
       - name: Classify change
         id: scope
         run: |
+          ./scripts/test-ci-docs-only.sh
           docs_only=false
           if [ "${{ github.event_name }}" = pull_request ]; then
             # An empty or failed diff classifies as code, so the fallback is
