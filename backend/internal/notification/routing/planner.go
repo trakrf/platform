@@ -233,7 +233,7 @@ func (p *DeliveryPlanner) loadNames(ctx context.Context, orgID int, occ notifica
 	if occ.LocationID != nil {
 		locationIDs = []int{*occ.LocationID}
 	}
-	if occ.IsCrossing() {
+	if occ.FromLocationID != nil {
 		locationIDs = append(locationIDs, *occ.FromLocationID)
 	}
 	assets, locations, err := p.store.LookupMoveNames(ctx, orgID, []int{occ.AssetID}, locationIDs)
@@ -249,8 +249,11 @@ func (p *DeliveryPlanner) loadNames(ctx context.Context, orgID int, occ notifica
 		location = locations[*occ.LocationID]
 	}
 	data := newTemplateData(asset, location, occ.OccurredAt)
-	if occ.IsCrossing() && locations[*occ.FromLocationID] != "" {
+	if occ.FromLocationID != nil {
 		data.FromLocationName = locations[*occ.FromLocationID]
+		if data.FromLocationName == "" {
+			data.FromLocationName = unknownLocation // deleted since the move
+		}
 	}
 	return data, true, nil
 }
@@ -259,16 +262,12 @@ func (p *DeliveryPlanner) loadNames(ctx context.Context, orgID int, occ notifica
 // any write, so a template error leaves nothing behind. EventID is not known
 // yet and is filled in inside the transaction.
 func (p *DeliveryPlanner) buildMessages(source notificationevent.Source, occ notificationevent.Occurrence, data TemplateData, cands []candidate) ([]planned, error) {
-	templateSource := source
-	if occ.IsCrossing() {
-		templateSource = crossingSource
-	}
 	var out []planned
 	for i, c := range cands {
 		if c.Outcome != "" {
 			continue
 		}
-		r, err := p.renderer.Render(templateSource, c.Channel, data)
+		r, err := p.renderer.Render(source, c.Channel, data)
 		if err != nil {
 			return nil, fmt.Errorf("routing: render for recipient %d: %w", c.Subscriber.RecipientID, err)
 		}
