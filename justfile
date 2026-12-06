@@ -152,6 +152,12 @@ test-mqtt-rpc:
     cd mqtt-rpc && go vet ./... && go test -race ./...
     shellcheck -s sh deploy/edge/mqtt-rpc/mqtt-rpcd-guard deploy/edge/mqtt-rpc/install.sh deploy/edge/mqtt-rpc/rollback.sh deploy/edge/mqtt-rpc/set-recover-password.sh deploy/edge/mqtt-rpc/update-to-release.sh
 
+# The docs-only classifier lint-test uses to skip its heavy steps. It must
+# never call a file that something reads "documentation". lint-test runs this
+# before it classifies, on every run, docs-only ones included.
+test-ci-docs-only:
+    @./scripts/test-ci-docs-only.sh
+
 # TRA-1085 item 4 — a clean VERSION requires its CHANGELOG.md section. Inert
 # during development (VERSION carries -dev). Run in CI inside `lint-test` so it
 # needs no new required-check context.

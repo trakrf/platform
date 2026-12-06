@@ -32,13 +32,62 @@ jobs:
     runs-on: ubuntu-24.04
     # Without this the job inherits the 360-minute Actions default. A hung test
     # runner would then occupy a runner for six hours and emit no signal about
-    # what happened — see TRA-1050. The job takes ~5 min when healthy.
+    # what happened — see TRA-1050. A full run takes about 9.5 minutes, 4 of
+    # them e2e; a docs-only PR skips to setup plus the docs checks, under a
+    # minute.
     timeout-minutes: 30
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          # A pull_request checkout is the merge commit, so depth 2 is enough
+          # for HEAD^1 (the base) and the diff the next step classifies.
+          fetch-depth: 2
+
+      # ── Docs-only PRs ────────────────────────────────────────────────────────
+      #
+      # A PR that changes only documentation skips build, lint, tests, the
+      # database and e2e, and runs the cheap checks that read docs instead. The
+      # decision is made here, inside the job, and not with a `paths-ignore`
+      # trigger: lint-test is a required check on main, and a workflow that
+      # never starts never reports, so the PR would stay blocked. What counts
+      # as documentation is scripts/ci-docs-only.sh; its tests run first, so a
+      # broken classifier fails the job instead of skipping it. Pushes to main
+      # and preview always run everything.
+      - name: Classify change
+        id: scope
+        run: |
+          ./scripts/test-ci-docs-only.sh
+          docs_only=false
+          if [ "${{ github.event_name }}" = pull_request ]; then
+            # An empty or failed diff classifies as code, so the fallback is
+            # the full run, never a skip.
+            docs_only=$(git diff --name-only HEAD^1 HEAD | ./scripts/ci-docs-only.sh) || docs_only=false
+            git diff --name-only HEAD^1 HEAD
+          fi
+          echo "docs_only=${docs_only}" >> "$GITHUB_OUTPUT"
+          echo "docs_only=${docs_only}"
+
+      # Pulling and extracting the TimescaleDB image takes about 70 s. Start it
+      # now, in the background, so that overlaps setup, build, lint and tests
+      # instead of running after them. "Start database" below waits for this
+      # to finish and then does the readiness wait and bootstrap as before.
+      # Same directory as `just database up`, so it is the same compose project.
+      - name: Start database container (background)
+        if: steps.scope.outputs.docs_only != 'true'
+        env:
+          POSTGRES_PASSWORD: postgres
+        working-directory: database
+        run: |
+          # setsid + nohup for the same reason as "Start backend": a plain `&`
+          # is not reliably orphaned between Actions steps.
+          setsid nohup bash -c '
+            docker compose up -d timescaledb > /tmp/db-up.log 2>&1
+            echo $? > /tmp/db-up.exit.tmp && mv /tmp/db-up.exit.tmp /tmp/db-up.exit
+          ' > /dev/null 2>&1 &
 
       - name: Set up Go
+        if: steps.scope.outputs.docs_only != 'true'
         uses: actions/setup-go@v5
         with:
           go-version: '1.26'
@@ -63,19 +112,31 @@ jobs:
       - name: Install workspace deps
         run: pnpm install --frozen-lockfile
 
+      # The checks that read documentation. no-dead-http-config scans every
+      # tracked text file, docs included, so tests/config still runs here.
+      - name: Docs checks (docs-only PRs)
+        if: steps.scope.outputs.docs_only == 'true'
+        run: |
+          just check-contributing
+          pnpm --filter frontend exec vitest run tests/config/
+
       - name: Build frontend (required for backend go:embed)
+        if: steps.scope.outputs.docs_only != 'true'
         run: |
           pnpm --filter frontend build
           mkdir -p backend/frontend
           cp -r frontend/dist backend/frontend/dist
 
       - name: Install swag CLI
+        if: steps.scope.outputs.docs_only != 'true'
         run: go install github.com/swaggo/swag/cmd/swag@v1.16.6
 
       - name: Generate OpenAPI specs (swag init + apispec — required for swaggerspec go:embed)
+        if: steps.scope.outputs.docs_only != 'true'
         run: just backend api-spec
 
       - name: Changelog gate (release PRs only)
+        if: steps.scope.outputs.docs_only != 'true'
         # TRA-1085 item 4 / TRA-1126. Deliberately a step inside lint-test
         # rather than its own job: the main-branch-protection ruleset requires
         # the exact contexts `build`, `lint-test`, `api-spec` and `main
@@ -85,15 +146,18 @@ jobs:
         run: just check-changelog
 
       - name: Lint
+        if: steps.scope.outputs.docs_only != 'true'
         run: just lint
 
       - name: Test
+        if: steps.scope.outputs.docs_only != 'true'
         # Step-level guard as well as the job-level one, so a hang points at the
         # step that hung instead of just failing the whole job on timeout.
         timeout-minutes: 10
         run: just test
 
       - name: Test mqtt-rpc (reader daemon + deploy scripts)
+        if: steps.scope.outputs.docs_only != 'true'
         timeout-minutes: 10
         run: just test-mqtt-rpc
 
@@ -124,11 +188,26 @@ jobs:
       # (roles, passwords, the Feistel key) uses the deliberately well-known
       # defaults in database/justfile, so no secret is needed here at all.
       - name: Start database
+        if: steps.scope.outputs.docs_only != 'true'
+        timeout-minutes: 5
         env:
           POSTGRES_PASSWORD: postgres
-        run: just database up
+        run: |
+          # Wait for the background start from the top of the job. By now it
+          # has normally been done for minutes.
+          for i in $(seq 1 180); do
+            [ -f /tmp/db-up.exit ] && break
+            sleep 1
+          done
+          cat /tmp/db-up.log 2>/dev/null || true
+          if [ "$(cat /tmp/db-up.exit 2>/dev/null)" != 0 ]; then
+            echo "::error::background 'docker compose up -d timescaledb' failed or did not finish"
+            exit 1
+          fi
+          just database up
 
       - name: Migrate and grant
+        if: steps.scope.outputs.docs_only != 'true'
         env:
           POSTGRES_PASSWORD: postgres
         run: |
@@ -136,6 +215,7 @@ jobs:
           just database grants
 
       - name: Start backend
+        if: steps.scope.outputs.docs_only != 'true'
         env:
           POSTGRES_PASSWORD: postgres
           APP_ENV: test
@@ -157,9 +237,11 @@ jobs:
           exit 1
 
       - name: Install Playwright browser
+        if: steps.scope.outputs.docs_only != 'true'
         run: pnpm --filter frontend exec playwright install --with-deps chromium
 
       - name: E2E (non-hardware subset)
+        if: steps.scope.outputs.docs_only != 'true'
         timeout-minutes: 12
         env:
           # Playwright's own webServer starts vite (CI=true, USE_BRIDGE unset),
