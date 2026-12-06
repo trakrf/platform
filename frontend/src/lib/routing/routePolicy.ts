@@ -66,6 +66,7 @@ export const ROUTE_REQUIRES_AUTH: ReadonlySet<TabType> = new Set<TabType>([
  *   flipped before the flow lands here. A card that blinks in front of someone
  *   who just signed up is worse than the status quo. Deliberate (Mike,
  *   2026-07-28); do not tidy it into the set above.
+ * - `unsubscribe` — people who get alert emails often have no account.
  */
 export const PUBLIC_ROUTES: ReadonlySet<TabType> = new Set<TabType>([
   'scan',
@@ -78,6 +79,7 @@ export const PUBLIC_ROUTES: ReadonlySet<TabType> = new Set<TabType>([
   'reset-password',
   'accept-invite',
   'create-org',
+  'unsubscribe',
 ]);
 
 export function routeAuthGate(
