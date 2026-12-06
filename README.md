@@ -300,12 +300,10 @@ See `justfile` for all available commands.
 
 ## Deployment
 
-### SaaS (Railway)
-```bash
-# Single container deployment
-docker build -t trakrf/platform .
-railway up
-```
+### SaaS
+CI (`.github/workflows/docker-build.yml`) builds the image, which runs on GKE.
+See [`docs/releasing.md`](docs/releasing.md) for cutting a release and promoting
+it to prod.
 
 ### Self-Hosted
 ```bash
