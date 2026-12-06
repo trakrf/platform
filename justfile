@@ -63,7 +63,7 @@ lint-edge:
     shellcheck deploy/edge/smoke-test.sh deploy/edge/laptop/setup-host.sh deploy/edge/laptop/seed.sh deploy/edge/laptop/files/trakrf-kiosk
     shellcheck -x deploy/edge/cs463/*.sh
 
-test: test-ops test-release-guards test-db-init test-env-drift test-bootstrap test-commission (frontend "test") (backend "test") (cli "test")
+test: test-ops test-release-guards test-ci-docs-only test-db-init test-env-drift test-bootstrap test-commission (frontend "test") (backend "test") (cli "test")
 
 build: (frontend "build") (backend "build") (cli "build")
 
@@ -151,6 +151,11 @@ test-commission:
 test-mqtt-rpc:
     cd mqtt-rpc && go vet ./... && go test -race ./...
     shellcheck -s sh deploy/edge/mqtt-rpc/mqtt-rpcd-guard deploy/edge/mqtt-rpc/install.sh deploy/edge/mqtt-rpc/rollback.sh deploy/edge/mqtt-rpc/set-recover-password.sh deploy/edge/mqtt-rpc/update-to-release.sh
+
+# The docs-only classifier lint-test uses to skip its heavy steps. It must
+# never call a file that something reads "documentation".
+test-ci-docs-only:
+    @./scripts/test-ci-docs-only.sh
 
 # TRA-1085 item 4 — a clean VERSION requires its CHANGELOG.md section. Inert
 # during development (VERSION carries -dev). Run in CI inside `lint-test` so it
