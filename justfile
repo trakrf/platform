@@ -125,6 +125,15 @@ gcp-auth *ARGS:
 psql *ARGS:
     @just ops psql "$@"
 
+# Read-only psql as `trakrf-readonly` (no exec needed, works for gcp-dev):
+# `just psql-ro preview`, `just psql-ro prod "SELECT count(*) FROM trakrf.organizations;"`
+psql-ro *ARGS:
+    @just ops psql-ro "$@"
+
+# Subscribe to the broker as `trakrf-readonly`: `just mqtt-sub prod`, or with a topic
+mqtt-sub *ARGS:
+    @just ops mqtt-sub "$@"
+
 # Follow backend logs: `just logs preview`, `just logs prod 1h`
 logs *ARGS:
     @just ops logs "$@"
