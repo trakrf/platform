@@ -32,8 +32,9 @@ jobs:
     runs-on: ubuntu-24.04
     # Without this the job inherits the 360-minute Actions default. A hung test
     # runner would then occupy a runner for six hours and emit no signal about
-    # what happened — see TRA-1050. A docs-only PR takes about a minute; a full
-    # run takes about 10 minutes, half of it e2e.
+    # what happened — see TRA-1050. A full run takes about 9.5 minutes, 4 of
+    # them e2e; a docs-only PR skips to setup plus the docs checks, under a
+    # minute.
     timeout-minutes: 30
     steps:
       - name: Checkout
