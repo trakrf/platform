@@ -4,12 +4,18 @@
 import { create } from 'zustand';
 
 // Define tab types
-export type TabType = 'scan' | 'settings' | 'locate' | 'kits' | 'help' | 'assets' | 'locations' | 'scan-devices' | 'output-devices' | 'live-reads' | 'reports' | 'reports-history' | 'mustering' | 'login' | 'signup' | 'forgot-password' | 'reset-password' | 'create-org' | 'org-members' | 'org-settings' | 'org-geofence-defaults' | 'accept-invite' | 'api-keys' | 'webhooks' | 'admin-orgs' | 'profile';
+export type TabType = 'scan' | 'settings' | 'locate' | 'kits' | 'help' | 'assets' | 'locations' | 'scan-devices' | 'output-devices' | 'live-reads' | 'reports' | 'reports-history' | 'notifications' | 'notification-contacts' | 'mustering' | 'login' | 'signup' | 'forgot-password' | 'reset-password' | 'create-org' | 'org-members' | 'org-settings' | 'org-geofence-defaults' | 'accept-invite' | 'api-keys' | 'webhooks' | 'admin-orgs' | 'profile';
 export type TabId = TabType;
 
 // Scan tab read mode (TRA-1031). Session-local, never persisted — always
-// boots as 'rfid'; barcode is the secondary use case.
-export type ScanTabMode = 'rfid' | 'barcode';
+// boots as 'rfid'; barcode is the secondary use case. 'camera' decodes
+// barcodes from the device camera and needs no reader (TRA-1331).
+export type ScanTabMode = 'rfid' | 'barcode' | 'camera';
+
+/** Modes whose reads are barcodes: the CS108's scanner, or the camera. */
+export function isBarcodeScanMode(mode: ScanTabMode): boolean {
+  return mode === 'barcode' || mode === 'camera';
+}
 
 // Notification interface
 interface Notification {

@@ -9,8 +9,10 @@ import (
 	mqtt "github.com/eclipse/paho.mqtt.golang"
 	"github.com/rs/zerolog"
 
+	"github.com/trakrf/platform/backend/internal/arbitration"
 	"github.com/trakrf/platform/backend/internal/detection"
 	"github.com/trakrf/platform/backend/internal/models/scanread"
+	"github.com/trakrf/platform/backend/internal/presence"
 	"github.com/trakrf/platform/backend/internal/services/topicroute"
 	"github.com/trakrf/platform/backend/internal/storage"
 )
@@ -32,6 +34,13 @@ type ReadPublisher interface {
 	Publish(orgID int, topic string, reads []scanread.Read)
 }
 
+// LiveObserver receives every committed scan for the live tier of the presence
+// layer (ADR 0028). Observe must not block: it is called on the ingest path,
+// after commit. *presence.Engine satisfies it.
+type LiveObserver interface {
+	Observe(presence.Observation)
+}
+
 // scanStore is the storage surface handleMessage needs; *storage.Storage
 // satisfies it. Narrowed so unit tests can drive a message without a database.
 type scanStore interface {
@@ -39,6 +48,7 @@ type scanStore interface {
 	ResolveScanTopic(ctx context.Context, topic string) (storage.ScanRoute, bool, error)
 	PersistReads(ctx context.Context, orgID, scanDeviceID int, tagScanID int64, receivedAt time.Time, reads []scanread.Read) (storage.PersistResult, error)
 	PersistReadsDetect(ctx context.Context, orgID, scanDeviceID int, tagScanID int64, receivedAt time.Time, reads []scanread.Read, detect storage.DetectFunc) (storage.PersistResult, error)
+	PersistReadsArbitrated(ctx context.Context, orgID, scanDeviceID int, tagScanID int64, receivedAt time.Time, reads []scanread.Read, arbitrate storage.ArbitrateFunc, detect storage.DetectFunc) (storage.PersistResult, error)
 }
 
 // Subscriber consumes MQTT reads and derives asset_scans (TRA-900). It is the
@@ -50,6 +60,9 @@ type Subscriber struct {
 	eval     ReadEvaluator        // optional; nil disables post-commit evaluation
 	feed     ReadPublisher        // optional; nil disables live-feed fan-out
 	detector *detection.Pipeline  // optional; nil disables in-transaction detection
+	arbiter  *arbitration.Stage   // optional; nil stores every read as observed
+	arbCfg   arbitration.Config   // which device types the arbiter decides for
+	live     LiveObserver         // optional; nil disables the live tier
 	log      zerolog.Logger
 	client   mqtt.Client
 }
@@ -67,6 +80,19 @@ func NewSubscriber(cfg Config, store *storage.Storage, registry *topicroute.Regi
 // SetDetector runs d inside each scan's transaction. Call it before Start: the
 // message handler reads it without a lock.
 func (s *Subscriber) SetDetector(d *detection.Pipeline) { s.detector = d }
+
+// SetArbiter stores the location a decides, not the reporting device's,
+// for messages from the device types cfg enables. Call it before Start. The
+// arbiter is in-memory, which is safe because the backend runs a single
+// ingest consumer (one replica; a second would also double-write asset_scans
+// until shared subscriptions land, TRA-907).
+func (s *Subscriber) SetArbiter(a *arbitration.Stage, cfg arbitration.Config) {
+	s.arbiter, s.arbCfg = a, cfg
+}
+
+// SetPresence hands every committed scan to p, the live tier. Call it before
+// Start.
+func (s *Subscriber) SetPresence(p LiveObserver) { s.live = p }
 
 // Subscribe adds a single topic to the live broker subscription (TRA-922).
 // Called by the registry when a scan device is created/updated. While
@@ -235,6 +261,7 @@ func (s *Subscriber) handleMessage(_ mqtt.Client, m mqtt.Message) {
 		return
 	}
 	metricAssetScansInserted.Add(float64(res.Inserted))
+	metricAssetScansUpdated.Add(float64(res.Updated))
 	for reason, n := range res.Dropped {
 		metricReadsDropped.WithLabelValues(reason).Add(float64(n))
 	}
@@ -253,8 +280,15 @@ func (s *Subscriber) handleMessage(_ mqtt.Client, m mqtt.Message) {
 // inside the same transaction, and the outcome is reported to them before persist
 // returns: outputs drive here, after commit and before post-commit evaluation.
 func (s *Subscriber) persist(ctx context.Context, route storage.ScanRoute, tagScanID int64, receivedAt time.Time, reads []scanread.Read) (storage.PersistResult, error) {
+	if s.arbiter != nil && s.arbCfg.Enabled(route.DeviceType) {
+		return s.persistArbitrated(ctx, route, tagScanID, receivedAt, reads)
+	}
 	if s.detector == nil {
-		return s.store.PersistReads(ctx, route.OrgID, route.ScanDeviceID, tagScanID, receivedAt, reads)
+		res, err := s.store.PersistReads(ctx, route.OrgID, route.ScanDeviceID, tagScanID, receivedAt, reads)
+		if err == nil {
+			s.observe(route, receivedAt, res, nil)
+		}
+		return res, err
 	}
 	run := s.detector.Begin()
 	// A deferred check, so a panic that escapes the scan transaction still reports
@@ -272,7 +306,78 @@ func (s *Subscriber) persist(ctx context.Context, route storage.ScanRoute, tagSc
 	}
 	committed = true
 	run.Committed()
+	s.observe(route, receivedAt, res, nil)
 	return res, nil
+}
+
+// persistArbitrated is persist for an arbitrated device type. The arbiter's
+// decision commits only with the scan; detection, when configured, runs in the
+// same transaction exactly as on the ordinary path.
+func (s *Subscriber) persistArbitrated(ctx context.Context, route storage.ScanRoute, tagScanID int64, receivedAt time.Time, reads []scanread.Read) (storage.PersistResult, error) {
+	arb := s.arbiter.Begin(route.DeviceType)
+	var detect storage.DetectFunc
+	var run *detection.Run
+	if s.detector != nil {
+		run = s.detector.Begin()
+		detect = run.Detect
+	}
+	committed := false
+	defer func() {
+		if !committed && run != nil {
+			run.RolledBack()
+		}
+	}()
+	res, err := s.store.PersistReadsArbitrated(ctx, route.OrgID, route.ScanDeviceID, tagScanID, receivedAt, reads, arb.Arbitrate, detect)
+	if err != nil {
+		return res, err
+	}
+	committed = true
+	arb.Committed()
+	if run != nil {
+		run.Committed()
+	}
+	s.observe(route, receivedAt, res, arb)
+	return res, nil
+}
+
+// observe hands a committed scan to the live tier. Never call it for a scan
+// that rolled back: the live tier would run ahead of the database.
+func (s *Subscriber) observe(route storage.ScanRoute, receivedAt time.Time, res storage.PersistResult, arb *arbitration.Run) {
+	if s.live == nil || len(res.Resolved) == 0 {
+		return
+	}
+	s.live.Observe(observation(route, receivedAt, res, arb))
+}
+
+// observation is what the live tier sees of a committed scan. For an
+// arbitrated scan, the live room and stored room are the arbiter's; otherwise
+// each read passes through and a stored read names the stored room.
+func observation(route storage.ScanRoute, receivedAt time.Time, res storage.PersistResult, arb *arbitration.Run) presence.Observation {
+	o := presence.Observation{
+		OrgID:      route.OrgID,
+		DeviceType: route.DeviceType,
+		ReceivedAt: receivedAt,
+		Reads:      make([]presence.ObservedRead, 0, len(res.Resolved)),
+	}
+	if arb != nil {
+		o.Live, o.Stored = arb.Live(), arb.Stored()
+	} else {
+		o.Stored = map[int]int{}
+	}
+	for _, rd := range res.Resolved {
+		o.Reads = append(o.Reads, presence.ObservedRead{
+			AssetID:     rd.AssetID,
+			ScanPointID: rd.ScanPointID,
+			LocationID:  rd.LocationID,
+			RSSI:        rd.RSSI,
+			ReaderAt:    rd.ReaderTimestamp,
+			ScanPoint:   presence.ParseOverrides(rd.PresenceTuning),
+		})
+		if arb == nil && rd.Stored && rd.LocationID != nil {
+			o.Stored[rd.AssetID] = *rd.LocationID
+		}
+	}
+	return o
 }
 
 // logMessageProcessed emits the per-message processing summary. It is Debug, not

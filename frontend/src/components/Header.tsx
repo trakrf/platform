@@ -9,6 +9,7 @@ import { ConfirmModal } from '@/components/ConfirmModal';
 import { Battery, BatteryLow, BatteryMedium, BatteryFull, Plug, Unplug, Info } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { OrgSwitcher } from './OrgSwitcher';
+import { NotificationBell } from './notifications/NotificationBell';
 
 /**
  * Header title and subtitle per tab.
@@ -26,6 +27,8 @@ export const PAGE_TITLES = {
   locations: { title: "Locations", subtitle: "Manage your organization's locations" },
   reports: { title: "Reports", subtitle: "View asset locations and movement history" },
   'reports-history': { title: "Report History", subtitle: "Previously generated reports" },
+  notifications: { title: "Notifications", subtitle: "Alerts sent to asset subscribers" },
+  'notification-contacts': { title: "Contacts", subtitle: "People who receive asset alerts" },
   'api-keys': { title: "API Keys", subtitle: "Manage programmatic access tokens" },
   'org-members': { title: "Members", subtitle: "Manage organization members" },
   'org-settings': { title: "Organization Settings", subtitle: "Configure your organization" },
@@ -271,6 +274,8 @@ export default function Header({ onMenuToggle, isMobileMenuOpen = false }: Heade
               )}
               <span className="hidden sm:inline">{MOCK_TESTING ? mockReaderState : readerState}</span>
             </button>
+
+            <NotificationBell />
 
             {/* Auth UI - Always visible */}
             {isAuthenticated && user ? (

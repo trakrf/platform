@@ -98,7 +98,7 @@ func TestLiveReconcile(t *testing.T) {
 		// Pre-create our profile so the direct reconcileGolden calls below (which
 		// reference it from the Event) have it. In production the daemon creates it
 		// itself via ensureProfile; here we just need the entry to exist.
-		if err := c.CreateProfile(ctx, s, NameProfile, DefaultProfileTxPowerDBm); err != nil {
+		if err := c.CreateProfile(ctx, s, NameProfile, 1, DefaultProfileTxPowerDBm); err != nil {
 			t.Fatalf("create golden profile: %v", err)
 		}
 
