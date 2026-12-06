@@ -1,12 +1,12 @@
-import type { NotificationRecipient } from '@/types/notifications';
+import type { ContactChoice } from '@/lib/notifications/contactChoices';
 
 interface ContactPickerProps {
-  contacts: NotificationRecipient[];
-  selectedId: number | null;
+  contacts: ContactChoice[];
+  selectedKey: string | null;
   disabled: boolean;
   /** Why a contact cannot be picked, e.g. "Already subscribed"; null when they can. */
-  blockedReason: (contact: NotificationRecipient) => string | null;
-  onSelect: (id: number) => void;
+  blockedReason: (contact: ContactChoice) => string | null;
+  onSelect: (key: string) => void;
 }
 
 /**
@@ -15,7 +15,7 @@ interface ContactPickerProps {
  */
 export function ContactPicker({
   contacts,
-  selectedId,
+  selectedKey,
   disabled,
   blockedReason,
   onSelect,
@@ -31,19 +31,19 @@ export function ContactPicker({
         const blocked = blockedReason(r);
         const rowClass = blocked
           ? 'cursor-not-allowed opacity-60'
-          : r.id === selectedId
+          : r.key === selectedKey
             ? 'cursor-pointer bg-blue-50 dark:bg-blue-900/20'
             : 'cursor-pointer hover:bg-gray-50 dark:hover:bg-gray-700/50';
         return (
-          <label key={r.id} className={`flex items-start gap-3 px-3 py-2 ${rowClass}`}>
+          <label key={r.key} className={`flex items-start gap-3 px-3 py-2 ${rowClass}`}>
             <input
               type="radio"
               name="add-subscriber-contact"
-              data-testid={`add-subscriber-contact-${r.id}`}
-              value={r.id}
-              checked={r.id === selectedId}
+              data-testid={`add-subscriber-contact-${r.key}`}
+              value={r.key}
+              checked={r.key === selectedKey}
               disabled={disabled || blocked !== null}
-              onChange={() => onSelect(r.id)}
+              onChange={() => onSelect(r.key)}
               className="mt-1 h-4 w-4 text-blue-600 border-gray-300 dark:border-gray-600 focus:ring-blue-500"
             />
             <span className="flex-1 min-w-0">
@@ -54,8 +54,10 @@ export function ContactPicker({
                 {[r.email, r.phone].filter(Boolean).join(' · ')}
               </span>
             </span>
-            {blocked && (
-              <span className="shrink-0 text-xs text-gray-600 dark:text-gray-300">{blocked}</span>
+            {(blocked || r.recipientId === null) && (
+              <span className="shrink-0 text-xs text-gray-600 dark:text-gray-300">
+                {blocked ?? 'Org member'}
+              </span>
             )}
           </label>
         );

@@ -6,7 +6,9 @@ import {
   useNotificationRecipientMutations,
   useNotificationRecipients,
 } from '@/hooks/notifications';
+import { useOrgMembers } from '@/hooks/orgs/useOrgMembers';
 import { getApiErrorMessage } from '@/lib/api/errorMessage';
+import { blockedReason, contactChoices } from '@/lib/notifications/contactChoices';
 import {
   joinPhone,
   validateContactForm,
@@ -17,7 +19,7 @@ import { PaidGate } from '@/components/entitlement';
 import { AlertConsentCheckbox } from './AlertConsentCheckbox';
 import { ContactPicker } from './ContactPicker';
 import { PhoneInput } from './PhoneInput';
-import type { NotificationChannel, NotificationRecipient } from '@/types/notifications';
+import type { NotificationChannel } from '@/types/notifications';
 
 const CHANNELS: NotificationChannel[] = ['email', 'sms'];
 const CHANNEL_LABELS: Record<NotificationChannel, string> = { email: 'Email', sms: 'SMS' };
@@ -60,28 +62,27 @@ function isConflict(error: unknown) {
 }
 
 /**
- * Subscribe a contact to one asset by email, SMS or both. A new contact is
- * created first; if a subscribe call then fails the contact is kept and only
+ * Subscribe a contact to one asset by email, SMS or both. A new contact, or an
+ * org member who is not a contact yet, is created first; if a subscribe call then fails the contact is kept and only
  * the failed channels are offered for retry.
  */
 export function AddSubscriberForm({ assetId, assetName, onDone, onCancel }: AddSubscriberFormProps) {
-  const { recipients, isLoading } = useNotificationRecipients();
+  const { recipients, isLoading: recipientsLoading } = useNotificationRecipients();
+  const { members, isLoading: membersLoading } = useOrgMembers();
+  const isLoading = recipientsLoading || membersLoading;
   const current = useAssetSubscriptions(assetId);
   const { subscriptions } = current;
   const { create } = useNotificationRecipientMutations();
   const { subscribe } = useAssetSubscriptionMutations(assetId);
 
-  const contacts = useMemo(
-    () => recipients.filter((r) => r.is_active).sort((a, b) => a.name.localeCompare(b.name)),
-    [recipients]
-  );
+  const contacts = useMemo(() => contactChoices(recipients, members), [recipients, members]);
   const noContacts = !isLoading && contacts.length === 0;
 
   const [modeChoice, setModeChoice] = useState<Mode | null>(null);
   const mode: Mode = modeChoice ?? (noContacts ? 'new' : 'existing');
 
   const [search, setSearch] = useState('');
-  const [selectedId, setSelectedId] = useState<number | null>(null);
+  const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [form, setForm] = useState<ContactFormInput>({
     name: '',
     email: '',
@@ -106,23 +107,17 @@ export function AddSubscriberForm({ assetId, assetName, onDone, onCancel }: AddS
   const subscribersUnknown =
     current.isLoading || (!!current.error && subscriptions.length === 0);
   const filtered = useMemo(() => {
-    if (subscribersUnknown) return [];
+    if (subscribersUnknown || isLoading) return [];
     const q = search.trim().toLowerCase();
     if (!q) return contacts;
     return contacts.filter((r) =>
       [r.name, r.email, r.phone].some((v) => v?.toLowerCase().includes(q))
     );
-  }, [contacts, search, subscribersUnknown]);
-  const selected = filtered.find((r) => r.id === selectedId);
+  }, [contacts, search, subscribersUnknown, isLoading]);
+  const selected = filtered.find((r) => r.key === selectedKey);
 
-  const subscriptionFor = (recipientId: number, channel: NotificationChannel) =>
+  const subscriptionFor = (recipientId: number | null, channel: NotificationChannel) =>
     subscriptions.find((s) => s.recipient_id === recipientId && s.channel === channel);
-  const blockedReason = (r: NotificationRecipient) => {
-    const reachable = CHANNELS.filter((c) => (c === 'email' ? r.email : r.phone));
-    const existing = reachable.flatMap((c) => subscriptionFor(r.id, c) ?? []);
-    if (existing.length === 0 || existing.length < reachable.length) return null;
-    return existing.some((s) => s.is_active) ? 'Already subscribed' : 'Alerts off';
-  };
   const phone = joinPhone({ code: form.phoneCode, number: form.phoneNumber });
 
   const hasDetail: Record<NotificationChannel, boolean> =
@@ -130,7 +125,7 @@ export function AddSubscriberForm({ assetId, assetName, onDone, onCancel }: AddS
       ? { email: !!selected?.email, sms: !!selected?.phone }
       : { email: form.email.trim() !== '', sms: phone !== '' };
   const existingFor = (c: NotificationChannel) =>
-    mode === 'existing' && selected ? subscriptionFor(selected.id, c) : undefined;
+    mode === 'existing' && selected ? subscriptionFor(selected.recipientId, c) : undefined;
   const canAdd = (c: NotificationChannel) => hasDetail[c] && !existingFor(c);
   const checked = CHANNELS.filter((c) => canAdd(c) && !unchecked.has(c));
   const locked = submitting || retry !== null;
@@ -214,14 +209,20 @@ export function AddSubscriberForm({ assetId, assetName, onDone, onCancel }: AddS
 
     setSubmitting(true);
     try {
-      let recipient = selected;
-      if (mode === 'new') {
+      let id = mode === 'existing' ? selected?.recipientId : null;
+      let name = selected?.name ?? '';
+      if (id == null) {
+        const details =
+          mode === 'existing'
+            ? { name, email: selected?.email ?? undefined }
+            : {
+                name: form.name.trim(),
+                email: form.email.trim() || undefined,
+                phone: phone || undefined,
+              };
         try {
-          recipient = await create({
-            name: form.name.trim(),
-            email: form.email.trim() || undefined,
-            phone: phone || undefined,
-          });
+          ({ id, name } = await create(details));
+          if (mode === 'existing') setSelectedKey(String(id));
         } catch (err) {
           const message = getApiErrorMessage(err, 'Failed to create contact');
           setServerError(
@@ -232,7 +233,7 @@ export function AddSubscriberForm({ assetId, assetName, onDone, onCancel }: AddS
           return;
         }
       }
-      if (recipient) await runSubscribe(recipient.id, recipient.name, checked, []);
+      await runSubscribe(id, name, checked, []);
     } finally {
       setSubmitting(false);
     }
@@ -313,11 +314,11 @@ export function AddSubscriberForm({ assetId, assetName, onDone, onCancel }: AddS
           {filtered.length > 0 && (
             <ContactPicker
               contacts={filtered}
-              selectedId={selectedId}
+              selectedKey={selectedKey}
               disabled={locked}
-              blockedReason={blockedReason}
-              onSelect={(id) => {
-                setSelectedId(id);
+              blockedReason={(r) => blockedReason(r, subscriptions)}
+              onSelect={(key) => {
+                setSelectedKey(key);
                 setUnchecked(new Set());
                 setConsent(false);
               }}

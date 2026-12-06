@@ -4,6 +4,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, cleanup, waitFor } from '@testing-library/react';
 import toast from 'react-hot-toast';
 import { AddSubscriberForm } from './AddSubscriberForm';
+import type { OrgMember } from '@/types/org';
 import type {
   NotificationChannel,
   NotificationRecipient,
@@ -25,8 +26,12 @@ const hookState = {
   recipients: [] as NotificationRecipient[],
   subscriptions: [] as NotificationSubscription[],
   subscriptionsLoading: false,
+  members: [] as OrgMember[],
   subscriptionsError: null as Error | null,
 };
+vi.mock('@/hooks/orgs/useOrgMembers', () => ({
+  useOrgMembers: () => ({ members: hookState.members, isLoading: false, error: null }),
+}));
 vi.mock('@/hooks/notifications', () => ({
   useNotificationRecipients: () => ({
     recipients: hookState.recipients,
@@ -89,6 +94,7 @@ const submitButton = () => screen.getByTestId('add-subscriber-submit') as HTMLBu
 
 describe('AddSubscriberForm', () => {
   beforeEach(() => {
+    hookState.members = [];
     hookState.subscriptions = [];
     hookState.subscriptionsLoading = false;
     hookState.subscriptionsError = null;
@@ -275,6 +281,70 @@ describe('AddSubscriberForm', () => {
     expect(screen.getByText('Name is required')).toBeInTheDocument();
     expect(screen.getByText('Enter a valid email address')).toBeInTheDocument();
     expect(create).not.toHaveBeenCalled();
+  });
+
+  describe('org members', () => {
+    const member = (id: number, name: string, email: string): OrgMember => ({
+      user_id: id,
+      name,
+      email,
+      role: 'operator',
+      joined_at: '2026-01-01T00:00:00Z',
+    });
+    const pickMax = () => fireEvent.click(screen.getByTestId('add-subscriber-contact-member-70'));
+
+    it('lists members who are not contacts yet, after the contacts', () => {
+      hookState.members = [
+        member(70, 'Abe Max', 'max@example.com'),
+        member(71, 'Ana M', 'ANA@example.com'),
+        member(72, 'Olga', 'olga@example.com'), // her contact is paused
+      ];
+      renderForm();
+
+      expect(screen.getAllByRole('radio').map((r) => (r as HTMLInputElement).value)).toEqual([
+        '1',
+        '2',
+        'member-70',
+      ]);
+      expect(screen.getAllByText('Org member')).toHaveLength(1);
+      expect(create).not.toHaveBeenCalled();
+    });
+
+    it('creates the contact and subscribes it only on submit, after consent', async () => {
+      hookState.members = [member(70, 'Max', 'max@example.com')];
+      create.mockResolvedValue(recipient(9, 'Max', { email: 'max@example.com' }));
+      subscribe.mockResolvedValue({ succeeded: [sub(11, 9, 'email')], failed: [] });
+      renderForm();
+      pickMax();
+
+      expect(checkbox('sms')).toBeDisabled();
+      expect(submitButton()).toBeDisabled();
+      expect(create).not.toHaveBeenCalled();
+
+      fireEvent.click(consent());
+      fireEvent.click(submitButton());
+      await waitFor(() => expect(onDone).toHaveBeenCalled());
+      expect(create).toHaveBeenCalledWith({ name: 'Max', email: 'max@example.com' });
+      expect(subscribe).toHaveBeenCalledWith({ recipientId: 9, channels: ['email'] });
+    });
+
+    it('does not create the contact again when only the subscribe step is retried', async () => {
+      hookState.members = [member(70, 'Max', 'max@example.com')];
+      create.mockResolvedValue(recipient(9, 'Max', { email: 'max@example.com' }));
+      subscribe.mockResolvedValueOnce({
+        succeeded: [],
+        failed: [{ channel: 'email', error: apiError(500, 'down') }],
+      });
+      renderForm();
+      pickMax();
+      fireEvent.click(consent());
+      fireEvent.click(submitButton());
+
+      subscribe.mockResolvedValueOnce({ succeeded: [sub(11, 9, 'email')], failed: [] });
+      fireEvent.click(await screen.findByTestId('add-subscriber-retry'));
+      await waitFor(() => expect(onDone).toHaveBeenCalled());
+      expect(create).toHaveBeenCalledTimes(1);
+    });
   });
 
   describe('existing subscribers', () => {
