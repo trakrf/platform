@@ -35,7 +35,7 @@ func TestEmailUnsubscribe(t *testing.T) {
 	}
 	suppressed := func(t *testing.T, org int, ch notificationdelivery.Channel, address string) bool {
 		t.Helper()
-		got, err := db.Store.IsSuppressed(ctx, org, ch, address)
+		got, err := db.Store.IsSuppressed(ctx, org, ch, address, truck)
 		require.NoError(t, err)
 		return got
 	}
@@ -45,7 +45,10 @@ func TestEmailUnsubscribe(t *testing.T) {
 		require.Equal(t, storage.EmailUnsubscribe{Asset: true}, get(t, orgID, "one@x.test", boat))
 		require.Equal(t, storage.EmailUnsubscribe{}, get(t, orgID, "one@x.test", truck))
 		require.False(t, suppressed(t, orgID, notificationdelivery.ChannelEmail, "one@x.test"),
-			"a single-asset opt-out must not read as an org-wide one")
+			"a single-asset opt-out must not cover another asset")
+		covered, err := db.Store.IsSuppressed(ctx, orgID, notificationdelivery.ChannelEmail, "one@x.test", boat)
+		require.NoError(t, err)
+		require.True(t, covered)
 	})
 
 	t.Run("org-wide stops that org's email only", func(t *testing.T) {
