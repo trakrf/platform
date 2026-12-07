@@ -16,7 +16,7 @@ import (
 func (h *Handler) set(ctx context.Context, orgID int, dev outputdevice.OutputDevice, on bool, offAfterSec int, cause storage.DriveCause) error {
 	drivenAt := time.Now()
 	err := h.actuator.Set(ctx, dev, on, offAfterSec)
-	if rerr := h.storage.RecordOutputDrive(ctx, orgID, storage.OutputDriveRow{
+	if rerr := h.storage.RecordOutputDrives(ctx, orgID, storage.OutputDriveRow{
 		OutputDeviceID: dev.ID,
 		On:             on,
 		Cause:          cause,

@@ -14,19 +14,20 @@ import (
 type DriveCause string
 
 const (
-	DriveCauseAlarm   DriveCause = "alarm"   // the ON a geofence fire sent
-	DriveCauseRefresh DriveCause = "refresh" // a held presence output's re-ON
-	DriveCauseAgeOut  DriveCause = "age_out" // a presence output's OFF on age-out
-	DriveCauseTest    DriveCause = "test"    // the test action's ON and OFF
-	DriveCauseReset   DriveCause = "reset"   // the reset action's OFF
-	DriveCauseDelete  DriveCause = "delete"  // the OFF sent before a delete
+	DriveCauseAlarm      DriveCause = "alarm"       // the ON a geofence fire sent
+	DriveCauseAlarmRetry DriveCause = "alarm_retry" // a presence re-ON while none of the fire's ONs has landed
+	DriveCauseRefresh    DriveCause = "refresh"     // a held presence output's re-ON
+	DriveCauseAgeOut     DriveCause = "age_out"     // a presence output's OFF on age-out
+	DriveCauseTest       DriveCause = "test"        // the test action's ON and OFF
+	DriveCauseReset      DriveCause = "reset"       // the reset action's OFF
+	DriveCauseDelete     DriveCause = "delete"      // the OFF sent before a delete
 )
 
 // maxDriveErrorBytes caps the stored error text, so a transport that returns
 // a whole response body cannot bloat the table.
 const maxDriveErrorBytes = 1000
 
-// recordDriveTimeout bounds the write of one drive row. The write is detached
+// recordDriveTimeout bounds the write of one call's drive rows. The write is detached
 // from the caller's context, so this is the only bound it has.
 const recordDriveTimeout = 5 * time.Second
 
@@ -58,40 +59,44 @@ type OutputDrive struct {
 	DrivenAt       time.Time
 }
 
-// RecordOutputDrive writes one drive row under org context (RLS). Callers
-// treat it as best-effort: a failure here is logged and never changes what
-// the drive did. The write is detached from ctx's cancellation, because the
-// drive has already happened: an HTTP client hanging up after a test fire
-// must not erase the record of it.
-func (s *Storage) RecordOutputDrive(ctx context.Context, orgID int, row OutputDriveRow) error {
+// RecordOutputDrives writes drive rows under org context (RLS), in one
+// transaction. Callers write a call's rows after all of its drives, so a slow
+// database never delays the next device, and treat the write as best-effort:
+// a failure here is logged and never changes what the drives did. The write is
+// detached from ctx's cancellation, because the drives have already happened:
+// an HTTP client hanging up after a test fire must not erase the record of it.
+func (s *Storage) RecordOutputDrives(ctx context.Context, orgID int, rows ...OutputDriveRow) error {
+	if len(rows) == 0 {
+		return nil
+	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), recordDriveTimeout)
 	defer cancel()
 
-	edge := "off"
-	if row.On {
-		edge = "on"
-	}
-	result := "ok"
-	if row.Unconfirmed {
-		result = "sent"
-	}
-	var errText *string
-	if row.Err != nil {
-		result = "error"
-		t := truncateDriveError(row.Err.Error())
-		errText = &t
-	}
-	latencyMs := max(0, row.Latency.Milliseconds())
-
 	return s.WithOrgTx(ctx, orgID, func(tx pgx.Tx) error {
-		_, err := tx.Exec(ctx,
-			`INSERT INTO trakrf.output_drives
-			   (org_id, output_device_id, alarm_event_id, edge, cause, result, error, latency_ms, driven_at)
-			 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
-			orgID, row.OutputDeviceID, row.AlarmEventID, edge, string(row.Cause), result, errText, latencyMs, row.DrivenAt,
-		)
-		if err != nil {
-			return fmt.Errorf("insert output_drive: %w", err)
+		for _, row := range rows {
+			edge := "off"
+			if row.On {
+				edge = "on"
+			}
+			result := "ok"
+			if row.Unconfirmed {
+				result = "sent"
+			}
+			var errText *string
+			if row.Err != nil {
+				result = "error"
+				t := truncateDriveError(row.Err.Error())
+				errText = &t
+			}
+			if _, err := tx.Exec(ctx,
+				`INSERT INTO trakrf.output_drives
+				   (org_id, output_device_id, alarm_event_id, edge, cause, result, error, latency_ms, driven_at)
+				 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+				orgID, row.OutputDeviceID, row.AlarmEventID, edge, string(row.Cause), result, errText,
+				max(0, row.Latency.Milliseconds()), row.DrivenAt,
+			); err != nil {
+				return fmt.Errorf("insert output_drive: %w", err)
+			}
 		}
 		return nil
 	})
