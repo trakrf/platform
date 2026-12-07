@@ -118,27 +118,35 @@ func TestPresenceRefreshInterval(t *testing.T) {
 	}
 }
 
-// A failed ON (a broker blip) is retried on the next read instead of leaving
-// the alarm silent until the tag leaves and comes back.
-func TestEvaluate_PresenceRetriesAFailedOn(t *testing.T) {
+// A failed ON (a broker blip) is retried at the refresh cadence instead of
+// leaving the alarm silent until the tag leaves and comes back. Not on every
+// read: an output that fails fast would otherwise be driven, and recorded, at
+// the read rate.
+func TestEvaluate_PresenceRetriesAFailedOnAtTheRefreshCadence(t *testing.T) {
 	d := &flakyDriver{fail: map[int]bool{0: true}}
 	e := presenceEngine(t, d, presenceStore())
 
 	base := time.Unix(1000, 0)
 	evalAt(e, 1, base)
 	evalAt(e, 2, base.Add(time.Second))
-	if got := len(d.onCalls()); got != 2 {
-		t.Fatalf("ON attempts = %d, want 2 (the failed first ON retried on the next read)", got)
+	evalAt(e, 3, base.Add(presenceRefreshEvery-time.Second))
+	if got := len(d.onCalls()); got != 1 {
+		t.Fatalf("ON attempts = %d inside the refresh interval, want 1 (no retry per read)", got)
 	}
-	// Now held: the next read inside 10 s sends nothing.
-	evalAt(e, 3, base.Add(2*time.Second))
+	evalAt(e, 4, base.Add(presenceRefreshEvery))
+	if got := len(d.onCalls()); got != 2 {
+		t.Fatalf("ON attempts = %d, want 2 (the failed first ON retried after the interval)", got)
+	}
+	// Now held: the next read inside the interval sends nothing.
+	evalAt(e, 5, base.Add(presenceRefreshEvery+time.Second))
 	if got := len(d.onCalls()); got != 2 {
 		t.Errorf("ON attempts = %d after a held read, want 2", got)
 	}
 }
 
-// A failed refresh is retried on the next read too, so one lost publish does
-// not cost a whole refresh interval.
+// A failed refresh is retried at the refresh cadence too. Three intervals fit
+// in the on-time (TestPresenceRefreshInterval), so one lost publish never lets
+// a wanted output go.
 func TestEvaluate_PresenceRetriesAFailedRefresh(t *testing.T) {
 	d := &flakyDriver{fail: map[int]bool{1: true}}
 	e := presenceEngine(t, d, presenceStore())
@@ -146,8 +154,11 @@ func TestEvaluate_PresenceRetriesAFailedRefresh(t *testing.T) {
 	base := time.Unix(1000, 0)
 	evalAt(e, 1, base)                     // ON
 	evalAt(e, 2, base.Add(10*time.Second)) // refresh fails
-	evalAt(e, 3, base.Add(11*time.Second)) // retried
-	evalAt(e, 4, base.Add(12*time.Second)) // held
+	evalAt(e, 3, base.Add(11*time.Second)) // inside the interval: no retry
+	if got := len(d.onCalls()); got != 2 {
+		t.Fatalf("ON attempts = %d, want 2", got)
+	}
+	evalAt(e, 4, base.Add(20*time.Second)) // retried
 	if got := len(d.onCalls()); got != 3 {
 		t.Errorf("ON attempts = %d, want 3", got)
 	}

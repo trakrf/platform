@@ -45,7 +45,7 @@ const lookupTimeout = 2 * time.Second
 // satisfies it. Narrowed so unit tests can inject a fake.
 type engineStore interface {
 	InsertAlarmEvent(ctx context.Context, orgID int, ev storage.AlarmEventRow) (int64, error)
-	RecordOutputDrive(ctx context.Context, orgID int, row storage.OutputDriveRow) error
+	RecordOutputDrives(ctx context.Context, orgID int, rows ...storage.OutputDriveRow) error
 	ListOutputDevicesForLocation(ctx context.Context, orgID, locationID int) ([]outputdevice.OutputDevice, error)
 	GetOrgGeofenceDefaults(ctx context.Context, orgID int) (organization.GeofenceDefaults, error)
 }
@@ -343,17 +343,21 @@ func (e *Engine) devicesAt(ctx context.Context, orgID, locationID int) deviceLoo
 
 // driveFire turns on every output of a fire and reports how many drives
 // succeeded; a fire with no drives does nothing. Each drive is recorded with
-// cause alarm and the fire's alarm id. Best-effort: a failed drive is logged and
-// metriced by drive, and the other outputs still drive.
+// cause alarm and the fire's alarm id, after every output has been driven.
+// Best-effort: a failed drive is logged and metriced by drive, and the other
+// outputs still drive.
 func (e *Engine) driveFire(ctx context.Context, orgID int, f fire) (delivered int) {
+	rows := make([]storage.OutputDriveRow, 0, len(f.drives))
 	for _, d := range f.drives {
-		ok := e.drive(ctx, orgID, d.dev, true, d.offAfter, f.receivedAt, storage.DriveCauseAlarm, f.alarmID)
+		row, ok := e.send(ctx, orgID, d.dev, true, d.offAfter, f.receivedAt, storage.DriveCauseAlarm, f.alarmID)
+		rows = append(rows, row)
 		if ok {
 			delivered++
 		}
 		if d.presence {
-			// A failed ON leaves the output due, so the next read retries it.
-			e.presence.driven(orgID, d.dev.ID, f.receivedAt, ok)
+			// A failed ON leaves the output due, so it is retried at the refresh
+			// cadence, as alarm_retry naming this fire.
+			e.presence.driven(orgID, d.dev.ID, f.receivedAt, ok, f.alarmID)
 			continue
 		}
 		if !ok {
@@ -361,17 +365,29 @@ func (e *Engine) driveFire(ctx context.Context, orgID int, f fire) (delivered in
 			e.pulses.release(orgID, d.dev.ID, f.receivedAt, d.pulse)
 		}
 	}
+	e.record(ctx, orgID, rows)
 	return delivered
 }
 
 // refreshPresence re-sends the ON of each held presence output decide found
-// due, recorded with cause refresh. Best-effort like driveFire; a failed refresh
-// is retried on the next read.
+// due: a refresh, or the retry of an alarm none of whose ONs has landed. Each
+// is recorded only when its result differs from the output's previous ON (the
+// first failure, the recovery), so a held output that keeps working costs no
+// rows; geofence_output_drives_total still counts every one. Best-effort like
+// driveFire.
 func (e *Engine) refreshPresence(ctx context.Context, orgID int, receivedAt time.Time, devs []outputdevice.OutputDevice) {
+	var rows []storage.OutputDriveRow
 	for _, dev := range devs {
-		ok := e.drive(ctx, orgID, dev, true, presenceOnSeconds, receivedAt, storage.DriveCauseRefresh, nil)
-		e.presence.driven(orgID, dev.ID, receivedAt, ok)
+		cause, alarmID := e.presence.reOn(orgID, dev.ID)
+		row, ok := e.send(ctx, orgID, dev, true, presenceOnSeconds, receivedAt, cause, alarmID)
+		if e.presence.driven(orgID, dev.ID, receivedAt, ok, nil) {
+			rows = append(rows, row)
+		}
+		if ok && cause == storage.DriveCauseAlarmRetry {
+			e.log.Info().Int("org_id", orgID).Int("output_device_id", dev.ID).Msg("geofence alarm delivered on a retry")
+		}
 	}
+	e.record(ctx, orgID, rows)
 }
 
 // presenceOnSeconds is the on-time every presence ON carries: the reader's
@@ -380,12 +396,20 @@ func (e *Engine) refreshPresence(ctx context.Context, orgID int, receivedAt time
 var presenceOnSeconds = int(readerrpc.GpoDefaultOn / time.Second)
 
 // drive turns a device on/off and records the drive as one output_drives row.
-// It reports whether the drive succeeded. A drive error is folded into the
-// best-effort metric; a record error is logged and never changes the result. at
-// is the drive's driven_at: the read's receive time for a read-driven drive, the
-// timer's fire time for an age-out OFF. alarmID names the fire an ON delivers,
-// nil for every other cause.
+// It reports whether the drive succeeded. The presence age-out OFF uses it.
 func (e *Engine) drive(ctx context.Context, orgID int, dev outputdevice.OutputDevice, on bool, offAfter int, at time.Time, cause storage.DriveCause, alarmID *int64) bool {
+	row, ok := e.send(ctx, orgID, dev, on, offAfter, at, cause, alarmID)
+	e.record(ctx, orgID, []storage.OutputDriveRow{row})
+	return ok
+}
+
+// send turns a device on/off and returns the row that records it and whether
+// it succeeded. It writes nothing: callers record their rows after all of
+// their drives. A drive error is folded into the best-effort metric. at is the
+// drive's driven_at: the read's receive time for a read-driven drive, the
+// timer's fire time for an age-out OFF. alarmID names the fire an alarm or
+// alarm_retry ON delivers, nil for every other cause.
+func (e *Engine) send(ctx context.Context, orgID int, dev outputdevice.OutputDevice, on bool, offAfter int, at time.Time, cause storage.DriveCause, alarmID *int64) (storage.OutputDriveRow, bool) {
 	start := time.Now()
 	err := e.driver.Set(ctx, dev, on, offAfter)
 	latency := time.Since(start)
@@ -405,7 +429,7 @@ func (e *Engine) drive(ctx context.Context, orgID int, dev outputdevice.OutputDe
 	}
 	metricDrives.WithLabelValues(edge, result).Inc()
 
-	if rerr := e.store.RecordOutputDrive(ctx, orgID, storage.OutputDriveRow{
+	return storage.OutputDriveRow{
 		OutputDeviceID: dev.ID,
 		AlarmEventID:   alarmID,
 		On:             on,
@@ -414,11 +438,19 @@ func (e *Engine) drive(ctx context.Context, orgID int, dev outputdevice.OutputDe
 		Unconfirmed:    !dev.ConfirmsDrives(),
 		Latency:        latency,
 		DrivenAt:       at,
-	}); rerr != nil {
-		e.log.Error().Err(rerr).Int("org_id", orgID).Int("output_device_id", dev.ID).Msg("output_drives write failed")
+	}, err == nil
+}
+
+// record writes drive rows in one call. A record error is logged and metriced
+// and never changes what the drives did.
+func (e *Engine) record(ctx context.Context, orgID int, rows []storage.OutputDriveRow) {
+	if len(rows) == 0 {
+		return
+	}
+	if err := e.store.RecordOutputDrives(ctx, orgID, rows...); err != nil {
+		e.log.Error().Err(err).Int("org_id", orgID).Int("rows", len(rows)).Msg("output_drives write failed")
 		metricDriveWriteErrors.Inc()
 	}
-	return err == nil
 }
 
 // alarmRow builds the alarm_events row for a fire.

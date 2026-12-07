@@ -25,20 +25,26 @@ type fakeStore struct {
 	listErr     error
 	defaultsErr error
 	driveErr    error
+	onRecord    func(rows []storage.OutputDriveRow) // called on each record, before it is kept
 
 	mu        sync.Mutex // drives are recorded from the presence timer goroutine too
 	drives    []storage.OutputDriveRow
 	driveOrgs []int
 }
 
-func (s *fakeStore) RecordOutputDrive(_ context.Context, orgID int, row storage.OutputDriveRow) error {
+func (s *fakeStore) RecordOutputDrives(_ context.Context, orgID int, rows ...storage.OutputDriveRow) error {
+	if s.onRecord != nil {
+		s.onRecord(rows)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.driveErr != nil {
 		return s.driveErr
 	}
-	s.drives = append(s.drives, row)
-	s.driveOrgs = append(s.driveOrgs, orgID)
+	for _, row := range rows {
+		s.drives = append(s.drives, row)
+		s.driveOrgs = append(s.driveOrgs, orgID)
+	}
 	return nil
 }
 
