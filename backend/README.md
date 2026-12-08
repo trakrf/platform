@@ -418,9 +418,9 @@ cd ../backend && go build -o bin/trakrf .
 - **Phase 4**: ✅ REST API framework (chi router, Phase 4A endpoints)
 - **Phase 5**: ✅ Authentication (JWT, auth middleware, signup/login)
 - **Phase 6**: ✅ Frontend integration (embedded React, SPA routing, cache headers)
+- **Phase 7**: ✅ GKE deployment
 
 ### Future Phases
-- **Phase 7**: GKE deployment
 - **Phase 8**: MQTT ingestion pipeline
 
 ## Database Migrations
