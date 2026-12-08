@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 	"time"
 
@@ -90,8 +91,13 @@ func TestHealth_SchemaBehindFails(t *testing.T) {
 	}
 	// Naming the pending migrations is deliberate. "38 vs 40" makes the reader
 	// go and look up what 39 and 40 were, and nobody did.
-	if len(resp.Schema.Pending) != 2 {
-		t.Errorf("pending = %v, want 2 entries", resp.Schema.Pending)
+	// Compared against the files, not a count: numbers can gap (CONVENTIONS.md).
+	want, err := migrations.PendingSince(latest - 2)
+	if err != nil {
+		t.Fatalf("migrations.PendingSince: %v", err)
+	}
+	if len(want) == 0 || !slices.Equal(resp.Schema.Pending, want) {
+		t.Errorf("pending = %v, want %v", resp.Schema.Pending, want)
 	}
 }
 
