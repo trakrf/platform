@@ -47,6 +47,7 @@ import (
 	"github.com/trakrf/platform/backend/internal/notification/resend"
 	"github.com/trakrf/platform/backend/internal/notification/routing"
 	"github.com/trakrf/platform/backend/internal/notification/twilio"
+	"github.com/trakrf/platform/backend/internal/notification/unsubscribe"
 	"github.com/trakrf/platform/backend/internal/presence"
 	"github.com/trakrf/platform/backend/internal/readercontrol"
 	"github.com/trakrf/platform/backend/internal/readerrelease"
@@ -86,6 +87,10 @@ func Run(ctx context.Context, info buildinfo.Info, frontendFS fs.FS) error {
 	}
 
 	emailConfig, err := resend.ConfigFromEnv()
+	if err != nil {
+		return err
+	}
+	unsubscribeLinks, err := unsubscribe.LinksFromEnv(emailConfig.Enabled)
 	if err != nil {
 		return err
 	}
@@ -403,7 +408,7 @@ func Run(ctx context.Context, info buildinfo.Info, frontendFS fs.FS) error {
 	locationMapsHandler := locationmapshandler.NewHandler(store, presenceEngine)
 	log.Info().Msg("Handlers initialized")
 
-	r := setupRouter(authHandler, orgsHandler, usersHandler, assetsHandler, locationsHandler, inventoryHandler, reportsHandler, scanDevicesHandler, scanPointsHandler, outputDevicesHandler, readerConfigHandler, lookupHandler, healthHandler, frontendHandler, readstreamHandler, musteringHandler, kitsHandler, webhooksHandler, testHandler, notificationRecipientsHandler, locationMapsHandler, store, smsRuntime, emailRuntime)
+	r := setupRouter(authHandler, orgsHandler, usersHandler, assetsHandler, locationsHandler, inventoryHandler, reportsHandler, scanDevicesHandler, scanPointsHandler, outputDevicesHandler, readerConfigHandler, lookupHandler, healthHandler, frontendHandler, readstreamHandler, musteringHandler, kitsHandler, webhooksHandler, testHandler, notificationRecipientsHandler, locationMapsHandler, store, smsRuntime, emailRuntime, newUnsubscribeRoutes(unsubscribeLinks, store))
 	log.Info().Msg("Routes registered")
 
 	server := &http.Server{
