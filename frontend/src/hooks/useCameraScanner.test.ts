@@ -16,7 +16,12 @@ vi.mock('@/lib/camera/zxing', () => ({
   })),
 }));
 
-import { useCameraScanner, classifyCameraError } from './useCameraScanner';
+import {
+  useCameraScanner,
+  classifyCameraError,
+  MAX_DECODE_FAILURES,
+} from './useCameraScanner';
+import { loadBarcodeDetector } from '@/lib/camera/zxing';
 
 function fakeStream(facingMode?: string) {
   const track = { stop: vi.fn(), getSettings: () => ({ facingMode }) };
@@ -98,7 +103,7 @@ describe('useCameraScanner', () => {
     );
   });
 
-  it('reports every decode of a label held in view', async () => {
+  it('reports a label held in view once', async () => {
     getUserMedia.mockResolvedValue(fakeStream('environment').stream);
     detect.mockResolvedValue([{ rawValue: 'QR-1', format: 'qr_code' }]);
     const onRead = vi.fn();
@@ -106,8 +111,25 @@ describe('useCameraScanner', () => {
     const video = fakeVideo();
     renderHook(() => useCameraScanner(video, onRead));
 
-    await waitFor(() => expect(onRead.mock.calls.length).toBeGreaterThanOrEqual(3));
-    expect(onRead).toHaveBeenLastCalledWith({ barcode: 'QR-1', symbology: 'QR Code' });
+    await waitFor(() => expect(detect.mock.calls.length).toBeGreaterThanOrEqual(4));
+    expect(onRead).toHaveBeenCalledTimes(1);
+    expect(onRead).toHaveBeenCalledWith({ barcode: 'QR-1', symbology: 'QR Code' });
+  });
+
+  it('reports a different label at once', async () => {
+    getUserMedia.mockResolvedValue(fakeStream('environment').stream);
+    detect
+      .mockResolvedValueOnce([{ rawValue: 'A', format: 'code_128' }])
+      .mockResolvedValueOnce([{ rawValue: 'A', format: 'code_128' }])
+      .mockResolvedValueOnce([{ rawValue: 'B', format: 'code_128' }]);
+    const onRead = vi.fn();
+
+    const video = fakeVideo();
+    renderHook(() => useCameraScanner(video, onRead));
+
+    await waitFor(() => expect(onRead).toHaveBeenCalledTimes(2));
+    expect(onRead).toHaveBeenNthCalledWith(1, { barcode: 'A', symbology: 'Code 128' });
+    expect(onRead).toHaveBeenNthCalledWith(2, { barcode: 'B', symbology: 'Code 128' });
   });
 
   it('reports every barcode in a frame', async () => {
@@ -140,6 +162,74 @@ describe('useCameraScanner', () => {
     await waitFor(() =>
       expect(onRead).toHaveBeenCalledWith({ barcode: '0123456789012', symbology: 'EAN/UPC' }),
     );
+  });
+
+  it('gives up and turns the camera off when every frame fails to decode', async () => {
+    const { stream, track } = fakeStream('environment');
+    getUserMedia.mockResolvedValue(stream);
+    detect.mockRejectedValue(new Error('wasm not loaded'));
+    const ref = fakeVideo();
+
+    const { result } = renderHook(() => useCameraScanner(ref, vi.fn()));
+
+    await waitFor(() => expect(result.current.status).toBe('scan-error'), { timeout: 3000 });
+    expect(detect).toHaveBeenCalledTimes(MAX_DECODE_FAILURES);
+    expect(track.stop).toHaveBeenCalled();
+    expect(ref.current!.srcObject).toBeNull();
+  });
+
+  it('reports a decoder that fails to load and turns the camera off', async () => {
+    const { stream, track } = fakeStream('environment');
+    getUserMedia.mockResolvedValue(stream);
+    vi.mocked(loadBarcodeDetector).mockRejectedValueOnce(new Error('wasm 404'));
+
+    const video = fakeVideo();
+    const { result } = renderHook(() => useCameraScanner(video, vi.fn()));
+
+    await waitFor(() => expect(result.current.status).toBe('scan-error'));
+    expect(track.stop).toHaveBeenCalled();
+  });
+
+  it('reports a playback failure without blaming another app', async () => {
+    const { stream, track } = fakeStream('environment');
+    getUserMedia.mockResolvedValue(stream);
+    const ref = fakeVideo();
+    vi.mocked(ref.current!.play).mockRejectedValueOnce(domError('NotAllowedError'));
+
+    const { result } = renderHook(() => useCameraScanner(ref, vi.fn()));
+
+    await waitFor(() => expect(result.current.status).toBe('scan-error'));
+    expect(track.stop).toHaveBeenCalled();
+  });
+
+  it('does not report a playback abort caused by leaving Camera mode', async () => {
+    const { stream, track } = fakeStream('environment');
+    getUserMedia.mockResolvedValue(stream);
+    const ref = fakeVideo();
+    let abort!: () => void;
+    vi.mocked(ref.current!.play).mockReturnValueOnce(
+      new Promise<void>((_, reject) => (abort = () => reject(domError('AbortError')))),
+    );
+    const errors = vi.spyOn(console, 'error');
+
+    const { result, unmount } = renderHook(() => useCameraScanner(ref, vi.fn()));
+    await waitFor(() => expect(ref.current!.play).toHaveBeenCalled());
+    const before = result.current.status;
+    unmount();
+    await act(async () => abort());
+
+    expect(before).toBe('starting');
+    expect(track.stop).toHaveBeenCalled();
+    expect(errors).not.toHaveBeenCalled();
+  });
+
+  it('does not open the camera without a video element', async () => {
+    const { result } = renderHook(() =>
+      useCameraScanner({ current: null } as RefObject<HTMLVideoElement>, vi.fn()),
+    );
+
+    await waitFor(() => expect(result.current.status).toBe('scan-error'));
+    expect(getUserMedia).not.toHaveBeenCalled();
   });
 
   it('stops every track and clears the video on unmount', async () => {

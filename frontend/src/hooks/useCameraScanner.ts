@@ -1,8 +1,9 @@
 /**
- * Camera barcode scanning (TRA-1334).
+ * Camera barcode scanning.
  *
  * Opens the device camera into the given <video>, decodes frames with the
  * lazily-loaded BarcodeDetector ponyfill, and hands each new read to onRead.
+ * A label held in view is reported once (see repeatFilter).
  *
  * Lifecycle: the camera runs while the calling component is mounted and the
  * page is visible. Unmounting (leaving Camera mode) or hiding the tab stops
@@ -12,6 +13,7 @@
 import { useEffect, useRef, useState, type RefObject } from 'react';
 import { loadBarcodeDetector } from '@/lib/camera/zxing';
 import { CAMERA_FORMATS, toSymbology } from '@/lib/camera/symbology';
+import { createRepeatFilter } from '@/lib/camera/repeatFilter';
 
 export type CameraStatus =
   | 'starting'
@@ -19,18 +21,25 @@ export type CameraStatus =
   | 'denied'
   | 'no-camera'
   | 'unsupported'
-  | 'error';
+  // The camera could not be opened for a reason other than the above.
+  | 'error'
+  // The camera opened, but decoding or playback failed.
+  | 'scan-error';
 
 export interface CameraRead {
   barcode: string;
   symbology: string;
 }
 
-/**
- * Time between decode attempts. Decodes never overlap. A label held in view is
- * reported on every successful decode; repeat-read handling comes later.
- */
+/** Time between decode attempts. Decodes never overlap. */
 export const DECODE_INTERVAL_MS = 120;
+
+/**
+ * A frame with no barcode resolves to an empty list; detect() only rejects
+ * when decoding itself is broken. This many rejections in a row (about a
+ * second) means it is not going to recover.
+ */
+export const MAX_DECODE_FAILURES = 10;
 
 // HTMLMediaElement.HAVE_CURRENT_DATA
 const HAVE_CURRENT_DATA = 2;
@@ -74,9 +83,29 @@ export function useCameraScanner(
     if (!supported || !visible) return;
 
     const video = videoRef.current;
+    if (!video) {
+      // Nothing to show the camera in, so don't open it.
+      setStatus('scan-error');
+      return;
+    }
+
     let cancelled = false;
     let stream: MediaStream | null = null;
     let timer: ReturnType<typeof setTimeout> | undefined;
+
+    const release = () => {
+      clearTimeout(timer);
+      if (stream) stopStream(stream);
+      stream = null;
+      video.srcObject = null;
+    };
+
+    // Give up for good: turn the camera off and say why.
+    const fail = (next: CameraStatus) => {
+      cancelled = true;
+      release();
+      setStatus(next);
+    };
 
     setStatus('starting');
 
@@ -93,7 +122,7 @@ export function useCameraScanner(
         stream = opened;
 
         const { BarcodeDetector } = await loadBarcodeDetector();
-        if (cancelled || !video) return;
+        if (cancelled) return;
 
         const detector = new BarcodeDetector({ formats: CAMERA_FORMATS });
 
@@ -108,40 +137,48 @@ export function useCameraScanner(
         if (cancelled) return;
         setStatus('scanning');
 
+        const isNew = createRepeatFilter();
+        let failures = 0;
         const tick = async () => {
           if (cancelled) return;
           if (video.readyState >= HAVE_CURRENT_DATA) {
             try {
               const codes = await detector.detect(video);
               if (cancelled) return;
+              failures = 0;
               for (const code of codes) {
-                if (!code.rawValue) continue;
+                if (!code.rawValue || !isNew(code.rawValue)) continue;
                 onReadRef.current({
                   barcode: code.rawValue,
                   symbology: toSymbology(code.format),
                 });
               }
             } catch {
-              // One frame failing to decode is not fatal; try the next.
+              if (cancelled) return;
+              // One bad frame is not fatal; a run of them is.
+              if (++failures >= MAX_DECODE_FAILURES) {
+                fail('scan-error');
+                return;
+              }
             }
           }
           timer = setTimeout(tick, DECODE_INTERVAL_MS);
         };
         void tick();
       } catch (err) {
+        // Our own teardown (unmount, tab hidden) interrupts getUserMedia or
+        // play() with an AbortError. That is not a failure to report.
         if (cancelled) return;
-        // Once the stream is open, a failure is ours (decoder load, play()),
-        // not a permission or hardware problem.
-        setStatus(stream ? 'error' : classifyCameraError(err));
+        // Before the stream opens, the cause is permission or hardware. After
+        // it, the cause is ours: the decoder did not load or playback failed.
+        fail(stream ? 'scan-error' : classifyCameraError(err));
       }
     };
     void start();
 
     return () => {
       cancelled = true;
-      clearTimeout(timer);
-      if (stream) stopStream(stream);
-      if (video) video.srcObject = null;
+      release();
     };
   }, [supported, visible, videoRef]);
 

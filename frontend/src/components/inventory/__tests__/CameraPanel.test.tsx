@@ -55,6 +55,7 @@ describe('CameraPanel', () => {
     ['no-camera', /no camera found/i],
     ['unsupported', /not available in this browser/i],
     ['error', /could not start/i],
+    ['scan-error', /scanning is not working/i],
   ])('explains the %s state and hides the viewfinder', (status, message) => {
     scanner.status = status;
     render(<CameraPanel />);

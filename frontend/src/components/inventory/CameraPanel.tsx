@@ -4,11 +4,11 @@ import { useCameraScanner, type CameraStatus } from '@/hooks/useCameraScanner';
 import { routeBarcodeRead } from '@/lib/device/barcode-bridge';
 
 /**
- * Camera mode's panel on the Scan and Kits screens (TRA-1331).
+ * Camera mode's panel on the Scan and Kits screens: viewfinder and decoding.
  *
- * Viewfinder and decoding (TRA-1334). Reads go through routeBarcodeRead, so
- * they land wherever a sled barcode read would. The panel is only rendered in
- * Camera mode; unmounting it is what releases the camera.
+ * Reads go through routeBarcodeRead, so they land wherever a sled barcode read
+ * would. The panel is only rendered in Camera mode; unmounting it is what
+ * releases the camera.
  */
 
 const FAILURE_COPY: Partial<Record<CameraStatus, { title: string; detail: string }>> = {
@@ -27,6 +27,10 @@ const FAILURE_COPY: Partial<Record<CameraStatus, { title: string; detail: string
   error: {
     title: 'The camera could not start',
     detail: 'It may be in use by another app. Close that app, then switch to Camera mode again.',
+  },
+  'scan-error': {
+    title: 'Camera scanning is not working',
+    detail: 'Reload the page and switch to Camera mode again. If it keeps happening, use a reader or a barcode sled instead.',
   },
 };
 

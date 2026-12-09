@@ -1,5 +1,5 @@
 /**
- * Camera symbologies (TRA-1334).
+ * Camera symbologies.
  *
  * The formats we ask the decoder for, and how each maps to the symbology names
  * the CS108 parser already emits (worker/cs108/barcode/parser.ts), so a camera
