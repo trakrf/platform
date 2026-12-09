@@ -316,6 +316,12 @@ func (h *Handler) UpdateSubscription(w http.ResponseWriter, r *http.Request) {
 	httputil.WriteJSON(w, http.StatusOK, dataResponse[notificationrecipient.Subscription]{Data: *sub})
 }
 
+// Shown to the operator as is. Neither echoes the address.
+const (
+	bouncedDetail    = "Email to this address bounced. Check the address, or use a different one."
+	complainedDetail = "This address marked an alert email as spam, so alert emails cannot be sent to it."
+)
+
 // respondStorage maps the subscription sentinels to 404/400 and defers
 // everything else, including SQLSTATE 23505 on duplicate contacts, to the
 // shared storage-error mapper (409 conflict), as when a channel change would
@@ -328,6 +334,10 @@ func (h *Handler) respondStorage(w http.ResponseWriter, r *http.Request, err err
 		httputil.Respond404(w, r, "asset not found", reqID)
 	case errors.Is(err, storage.ErrChannelContactMismatch):
 		httputil.WriteJSONError(w, r, http.StatusBadRequest, modelerrors.ErrValidation, err.Error(), reqID)
+	case errors.Is(err, storage.ErrRecipientEmailBounced):
+		httputil.WriteJSONError(w, r, http.StatusConflict, modelerrors.ErrConflict, bouncedDetail, reqID)
+	case errors.Is(err, storage.ErrRecipientEmailComplained):
+		httputil.WriteJSONError(w, r, http.StatusConflict, modelerrors.ErrConflict, complainedDetail, reqID)
 	default:
 		httputil.RespondStorageError(w, r, err, reqID)
 	}

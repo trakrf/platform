@@ -180,11 +180,15 @@ func checkSubscriptionTarget(ctx context.Context, tx pgx.Tx, orgID, assetID, rec
 	if (channel == notificationrecipient.ChannelEmail && email == nil) || (channel == notificationrecipient.ChannelSMS && phone == nil) {
 		return ErrChannelContactMismatch
 	}
+	if channel == notificationrecipient.ChannelEmail {
+		return checkEmailNotBlocked(ctx, tx, orgID, *email)
+	}
 	return nil
 }
 
 func isSubscriptionSentinel(err error) bool {
-	return errors.Is(err, ErrSubscriptionAssetNotFound) || errors.Is(err, ErrNotificationRecipientNotFound) || errors.Is(err, ErrChannelContactMismatch)
+	return errors.Is(err, ErrSubscriptionAssetNotFound) || errors.Is(err, ErrNotificationRecipientNotFound) || errors.Is(err, ErrChannelContactMismatch) ||
+		isEmailBlockedSentinel(err)
 }
 
 // CreateAssetNotificationSubscription subscribes a recipient to an asset on a
