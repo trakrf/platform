@@ -12,10 +12,13 @@ name: Discord PR notifications
 #   variable DISCORD_USER_MAP (optional) JSON {"github-login": "discord-user-id"}
 #            so reviewers get a real @mention instead of their GitHub login.
 # Without the secret the job logs a notice and succeeds, so it never blocks a PR.
+# Remove the old Discord `/github` webhook from #github when this goes live, or
+# opened/merged/approved PRs post twice.
 #
 # Plain pull_request, not pull_request_target: GitHub blocks pull_request_target
 # by default in public repos since 2026-12-02 (runs end in startup_failure).
-# Trade-off: PRs from forks get no secrets, so they are skipped. The job never
+# Trade-off: PRs from forks get no secrets, so they are skipped. Dependabot PRs
+# are skipped too unless the URL is also added as a Dependabot secret. The job never
 # checks out or runs PR code; every PR-supplied string reaches the shell only
 # through env and is JSON-encoded by jq.
 
@@ -60,7 +63,10 @@ jobs:
           who() {
             local id=""
             if [ -n "${USER_MAP}" ]; then
-              id=$(jq -r --arg u "$1" '.[$u] // empty' <<<"${USER_MAP}" 2>/dev/null || true)
+              # GitHub logins are case-insensitive; match the map the same way.
+              id=$(jq -r --arg u "$1" \
+                'with_entries(.key |= ascii_downcase) | .[($u | ascii_downcase)] // empty' \
+                <<<"${USER_MAP}" 2>/dev/null || true)
             fi
             if [ -n "${id}" ]; then printf '<@%s>' "${id}"; else printf '**%s**' "$1"; fi
           }
@@ -68,14 +74,17 @@ jobs:
           link="[${REPO}#${NUMBER}](<${URL}>)"
           msg=""
           color=0
+          # Drafts stay quiet until marked ready (ready_for_review never has draft=true).
+          [ "${DRAFT}" = "true" ] && { echo "Draft PR; skipping."; exit 0; }
           case "${EVENT_NAME}/${ACTION}" in
             pull_request/opened|pull_request/reopened|pull_request/ready_for_review)
-              [ "${DRAFT}" = "true" ] && { echo "Draft PR; skipping."; exit 0; }
               verb=${ACTION/ready_for_review/marked ready}
-              msg="🆕 $(who "${AUTHOR}") ${verb} ${link}"
+              # Opened is always the author; reopen and ready can be anyone.
+              by=${ACTOR}; [ "${ACTION}" = "opened" ] && by=${AUTHOR}
+              msg="🆕 $(who "${by}") ${verb} ${link}"
               color=3447003 ;;
             pull_request/review_requested)
-              [ "${DRAFT}" = "true" ] && { echo "Draft PR; skipping."; exit 0; }
+              [ -n "${REVIEWER}" ] || { echo "No reviewer in payload; skipping."; exit 0; }
               msg="👀 $(who "${REVIEWER}"), **${ACTOR}** requested your review on ${link}"
               color=16776960 ;;
             pull_request/closed)
@@ -98,6 +107,10 @@ jobs:
               embeds: [{title: $title, url: $url, color: $color}],
               allowed_mentions: {parse: ["users"]}
             }')
-          curl -fsS --retry 3 -H 'Content-Type: application/json' \
-            -d "${payload}" "${WEBHOOK_URL}" >/dev/null
-          echo "Posted: ${msg}"
+          # A Discord outage or revoked webhook must not turn the PR's checks red.
+          if curl -fsS --retry 3 -H 'Content-Type: application/json' \
+              -d "${payload}" "${WEBHOOK_URL}" >/dev/null; then
+            echo "Posted: ${msg}"
+          else
+            echo "::warning::Discord post failed: ${msg}"
+          fi
