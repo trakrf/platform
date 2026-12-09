@@ -15,6 +15,14 @@ import (
 // was never audited, so it leaves no tag_scans row: only the drop counter.
 const defaultMailbox = 1024
 
+// defaultMaxLag is how long a message may wait in a mailbox before it is
+// dropped unhandled: one presence refresh period (geofence presenceRefreshEvery).
+// The mailbox bounds how many messages wait, not how long, and a read handled
+// late is judged at its arrival time against wall-clock age-outs (the egress
+// latch sweep, the live map's expiry), which fires a second alarm or flips a
+// tag to not heard. Shedding stale reads keeps a slow org near real time.
+const defaultMaxLag = 10 * time.Second
+
 // message is one MQTT message as it arrived. receivedAt is stamped on arrival,
 // so time spent queued never shifts the server time the reads are judged at.
 type message struct {
@@ -44,6 +52,26 @@ type orgPipeline struct {
 	stages Stages
 }
 
+func (s *Subscriber) maxLagOr() time.Duration {
+	if s.maxLag > 0 {
+		return s.maxLag
+	}
+	return defaultMaxLag
+}
+
+// fresh records how long m waited in its mailbox and reports whether it is
+// still worth handling. A stale message is counted and dropped unaudited, like
+// an overflow.
+func (s *Subscriber) fresh(m message, mailbox, orgID string) bool {
+	lag := time.Since(m.receivedAt)
+	metricMailboxLag.WithLabelValues(mailbox, orgID).Observe(lag.Seconds())
+	if lag <= s.maxLagOr() {
+		return true
+	}
+	metricMailboxDropped.WithLabelValues(mailbox, orgID, "stale").Inc()
+	return false
+}
+
 func (s *Subscriber) capacity() int {
 	if s.mailbox > 0 {
 		return s.mailbox
@@ -68,8 +96,13 @@ func (s *Subscriber) org(id int) *orgPipeline {
 	if s.newStages != nil {
 		p.stages = s.newStages()
 	}
-	p.Actor = actor.New(s.capacity(), metricMailboxDropped.WithLabelValues("org", strconv.Itoa(id)).Inc,
-		func(j job) { s.derive(p.stages, j) })
+	org := strconv.Itoa(id)
+	p.Actor = actor.New(s.capacity(), metricMailboxDropped.WithLabelValues("org", org, "overflow").Inc,
+		func(j job) {
+			if s.fresh(j.message, "org", org) {
+				s.derive(p.stages, j)
+			}
+		})
 	s.orgs[id] = p
 	return p
 }
@@ -83,7 +116,10 @@ func (s *Subscriber) fallbackActor() *actor.Actor[message] {
 		return nil
 	}
 	if s.fallback == nil {
-		s.fallback = actor.New(s.capacity(), metricMailboxDropped.WithLabelValues("fallback", "").Inc, func(m message) {
+		s.fallback = actor.New(s.capacity(), metricMailboxDropped.WithLabelValues("fallback", "", "overflow").Inc, func(m message) {
+			if !s.fresh(m, "fallback", "") {
+				return
+			}
 			if j, ok := s.resolve(m); ok {
 				s.enqueue(j)
 			}

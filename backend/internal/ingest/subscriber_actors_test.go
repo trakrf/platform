@@ -139,10 +139,12 @@ func waitStarted(t *testing.T, store *actorStore, org int) {
 	}
 }
 
-func orgDrops(t *testing.T, org string) float64 {
+func orgDrops(t *testing.T, org string) float64 { return drops(t, org, "overflow") }
+
+func drops(t *testing.T, org, reason string) float64 {
 	t.Helper()
 	m := &dto.Metric{}
-	require.NoError(t, metricMailboxDropped.WithLabelValues("org", org).Write(m))
+	require.NoError(t, metricMailboxDropped.WithLabelValues("org", org, reason).Write(m))
 	return m.GetCounter().GetValue()
 }
 
@@ -182,6 +184,28 @@ func TestActors_OverflowDropsTheOldestMessageAndCountsIt(t *testing.T) {
 	require.Eventually(t, func() bool { return len(store.got()) == 3 }, time.Second, time.Millisecond)
 	assert.Equal(t, []string{"a0", "a3", "a4"}, store.got(), "the two oldest waiting were dropped")
 	assert.Equal(t, 3, store.auditCount(), "a dropped message is never audited: it was never handled")
+}
+
+func TestActors_MessageQueuedPastMaxLagIsDroppedAndCounted(t *testing.T) {
+	store := newActorStore()
+	release := store.stall(1)
+	s := newActorSubscriber(t, store, 0)
+	s.maxLag = 50 * time.Millisecond
+	before, otherBefore := drops(t, "1", "stale"), drops(t, "2", "stale")
+
+	s.handleMessage(nil, orgMessage{org: 1, id: "a0"})
+	waitStarted(t, store, 1)
+	s.handleMessage(nil, orgMessage{org: 1, id: "a1"}) // waits behind the stall past maxLag
+	time.Sleep(2 * s.maxLag)
+	close(release)
+	s.handleMessage(nil, orgMessage{org: 1, id: "a2"}) // arrives after the stall: fresh
+	s.handleMessage(nil, orgMessage{org: 2, id: "b0"})
+
+	require.Eventually(t, func() bool { return len(store.got()) == 3 }, time.Second, time.Millisecond)
+	assert.ElementsMatch(t, []string{"a0", "a2", "b0"}, store.got(), "the stale a1 was skipped")
+	assert.Equal(t, 1.0, drops(t, "1", "stale")-before, "counted against the org that lagged")
+	assert.Equal(t, 0.0, drops(t, "2", "stale")-otherBefore)
+	assert.Equal(t, 3, store.auditCount(), "a stale message is never audited")
 }
 
 func TestActors_RegistryMissIsAuditedOnceAndReachesItsOrg(t *testing.T) {

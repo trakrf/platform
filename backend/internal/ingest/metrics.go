@@ -31,8 +31,14 @@ var (
 
 	metricMailboxDropped = promauto.NewCounterVec(prometheus.CounterOpts{
 		Name: "ingest_mailbox_dropped_total",
-		Help: "MQTT messages dropped, oldest first, because a mailbox was full, by mailbox and org.",
-	}, []string{"mailbox", "org_id"}) // mailbox: org, fallback; org_id is empty for the fallback
+		Help: "MQTT messages dropped unhandled, by mailbox, org and reason.",
+	}, []string{"mailbox", "org_id", "reason"}) // mailbox: org, fallback (org_id empty); reason: overflow (full, oldest first), stale (queued past maxLag)
+
+	metricMailboxLag = promauto.NewHistogramVec(prometheus.HistogramOpts{
+		Name:    "ingest_mailbox_lag_seconds",
+		Help:    "Time from a message's arrival to its dequeue, by mailbox and org.",
+		Buckets: []float64{.01, .05, .1, .5, 1, 2, 5, 10, 30, 60},
+	}, []string{"mailbox", "org_id"})
 
 	metricReadsDropped = promauto.NewCounterVec(prometheus.CounterOpts{
 		Name: "ingest_reads_dropped_total",

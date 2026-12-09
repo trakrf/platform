@@ -131,9 +131,15 @@ the bucket.
    audits it and resolves it in the database before handing it to its org, so
    a later message for that org that hits the registry can overtake it; misses
    only happen in the Subscribe/registry race, so that is accepted.
-   Both mailboxes drop the oldest message on overflow, counted by org in
-   `ingest_mailbox_dropped_total`, and are dropped on stop. A dropped message
-   was never audited, so it leaves no `tag_scans` row. It needs a CS463
+   Both mailboxes drop the oldest message on overflow, and drop a message
+   that waited longer than 10 s (one presence refresh period) when it is
+   dequeued. Both drops are counted by org and reason in
+   `ingest_mailbox_dropped_total`, the wait in `ingest_mailbox_lag_seconds`,
+   and both mailboxes are dropped on stop. The capacity alone bounds how many
+   messages wait, not how long: a read handled late is judged at its arrival
+   time against wall-clock age-outs (the egress latch sweep, the live map's
+   expiry), which fires a second alarm or flips a tag to not heard. A dropped
+   message was never audited, so it leaves no `tag_scans` row. It needs a CS463
    bench check (alarm ON latency, age-out OFF, refresh) before it reaches an
    org with live alarms.
 

@@ -70,6 +70,7 @@ type Subscriber struct {
 	arbCfg    arbitration.Config   // which device types the arbiter decides for
 	live      LiveObserver         // optional; nil disables the live tier
 	mailbox   int                  // each mailbox's capacity; 0 means defaultMailbox
+	maxLag    time.Duration        // oldest a message may be at dequeue; 0 means defaultMaxLag
 	log       zerolog.Logger
 	client    mqtt.Client
 
