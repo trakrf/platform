@@ -70,7 +70,7 @@ func payload(t *testing.T, m routing.DeliveryMessage) []byte {
 }
 
 func emailCmd(t *testing.T, subject string) outbox.Command {
-	return outbox.Command{DeliveryID: "d-1", OrgID: 7, Channel: notificationdelivery.ChannelEmail,
+	return outbox.Command{DeliveryID: "d-1", PublicID: 555, OrgID: 7, Channel: notificationdelivery.ChannelEmail,
 		Payload: payload(t, routing.DeliveryMessage{Channel: notificationdelivery.ChannelEmail, To: addrEmail, Subject: subject, Body: "line1\nline2"})}
 }
 
@@ -82,7 +82,7 @@ func smsCmd(t *testing.T) outbox.Command {
 func newAdapter(t *testing.T, e email.Sender, s sms.Sender, c dispatch.SuppressionChecker) (*dispatch.Adapter, *bytes.Buffer) {
 	t.Helper()
 	var buf bytes.Buffer
-	a, err := dispatch.New(dispatch.Deps{Email: e, SMS: s, Suppressions: c, Log: zerolog.New(&buf)})
+	a, err := dispatch.New(dispatch.Deps{Email: e, SMS: s, Suppressions: c, Unsubscribe: &fakeLinks{}, Log: zerolog.New(&buf)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -108,7 +108,8 @@ func TestAdapter_EmailMapsPlainTextAndStripsSubjectCRLF(t *testing.T) {
 	if res.ProviderMessageID != "re_1" {
 		t.Fatalf("id = %q", res.ProviderMessageID)
 	}
-	want := email.Command{DeliveryID: "d-1", To: addrEmail, Subject: "Gate exit: Pallet 7", Text: "line1\nline2", HTML: ""}
+	want := email.Command{DeliveryID: "d-1", To: addrEmail, Subject: "Gate exit: Pallet 7", Text: "line1\nline2" + wantFooter, HTML: "",
+		Headers: map[string]string{"List-Unsubscribe": wantOneClick, "List-Unsubscribe-Post": "List-Unsubscribe=One-Click"}}
 	if len(fe.calls) != 1 || !reflect.DeepEqual(fe.calls[0], want) {
 		t.Fatalf("calls = %+v, want %+v", fe.calls, want)
 	}
@@ -425,7 +426,7 @@ func TestAdapter_SubjectAndBodyHandling(t *testing.T) {
 			if _, err := a.Send(context.Background(), emailCmd(t, tc.in)); err != nil {
 				t.Fatal(err)
 			}
-			if fe.calls[0].Subject != tc.want || fe.calls[0].Text != "line1\nline2" {
+			if fe.calls[0].Subject != tc.want || fe.calls[0].Text != "line1\nline2"+wantFooter {
 				t.Fatalf("got %+v", fe.calls[0])
 			}
 		})
