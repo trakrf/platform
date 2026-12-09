@@ -55,18 +55,19 @@ CREATE INDEX IF NOT EXISTS idx_notification_deliveries_outcome_callback
 CREATE INDEX IF NOT EXISTS email_callback_events_message_only_idx
     ON email_callback_events (provider_message_id);
 
-CREATE OR REPLACE FUNCTION trakrf.apply_email_delivery_outcome(p_message_id text)
-RETURNS integer
+-- Returns every email delivery for the message that has an outcome, changed
+-- now or earlier, so a caller can act on it again when an event is replayed.
+DROP FUNCTION IF EXISTS trakrf.apply_email_delivery_outcome(text);
+CREATE FUNCTION trakrf.apply_email_delivery_outcome(p_message_id text)
+RETURNS TABLE (delivery_org_id bigint, delivery_row_id bigint)
 LANGUAGE plpgsql
 VOLATILE
 SECURITY DEFINER
 SET search_path = trakrf, public
 AS $$
-DECLARE
-    updated integer;
 BEGIN
     IF p_message_id IS NULL OR btrim(p_message_id) = '' THEN
-        RETURN 0;
+        RETURN;
     END IF;
     PERFORM pg_advisory_xact_lock(hashtextextended('email_delivery_outcome:' || p_message_id, 0));
     WITH winner AS (
@@ -89,13 +90,16 @@ BEGIN
        AND (d.outcome IS DISTINCT FROM w.event_type
             OR d.outcome_provider IS DISTINCT FROM w.provider
             OR d.outcome_provider_event_id IS DISTINCT FROM w.provider_event_id);
-    GET DIAGNOSTICS updated = ROW_COUNT;
-    RETURN updated;
+    RETURN QUERY
+        SELECT d.org_id, d.id FROM notification_deliveries d
+         WHERE d.channel = 'email' AND d.provider_message_id = p_message_id
+           AND d.outcome IS NOT NULL
+         ORDER BY d.id;
 END
 $$;
 
 COMMENT ON FUNCTION trakrf.apply_email_delivery_outcome(text) IS
-    'Sets notification_deliveries.outcome for one provider message id from its stored email callbacks. Idempotent and order-independent. SECURITY DEFINER because callbacks have no org context.';
+    'Sets notification_deliveries.outcome for one provider message id from its stored email callbacks and returns the deliveries that have one. Idempotent and order-independent. SECURITY DEFINER because callbacks have no org context.';
 
 REVOKE ALL ON FUNCTION trakrf.apply_email_delivery_outcome(text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION trakrf.apply_email_delivery_outcome(text) TO PUBLIC;
