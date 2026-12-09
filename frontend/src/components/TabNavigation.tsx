@@ -23,9 +23,23 @@ const NavItem: React.FC<NavItemProps> = ({ id, label, icon, isActive, onClick, t
   // The nav list scrolls, and a scrolling box clips anything positioned inside
   // it, so the tooltip is placed against the window from the button's rect.
   const [tooltipPos, setTooltipPos] = React.useState<{ top: number; left: number } | null>(null);
+  const buttonRef = React.useRef<HTMLButtonElement>(null);
+
+  // That position is read once, so it is wrong as soon as anything the button
+  // sits in scrolls: close the tooltip then. Scroll events do not bubble, hence
+  // the capture.
+  React.useEffect(() => {
+    if (!tooltipPos) return;
+    const close = (e: Event) => {
+      if ((e.target as Node).contains(buttonRef.current)) setTooltipPos(null);
+    };
+    window.addEventListener('scroll', close, true);
+    return () => window.removeEventListener('scroll', close, true);
+  }, [tooltipPos]);
 
   return (
     <button
+      ref={buttonRef}
       onClick={onClick}
       onMouseEnter={(e) => {
         const rect = e.currentTarget.getBoundingClientRect();
@@ -53,7 +67,7 @@ const NavItem: React.FC<NavItemProps> = ({ id, label, icon, isActive, onClick, t
           data-testid={`menu-item-${id}-locked`}
         />
       )}
-      {tooltipPos && (
+      {tooltipPos && tooltip && (
         <div
           role="tooltip"
           style={tooltipPos}
