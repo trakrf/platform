@@ -57,6 +57,7 @@ describe('AlertFilters', () => {
     ['alert-filter-type', 'location_change', { type: 'location_change' }],
     ['alert-filter-subscriber', '6', { recipient_id: 6 }],
     ['alert-filter-channel', 'sms', { channel: 'sms' }],
+    ['alert-filter-status', 'not_delivered', { status: 'not_delivered' }],
     ['alert-filter-from', '2026-10-01', { from: '2026-10-01' }],
     ['alert-filter-to', '2026-10-20', { to: '2026-10-20' }],
   ])('%s sets its key', (testId, raw, expected) => {
@@ -83,8 +84,8 @@ describe('AlertFilters', () => {
   });
 
   it('counts active filters on the mobile toggle', () => {
-    renderFilters({ asset_id: 10, channel: 'sms' });
-    expect(screen.getByTestId('alert-filters-toggle')).toHaveTextContent('Filters2');
+    renderFilters({ asset_id: 10, channel: 'sms', status: 'not_delivered' });
+    expect(screen.getByTestId('alert-filters-toggle')).toHaveTextContent('Filters3');
     expect(countActiveFilters({})).toBe(0);
   });
 
