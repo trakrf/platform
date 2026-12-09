@@ -131,6 +131,10 @@ func (s *Storage) GetNotificationDeliveryByRiverJobID(ctx context.Context, orgID
 // UpdateNotificationDeliveryState records one attempt outcome. State
 // transitions to StateDelivered or StatePermanentlyFailed also set
 // finalized_at; a transition to StateInFlight does not.
+//
+// A sent message is always recorded. A failed attempt does not overwrite a
+// row that already finished, such as one an admin stopped while the attempt
+// was out; that returns notificationdelivery.ErrFinished.
 func (s *Storage) UpdateNotificationDeliveryState(ctx context.Context, orgID int, id int64, state notificationdelivery.State, errorKind, providerMessageID *string) error {
 	finalize := state == notificationdelivery.StateDelivered || state == notificationdelivery.StatePermanentlyFailed
 
@@ -146,16 +150,28 @@ func (s *Storage) UpdateNotificationDeliveryState(ctx context.Context, orgID int
 		query += ` WHERE id = $5 AND org_id = $6`
 		args = append(args, id, orgID)
 	}
+	if state != notificationdelivery.StateDelivered {
+		query += ` AND state NOT IN ('delivered', 'permanently_failed')`
+	}
 
 	err := s.WithOrgTx(ctx, orgID, func(tx pgx.Tx) error {
 		tag, err := tx.Exec(ctx, query, args...)
 		if err != nil {
 			return err
 		}
-		if tag.RowsAffected() == 0 {
-			return fmt.Errorf("notification delivery %d not found for org %d", id, orgID)
+		if tag.RowsAffected() > 0 {
+			return nil
 		}
-		return nil
+		var exists bool
+		if err := tx.QueryRow(ctx,
+			`SELECT EXISTS (SELECT 1 FROM trakrf.notification_deliveries WHERE id = $1 AND org_id = $2)`,
+			id, orgID).Scan(&exists); err != nil {
+			return err
+		}
+		if exists {
+			return notificationdelivery.ErrFinished
+		}
+		return fmt.Errorf("notification delivery %d not found for org %d", id, orgID)
 	})
 	if err != nil {
 		return fmt.Errorf("failed to update notification delivery state: %w", err)
