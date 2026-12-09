@@ -118,6 +118,25 @@ describe('SubscriberList', () => {
     expect(within(active).getByTestId('subscriber-off-13')).toBeInTheDocument();
   });
 
+  it('flags an email subscription whose address bounced, but not SMS', () => {
+    hookState.recipients = [
+      recipient(1, 'Zoe', {
+        email: 'zoe@example.com',
+        phone: '+15550001',
+        email_blocked: 'bounced',
+      }),
+    ];
+    hookState.subscriptions = [subscription(30, 1), subscription(31, 1, { channel: 'sms' })];
+    renderList();
+
+    expect(
+      within(screen.getByTestId('subscriber-row-30')).getByText('Email bounced, check the address')
+    ).toBeInTheDocument();
+    expect(
+      within(screen.getByTestId('subscriber-row-31')).queryByTestId('email-blocked')
+    ).not.toBeInTheDocument();
+  });
+
   it('labels a deleted contact and offers no actions', () => {
     hookState.subscriptions = [subscription(20, 99)];
     renderList();
