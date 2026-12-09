@@ -2,6 +2,7 @@ package storage
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -18,6 +19,8 @@ func TestEmailCallbackRejectsInvalidEventsBeforeStorage(t *testing.T) {
 		func(e *email.CallbackEvent) { e.Type = "unknown" },
 		func(e *email.CallbackEvent) { e.OccurredAt = time.Time{} },
 		func(e *email.CallbackEvent) { e.ReceivedAt = time.Time{} },
+		func(e *email.CallbackEvent) { e.ReasonType = strings.Repeat("x", 65) },
+		func(e *email.CallbackEvent) { e.ReasonSubtype = strings.Repeat("x", 65) },
 	} {
 		event := email.CallbackEvent{Provider: "resend", ProviderEventID: "event", ProviderMessageID: "message", Type: email.EventDelivered, OccurredAt: time.Now(), ReceivedAt: time.Now()}
 		mutate(&event)
