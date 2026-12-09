@@ -50,6 +50,12 @@ export interface NotificationSubscription {
   recipient_id: number;
   channel: NotificationChannel;
   is_active: boolean;
+  /**
+   * The email address opted out of this asset's alerts, or all of the org's.
+   * Only that person can undo it, so the API refuses to turn email back on.
+   * Always false for SMS.
+   */
+  unsubscribed: boolean;
   created_at: string;
   updated_at: string;
 }

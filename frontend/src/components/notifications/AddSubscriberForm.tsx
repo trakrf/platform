@@ -29,8 +29,12 @@ interface RetryState {
   recipientId: number;
   recipientName: string;
   done: NotificationChannel[];
-  failed: { channel: NotificationChannel; message: string }[];
+  /** unsubscribed: the person opted out, so retrying cannot help. */
+  failed: { channel: NotificationChannel; message: string; unsubscribed: boolean }[];
 }
+
+const UNSUBSCRIBED_MESSAGE =
+  'This person unsubscribed from these alerts. Only they can turn them back on.';
 
 interface AddSubscriberFormProps {
   assetId: number;
@@ -182,13 +186,17 @@ export function AddSubscriberForm({ assetId, assetName, onDone, onCancel }: AddS
     try {
       const result = await subscribe({ recipientId, channels });
       allDone = [...done, ...result.succeeded.map((s) => s.channel)];
+      // Subscribing is idempotent, so a 409 only means the person unsubscribed.
       failed = result.failed.map(({ channel, error }) => ({
         channel,
-        message: getApiErrorMessage(error, 'Subscribe failed'),
+        message: isConflict(error)
+          ? UNSUBSCRIBED_MESSAGE
+          : getApiErrorMessage(error, 'Subscribe failed'),
+        unsubscribed: isConflict(error),
       }));
     } catch (err) {
       const message = getApiErrorMessage(err, 'Subscribe failed');
-      failed = channels.map((channel) => ({ channel, message }));
+      failed = channels.map((channel) => ({ channel, message, unsubscribed: false }));
     }
     if (failed.length === 0) {
       toast.success(`${recipientName} will get ${channelList(allDone)} alerts for ${assetName}`);
@@ -238,14 +246,16 @@ export function AddSubscriberForm({ assetId, assetName, onDone, onCancel }: AddS
     }
   };
 
+  const canRetry = retry?.failed.some((f) => !f.unsubscribed) ?? false;
+
   const handleRetry = async () => {
-    if (!retry || submitting) return;
+    if (!retry || !canRetry || submitting) return;
     setSubmitting(true);
     try {
       await runSubscribe(
         retry.recipientId,
         retry.recipientName,
-        retry.failed.map((f) => f.channel),
+        retry.failed.filter((f) => !f.unsubscribed).map((f) => f.channel),
         retry.done
       );
     } finally {
@@ -455,9 +465,11 @@ export function AddSubscriberForm({ assetId, assetName, onDone, onCancel }: AddS
               {CHANNEL_LABELS[channel]} failed: {message}
             </p>
           ))}
-          <p className="text-gray-600 dark:text-gray-400">
-            {retry.recipientName} is saved as a contact; retry to finish subscribing.
-          </p>
+          {canRetry && (
+            <p className="text-gray-600 dark:text-gray-400">
+              {retry.recipientName} is saved as a contact; retry to finish subscribing.
+            </p>
+          )}
         </div>
       )}
 
@@ -472,15 +484,17 @@ export function AddSubscriberForm({ assetId, assetName, onDone, onCancel }: AddS
         </button>
         <PaidGate surface="notifications-subscriptions" silentImpression className="sm:w-auto">
           {retry ? (
-            <button
-              type="button"
-              data-testid="add-subscriber-retry"
-              onClick={handleRetry}
-              disabled={submitting}
-              className="w-full px-4 py-2 text-sm font-medium text-white bg-blue-600 dark:bg-blue-500 rounded-lg hover:bg-blue-700 dark:hover:bg-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-500 disabled:opacity-50 transition-colors"
-            >
-              {submitting ? 'Retrying…' : 'Retry subscribe'}
-            </button>
+            canRetry && (
+              <button
+                type="button"
+                data-testid="add-subscriber-retry"
+                onClick={handleRetry}
+                disabled={submitting}
+                className="w-full px-4 py-2 text-sm font-medium text-white bg-blue-600 dark:bg-blue-500 rounded-lg hover:bg-blue-700 dark:hover:bg-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-500 disabled:opacity-50 transition-colors"
+              >
+                {submitting ? 'Retrying…' : 'Retry subscribe'}
+              </button>
+            )
           ) : (
             <button
               type="submit"

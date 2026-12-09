@@ -59,6 +59,7 @@ const subscription = (
   recipient_id: recipientId,
   channel: 'email',
   is_active: true,
+  unsubscribed: false,
   created_at: '2026-01-01T00:00:00Z',
   updated_at: '2026-01-01T00:00:00Z',
   ...overrides,
@@ -265,6 +266,26 @@ describe('SubscriberList', () => {
     expect(outer).not.toHaveBeenCalled();
     expect(update).not.toHaveBeenCalled();
     document.removeEventListener('keydown', outer);
+  });
+
+  it('marks someone who unsubscribed and keeps their email on email', () => {
+    hookState.subscriptions = [subscription(11, 1, { unsubscribed: true })];
+    renderList();
+
+    const row = screen.getByTestId('subscriber-row-11');
+    expect(within(row).getByText('Unsubscribed')).toBeInTheDocument();
+    expect(screen.getByTestId('subscriber-channel-11')).toBeDisabled();
+    expect(screen.getByTestId('subscriber-off-11')).toBeEnabled();
+  });
+
+  it('offers no way to turn an unsubscribed person back on', () => {
+    hookState.subscriptions = [subscription(10, 1, { is_active: false, unsubscribed: true })];
+    renderList();
+
+    const row = screen.getByTestId('subscriber-row-10');
+    expect(within(row).getByText('Unsubscribed')).toBeInTheDocument();
+    expect(within(row).queryByText('Off')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('subscriber-on-10')).not.toBeInTheDocument();
   });
 
   it('turns a switched-off subscription back on', async () => {

@@ -179,7 +179,12 @@ export function SubscriberList({ assetId, assetName }: SubscriberListProps) {
                     Deleted contact
                   </span>
                 )}
-                {!sub.is_active && (
+                {sub.unsubscribed && (
+                  <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium border bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-900/20 dark:text-amber-400 dark:border-amber-800">
+                    Unsubscribed
+                  </span>
+                )}
+                {!sub.is_active && !sub.unsubscribed && (
                   <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium border bg-gray-50 text-gray-700 border-gray-200 dark:bg-gray-900/20 dark:text-gray-400 dark:border-gray-800">
                     Off
                   </span>
@@ -202,7 +207,7 @@ export function SubscriberList({ assetId, assetName }: SubscriberListProps) {
                         data-testid={`subscriber-channel-${sub.id}`}
                         aria-label={`Channel for ${recipient.name}`}
                         value={switching?.subscription.id === sub.id ? switching.channel : sub.channel}
-                        disabled={isUpdating}
+                        disabled={isUpdating || sub.unsubscribed}
                         onChange={(e) =>
                           requestChannel(sub, e.target.value as NotificationChannel)
                         }
@@ -230,7 +235,7 @@ export function SubscriberList({ assetId, assetName }: SubscriberListProps) {
                         Switch off
                       </button>
                     </>
-                  ) : (
+                  ) : sub.unsubscribed ? null : (
                     <button
                       type="button"
                       data-testid={`subscriber-on-${sub.id}`}

@@ -63,6 +63,7 @@ const sub = (id: number, recipientId: number, channel: NotificationChannel): Not
   recipient_id: recipientId,
   channel,
   is_active: true,
+  unsubscribed: false,
   created_at: '2026-01-01T00:00:00Z',
   updated_at: '2026-01-01T00:00:00Z',
 });
@@ -213,6 +214,26 @@ describe('AddSubscriberForm', () => {
     expect(create).toHaveBeenCalledTimes(1);
     expect(subscribe).toHaveBeenLastCalledWith({ recipientId: 9, channels: ['sms'] });
     expect(toast.success).toHaveBeenCalledWith('Cleo will get Email and SMS alerts for Forklift 3');
+  });
+
+  it('says when the person unsubscribed and offers no retry for it', async () => {
+    subscribe.mockResolvedValue({
+      succeeded: [],
+      failed: [{ channel: 'email', error: apiError(409, '') }],
+    });
+    renderForm();
+    fireEvent.click(screen.getByTestId('add-subscriber-contact-1'));
+    fireEvent.click(consent());
+    fireEvent.click(submitButton());
+
+    expect(
+      await screen.findByText(
+        'Email failed: This person unsubscribed from these alerts. Only they can turn them back on.'
+      )
+    ).toBeInTheDocument();
+    expect(screen.queryByTestId('add-subscriber-retry')).not.toBeInTheDocument();
+    expect(screen.queryByText(/retry to finish subscribing/)).not.toBeInTheDocument();
+    expect(onDone).not.toHaveBeenCalled();
   });
 
   it('defaults to a new contact when the org has none', () => {
