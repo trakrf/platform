@@ -6,7 +6,7 @@ const LINK = 'text-blue-600 dark:text-blue-400 underline';
 
 const EXPECT = 'They will get an alert when the asset changes location or triggers an alarm.';
 const SMS_TERMS = 'Message and data rates may apply. Reply HELP for help or STOP to opt out';
-const EMAIL_OPT_OUT = 'ask your organization to turn these alerts off';
+const EMAIL_OPT_OUT = 'use the unsubscribe link at the end of every alert email';
 
 type Wording = 'email' | 'sms' | 'both';
 
