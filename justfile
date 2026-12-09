@@ -63,7 +63,7 @@ lint-edge:
     shellcheck deploy/edge/smoke-test.sh deploy/edge/laptop/setup-host.sh deploy/edge/laptop/seed.sh deploy/edge/laptop/files/trakrf-kiosk
     shellcheck -x deploy/edge/cs463/*.sh
 
-test: test-ops test-release-guards test-db-init test-env-drift test-bootstrap test-commission (frontend "test") (backend "test") (cli "test")
+test: test-ops test-release-guards test-db-init test-env-drift test-bootstrap test-commission test-preview-composition (frontend "test") (backend "test") (cli "test")
 
 build: (frontend "build") (backend "build") (cli "build")
 
@@ -125,6 +125,15 @@ gcp-auth *ARGS:
 psql *ARGS:
     @just ops psql "$@"
 
+# Read-only psql as `trakrf-readonly` (no exec needed, works for gcp-dev):
+# `just psql-ro preview`, `just psql-ro prod "SELECT count(*) FROM trakrf.organizations;"`
+psql-ro *ARGS:
+    @just ops psql-ro "$@"
+
+# Subscribe to the broker as `trakrf-readonly`: `just mqtt-sub prod`, or with a topic
+mqtt-sub *ARGS:
+    @just ops mqtt-sub "$@"
+
 # Follow backend logs: `just logs preview`, `just logs prod 1h`
 logs *ARGS:
     @just ops logs "$@"
@@ -182,6 +191,12 @@ test-env-drift:
 # the real script against a stub toolchain in a temp dir — no network, no vite.
 test-bootstrap:
     @./scripts/test-bootstrap.sh
+
+# The rule deciding which open PRs' migrations may reach preview's shared
+# database, and the check that a rebuild did not drop migrations preview already
+# applied. Runs the real script against throwaway git repos — git only.
+test-preview-composition:
+    @./scripts/test-preview-composition.sh
 
 # ============================================================================
 # Full Stack Development
