@@ -13,12 +13,14 @@ name: Discord PR notifications
 #            so reviewers get a real @mention instead of their GitHub login.
 # Without the secret the job logs a notice and succeeds, so it never blocks a PR.
 #
-# pull_request_target (not pull_request) so PRs from forks can read the secret.
-# Safe here because the job never checks out or runs PR code; every PR-supplied
-# string reaches the shell only through env and is JSON-encoded by jq.
+# Plain pull_request, not pull_request_target: GitHub blocks pull_request_target
+# by default in public repos since 2026-12-02 (runs end in startup_failure).
+# Trade-off: PRs from forks get no secrets, so they are skipped. The job never
+# checks out or runs PR code; every PR-supplied string reaches the shell only
+# through env and is JSON-encoded by jq.
 
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, reopened, ready_for_review, review_requested, closed]
   pull_request_review:
     types: [submitted]
@@ -67,16 +69,16 @@ jobs:
           msg=""
           color=0
           case "${EVENT_NAME}/${ACTION}" in
-            pull_request_target/opened|pull_request_target/reopened|pull_request_target/ready_for_review)
+            pull_request/opened|pull_request/reopened|pull_request/ready_for_review)
               [ "${DRAFT}" = "true" ] && { echo "Draft PR; skipping."; exit 0; }
               verb=${ACTION/ready_for_review/marked ready}
               msg="🆕 $(who "${AUTHOR}") ${verb} ${link}"
               color=3447003 ;;
-            pull_request_target/review_requested)
+            pull_request/review_requested)
               [ "${DRAFT}" = "true" ] && { echo "Draft PR; skipping."; exit 0; }
               msg="👀 $(who "${REVIEWER}"), **${ACTOR}** requested your review on ${link}"
               color=16776960 ;;
-            pull_request_target/closed)
+            pull_request/closed)
               [ "${MERGED}" = "true" ] || { echo "Closed without merge; skipping."; exit 0; }
               msg="✅ **${ACTOR}** merged ${link}"
               color=10181046 ;;
