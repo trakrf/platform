@@ -60,10 +60,10 @@ jobs:
           ./scripts/test-ci-docs-only.sh
           docs_only=false
           if [ "${{ github.event_name }}" = pull_request ]; then
-            # An empty or failed diff classifies as code, so the fallback is
-            # the full run, never a skip.
-            docs_only=$(git diff --name-only HEAD^1 HEAD | ./scripts/ci-docs-only.sh) || docs_only=false
-            git diff --name-only HEAD^1 HEAD
+            # HEAD^1 is the base side of the merge commit. An empty or failed
+            # diff classifies as code, so the fallback is the full run, never a
+            # skip. The script lists the changed paths on stderr.
+            docs_only=$(./scripts/ci-docs-only.sh HEAD^1 HEAD) || docs_only=false
           fi
           echo "docs_only=${docs_only}" >> "$GITHUB_OUTPUT"
           echo "docs_only=${docs_only}"

@@ -58,10 +58,13 @@ export default defineConfig({
    * That also means the constraint is narrower than it looks: the non-hardware
    * specs have nothing to contend over. So CI, which only ever runs
    * `--grep-invert @hardware` (see lint-test in .github/workflows/lint.yml),
-   * runs them on several workers. Each spec signs up its own user and org
-   * (fixtures/org.fixture.ts), so they share a backend and a database but no
-   * rows. `fullyParallel` stays false: specs within a file still run in order,
-   * only files are spread across workers.
+   * runs them on several workers. Specs that touch the backend sign up their
+   * own user and org (fixtures/org.fixture.ts), so they share a backend and a
+   * database but no rows; the rest keep their state in the browser. A new spec
+   * that changes shared backend state would race under these workers: give it
+   * its own org, or put it in a serial describe. `fullyParallel` stays false:
+   * specs within a file still run in order, only files are spread across
+   * workers.
    *
    * Anywhere else — a bench run, a local run, anything with the bridge — it is
    * one worker, because that is where the reader is. `USE_BRIDGE` set means
