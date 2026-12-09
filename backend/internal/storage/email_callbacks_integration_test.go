@@ -122,7 +122,8 @@ func TestEmailCallbackReasonsMigrationRoundTrip(t *testing.T) {
 func TestEmailCallbackMigrationRoundTrip(t *testing.T) {
 	db := testutil.SetupTestDBFull(t)
 	ctx := context.Background()
-	// Suppressions reference this table since 000053; unwind that first, as
+	// Suppressions (000053) and delivery outcomes (000064) reference this
+	// table; unwind those first, as
 	// migrating down would.
 	exec := func(name string) {
 		t.Helper()
@@ -131,6 +132,7 @@ func TestEmailCallbackMigrationRoundTrip(t *testing.T) {
 		_, err = db.AdminPool.Exec(ctx, string(sql))
 		require.NoError(t, err)
 	}
+	exec("000064_email_delivery_outcome.down.sql")
 	exec("000063_email_callback_reasons.down.sql")
 	exec("000053_suppression_source_callback_fks.down.sql")
 	exec("000042_email_callback_events.down.sql")
@@ -140,6 +142,7 @@ func TestEmailCallbackMigrationRoundTrip(t *testing.T) {
 	exec("000042_email_callback_events.up.sql")
 	exec("000053_suppression_source_callback_fks.up.sql")
 	exec("000063_email_callback_reasons.up.sql")
+	exec("000064_email_delivery_outcome.up.sql")
 	var count int
 	require.NoError(t, db.AdminPool.QueryRow(ctx, `SELECT count(*) FROM trakrf.email_callback_events`).Scan(&count))
 	require.Zero(t, count)
