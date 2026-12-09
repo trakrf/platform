@@ -107,60 +107,62 @@ func TestEvaluate_PresenceRefreshesWhileATagStaysInView(t *testing.T) {
 	}
 }
 
-// The refresh interval must leave room for lost refreshes inside the on-time:
-// two refreshes in a row can be lost before the reader lets the output go.
+// A held output is refreshed every 10 s, and an output whose last ON failed is
+// retried every 2 s. The retry has to beat a short age-out (preview runs 2 s),
+// and a failing refresh is retried with most of the on-time still left.
 func TestPresenceRefreshInterval(t *testing.T) {
 	if presenceRefreshEvery != 10*time.Second {
 		t.Errorf("presenceRefreshEvery = %v, want 10s", presenceRefreshEvery)
 	}
-	if 3*presenceRefreshEvery > readerrpc.GpoDefaultOn {
-		t.Errorf("refresh %v x3 exceeds the %v on-time", presenceRefreshEvery, readerrpc.GpoDefaultOn)
+	if presenceRetryEvery != 2*time.Second {
+		t.Errorf("presenceRetryEvery = %v, want 2s", presenceRetryEvery)
+	}
+	if presenceRefreshEvery+presenceRetryEvery >= readerrpc.GpoDefaultOn {
+		t.Errorf("refresh %v + retry %v leaves no room in the %v on-time", presenceRefreshEvery, presenceRetryEvery, readerrpc.GpoDefaultOn)
 	}
 }
 
-// A failed ON (a broker blip) is retried at the refresh cadence instead of
-// leaving the alarm silent until the tag leaves and comes back. Not on every
-// read: an output that fails fast would otherwise be driven, and recorded, at
-// the read rate.
-func TestEvaluate_PresenceRetriesAFailedOnAtTheRefreshCadence(t *testing.T) {
+// A failed ON (a broker blip) is retried 2 s later, so the alarm still sounds
+// for a tag that is only briefly in view. Not on every read: an output that
+// fails fast would otherwise be driven at the read rate.
+func TestEvaluate_PresenceRetriesAFailedOnAfterTheRetryInterval(t *testing.T) {
 	d := &flakyDriver{fail: map[int]bool{0: true}}
 	e := presenceEngine(t, d, presenceStore())
 
 	base := time.Unix(1000, 0)
 	evalAt(e, 1, base)
-	evalAt(e, 2, base.Add(time.Second))
-	evalAt(e, 3, base.Add(presenceRefreshEvery-time.Second))
+	evalAt(e, 2, base.Add(presenceRetryEvery-time.Millisecond))
 	if got := len(d.onCalls()); got != 1 {
-		t.Fatalf("ON attempts = %d inside the refresh interval, want 1 (no retry per read)", got)
+		t.Fatalf("ON attempts = %d inside the retry interval, want 1 (no retry per read)", got)
 	}
-	evalAt(e, 4, base.Add(presenceRefreshEvery))
+	evalAt(e, 3, base.Add(presenceRetryEvery))
 	if got := len(d.onCalls()); got != 2 {
-		t.Fatalf("ON attempts = %d, want 2 (the failed first ON retried after the interval)", got)
+		t.Fatalf("ON attempts = %d, want 2 (the failed first ON retried after %v)", got, presenceRetryEvery)
 	}
-	// Now held: the next read inside the interval sends nothing.
-	evalAt(e, 5, base.Add(presenceRefreshEvery+time.Second))
+	// Now delivered: back to the refresh cadence.
+	evalAt(e, 4, base.Add(presenceRetryEvery+presenceRefreshEvery-time.Second))
 	if got := len(d.onCalls()); got != 2 {
-		t.Errorf("ON attempts = %d after a held read, want 2", got)
+		t.Errorf("ON attempts = %d inside the refresh interval, want 2", got)
 	}
 }
 
-// A failed refresh is retried at the refresh cadence too. Three intervals fit
-// in the on-time (TestPresenceRefreshInterval), so one lost publish never lets
-// a wanted output go.
+// A failed refresh is retried every 2 s too, so two failures in a row still
+// leave the output on: each retry lands well inside the on-time.
 func TestEvaluate_PresenceRetriesAFailedRefresh(t *testing.T) {
-	d := &flakyDriver{fail: map[int]bool{1: true}}
+	d := &flakyDriver{fail: map[int]bool{1: true, 2: true}}
 	e := presenceEngine(t, d, presenceStore())
 
 	base := time.Unix(1000, 0)
 	evalAt(e, 1, base)                     // ON
 	evalAt(e, 2, base.Add(10*time.Second)) // refresh fails
-	evalAt(e, 3, base.Add(11*time.Second)) // inside the interval: no retry
+	evalAt(e, 3, base.Add(11*time.Second)) // inside the retry interval: nothing
 	if got := len(d.onCalls()); got != 2 {
 		t.Fatalf("ON attempts = %d, want 2", got)
 	}
-	evalAt(e, 4, base.Add(20*time.Second)) // retried
-	if got := len(d.onCalls()); got != 3 {
-		t.Errorf("ON attempts = %d, want 3", got)
+	evalAt(e, 4, base.Add(12*time.Second)) // retry fails
+	evalAt(e, 5, base.Add(14*time.Second)) // retry lands
+	if got := len(d.onCalls()); got != 4 {
+		t.Errorf("ON attempts = %d, want 4", got)
 	}
 }
 

@@ -16,9 +16,10 @@
 -- The FKs are composite on org_id, as in 000054, so a row can never name
 -- another org's device or alarm, even when written past RLS.
 --
--- cause alarm_retry: a presence re-ON sent while none of the fire's ONs has
--- landed. It carries the fire's alarm id, so an alarm delivered on a retry
--- names its fire.
+-- cause alarm_retry: a presence output's re-ON sent while its own ON for the
+-- fire has not landed. It carries the fire's alarm id, so an output that gets
+-- the alarm on a retry names the fire; other outputs of the fire may have
+-- delivered already.
 SET search_path = trakrf, public;
 
 ALTER TABLE output_devices ADD CONSTRAINT output_devices_org_id_id_key UNIQUE (org_id, id);
@@ -48,4 +49,4 @@ SELECT add_retention_policy('output_drives', INTERVAL '30 days');
 COMMENT ON TABLE output_drives IS
     'One row per output-device drive and its result: the delivery record for alarm_events. Hypertable on driven_at, 30-day retention, never compressed (RLS). A presence refresh is recorded only when its result changes.';
 COMMENT ON COLUMN output_drives.cause IS
-    'alarm = a fire''s ON; alarm_retry = a presence re-ON while none of the fire''s ONs has landed; refresh = a held presence output''s re-ON, recorded only when its result changes; age_out, test, reset, delete = the OFF (or test ON) of that action.';
+    'alarm = a fire''s ON; alarm_retry = a presence output''s re-ON while its own ON for the fire has not landed; refresh = a held presence output''s re-ON, recorded only when its result changes; age_out, test, reset, delete = the OFF (or test ON) of that action.';

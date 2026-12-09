@@ -123,3 +123,33 @@ func TestEvaluate_DriveRowsAreWrittenAfterEveryDevice(t *testing.T) {
 		t.Errorf("drive rows = %d, want 2", got)
 	}
 }
+
+// alarm_retry is per output. The horn's ON lands and the strobe's fails: the
+// strobe's retry is its own alarm_retry naming the fire, and the horn, already
+// delivered, is not retried.
+func TestEvaluate_AlarmRetryIsPerOutput(t *testing.T) {
+	s := &fakeStore{devices: []outputdevice.OutputDevice{
+		dev(11, map[string]any{"mode": "presence"}), // horn
+		dev(12, map[string]any{"mode": "presence"}), // strobe
+	}}
+	d := &flakyDriver{fail: map[int]bool{1: true}}
+	e := presenceEngine(t, d, s)
+
+	base := time.Unix(1000, 0)
+	evalAt(e, 1, base)
+	evalAt(e, 2, base.Add(presenceRetryEvery))
+
+	ons := d.onCalls()
+	if len(ons) != 3 || ons[2].dev.ID != 12 {
+		t.Fatalf("ONs = %+v, want horn, strobe, then the strobe's retry only", ons)
+	}
+	drives := s.recordedDrives()
+	if len(drives) != 3 {
+		t.Fatalf("drive rows = %+v, want 3", drives)
+	}
+	retry := drives[2]
+	if retry.OutputDeviceID != 12 || retry.Cause != storage.DriveCauseAlarmRetry || retry.Err != nil ||
+		retry.AlarmEventID == nil || *retry.AlarmEventID != *drives[0].AlarmEventID {
+		t.Errorf("row 2 = %+v, want the strobe's delivering alarm_retry naming the fire", retry)
+	}
+}

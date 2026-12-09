@@ -55,10 +55,10 @@ type presenceOutput struct {
 	gen uint64
 	// wanted is set once the engine has tried to drive this output on (not for
 	// a startup-grace baseline). attemptAt is the read time of the last ON sent,
-	// whatever its result, so a failed ON is retried at the refresh cadence and
-	// not on every read. lastOK is that ON's result: a re-ON is recorded only
-	// when it differs. delivered is set once any ON has worked; until then
-	// alarmID, the edge's fire, rides each retry.
+	// whatever its result, so a failed ON is retried after presenceRetryEvery
+	// and not on every read. lastOK is that ON's result: a re-ON is recorded only
+	// when it differs. delivered is set once any of this output's ONs has
+	// worked; until then alarmID, the edge's fire, rides each retry.
 	wanted    bool
 	attemptAt time.Time
 	lastOK    bool
@@ -67,13 +67,19 @@ type presenceOutput struct {
 }
 
 // presenceRefreshEvery is how often a held presence output's ON is re-sent
-// (TRA-1138), and how soon a failed one is retried. Every ON carries the
-// reader's on-time (readerrpc.GpoDefaultOn, 30 s), and the device turns itself
-// off when it runs out. So a wanted alarm holds while reads keep arriving,
-// survives two lost refreshes in a row, and a lost connection stops it within
-// the on-time. Refreshes piggyback on incoming reads: no reads means no
-// refresh, and the age-out OFF follows anyway.
+// (TRA-1138). Every ON carries the reader's on-time (readerrpc.GpoDefaultOn,
+// 30 s), and the device turns itself off when it runs out. So a wanted alarm
+// holds while reads keep arriving, and a lost connection stops it within the
+// on-time. Refreshes piggyback on incoming reads: no reads means no refresh,
+// and the age-out OFF follows anyway.
 const presenceRefreshEvery = 10 * time.Second
+
+// presenceRetryEvery is how soon an output whose last ON failed is tried
+// again. Short, so a failed first ON still sounds for a tag that ages out in
+// a few seconds, and a failed refresh is retried with most of the on-time
+// left; not per read, so an output that fails fast is not driven at the read
+// rate.
+const presenceRetryEvery = 2 * time.Second
 
 // driven records the result of an ON the engine sent for an output: the edge,
 // a refresh or a retry. alarmID is the fire an edge ON delivers; a re-ON
@@ -102,7 +108,8 @@ func (p *presence) driven(orgID, outputID int, at time.Time, ok bool, alarmID *i
 }
 
 // reOn says how a re-ON of a held output is recorded: as alarm_retry naming
-// the fire while none of its ONs has landed, as a refresh after.
+// the fire while none of this output's ONs has landed, as a refresh after.
+// Per output: another output of the same fire may already have delivered.
 func (p *presence) reOn(orgID, outputID int) (storage.DriveCause, *int64) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -114,13 +121,21 @@ func (p *presence) reOn(orgID, outputID int) (storage.DriveCause, *int64) {
 }
 
 // refreshDue reports whether a held output's ON should be re-sent for a read at
-// at: it is wanted, and its last ON, worked or not, is presenceRefreshEvery
-// old. A startup-grace baseline is never wanted, so never refreshed.
+// at: it is wanted, and its last ON is presenceRefreshEvery old if it worked,
+// presenceRetryEvery old if it failed. A startup-grace baseline is never
+// wanted, so never refreshed.
 func (p *presence) refreshDue(orgID, outputID int, at time.Time) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	po := p.outputs[presenceKey(orgID, outputID)]
-	return po != nil && po.wanted && at.Sub(po.attemptAt) >= presenceRefreshEvery
+	if po == nil || !po.wanted {
+		return false
+	}
+	every := presenceRefreshEvery
+	if !po.lastOK {
+		every = presenceRetryEvery
+	}
+	return at.Sub(po.attemptAt) >= every
 }
 
 func newPresence(drive driveFunc, log zerolog.Logger) *presence {

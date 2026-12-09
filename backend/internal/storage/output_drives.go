@@ -15,7 +15,7 @@ type DriveCause string
 
 const (
 	DriveCauseAlarm      DriveCause = "alarm"       // the ON a geofence fire sent
-	DriveCauseAlarmRetry DriveCause = "alarm_retry" // a presence re-ON while none of the fire's ONs has landed
+	DriveCauseAlarmRetry DriveCause = "alarm_retry" // a presence output's re-ON while its own ON for the fire has not landed
 	DriveCauseRefresh    DriveCause = "refresh"     // a held presence output's re-ON
 	DriveCauseAgeOut     DriveCause = "age_out"     // a presence output's OFF on age-out
 	DriveCauseTest       DriveCause = "test"        // the test action's ON and OFF
