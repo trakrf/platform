@@ -122,31 +122,37 @@ func TestPresenceRefreshInterval(t *testing.T) {
 	}
 }
 
-// A failed ON (a broker blip) is retried 2 s later, so the alarm still sounds
-// for a tag that is only briefly in view. Not on every read: an output that
-// fails fast would otherwise be driven at the read rate.
-func TestEvaluate_PresenceRetriesAFailedOnAfterTheRetryInterval(t *testing.T) {
-	d := &flakyDriver{fail: map[int]bool{0: true}}
+// A failed ON (a broker blip) is retried on the next read, so the alarm still
+// sounds for a tag that is only briefly in view. A second failure in a row
+// waits presenceRetryEvery: an output that fails fast is not driven at the
+// read rate.
+func TestEvaluate_PresenceRetriesAFailedOnAtTheNextReadThenEvery2s(t *testing.T) {
+	d := &flakyDriver{fail: map[int]bool{0: true, 1: true}}
 	e := presenceEngine(t, d, presenceStore())
 
 	base := time.Unix(1000, 0)
 	evalAt(e, 1, base)
-	evalAt(e, 2, base.Add(presenceRetryEvery-time.Millisecond))
-	if got := len(d.onCalls()); got != 1 {
-		t.Fatalf("ON attempts = %d inside the retry interval, want 1 (no retry per read)", got)
-	}
-	evalAt(e, 3, base.Add(presenceRetryEvery))
+	evalAt(e, 2, base.Add(100*time.Millisecond))
 	if got := len(d.onCalls()); got != 2 {
-		t.Fatalf("ON attempts = %d, want 2 (the failed first ON retried after %v)", got, presenceRetryEvery)
+		t.Fatalf("ON attempts = %d, want 2 (the first failure retried on the next read)", got)
+	}
+	second := base.Add(100 * time.Millisecond)
+	evalAt(e, 3, second.Add(presenceRetryEvery-time.Millisecond))
+	if got := len(d.onCalls()); got != 2 {
+		t.Fatalf("ON attempts = %d, want 2 (a second failure waits %v)", got, presenceRetryEvery)
+	}
+	evalAt(e, 4, second.Add(presenceRetryEvery))
+	if got := len(d.onCalls()); got != 3 {
+		t.Fatalf("ON attempts = %d, want 3", got)
 	}
 	// Now delivered: back to the refresh cadence.
-	evalAt(e, 4, base.Add(presenceRetryEvery+presenceRefreshEvery-time.Second))
-	if got := len(d.onCalls()); got != 2 {
-		t.Errorf("ON attempts = %d inside the refresh interval, want 2", got)
+	evalAt(e, 5, second.Add(presenceRetryEvery+presenceRefreshEvery-time.Second))
+	if got := len(d.onCalls()); got != 3 {
+		t.Errorf("ON attempts = %d inside the refresh interval, want 3", got)
 	}
 }
 
-// A failed refresh is retried every 2 s too, so two failures in a row still
+// A failed refresh is retried the same way, so two failures in a row still
 // leave the output on: each retry lands well inside the on-time.
 func TestEvaluate_PresenceRetriesAFailedRefresh(t *testing.T) {
 	d := &flakyDriver{fail: map[int]bool{1: true, 2: true}}
@@ -155,14 +161,29 @@ func TestEvaluate_PresenceRetriesAFailedRefresh(t *testing.T) {
 	base := time.Unix(1000, 0)
 	evalAt(e, 1, base)                     // ON
 	evalAt(e, 2, base.Add(10*time.Second)) // refresh fails
-	evalAt(e, 3, base.Add(11*time.Second)) // inside the retry interval: nothing
-	if got := len(d.onCalls()); got != 2 {
-		t.Fatalf("ON attempts = %d, want 2", got)
+	evalAt(e, 3, base.Add(11*time.Second)) // next read: retry fails
+	evalAt(e, 4, base.Add(12*time.Second)) // second failure: waits 2 s
+	if got := len(d.onCalls()); got != 3 {
+		t.Fatalf("ON attempts = %d, want 3", got)
 	}
-	evalAt(e, 4, base.Add(12*time.Second)) // retry fails
-	evalAt(e, 5, base.Add(14*time.Second)) // retry lands
+	evalAt(e, 5, base.Add(13*time.Second)) // retry lands
 	if got := len(d.onCalls()); got != 4 {
 		t.Errorf("ON attempts = %d, want 4", got)
+	}
+}
+
+// Several member reads in one message queue one refresh per output, not one
+// per read.
+func TestEvaluate_PresenceRefreshesOncePerMessage(t *testing.T) {
+	d := &fakeDriver{}
+	e := presenceEngine(t, d, presenceStore())
+
+	base := time.Unix(1000, 0)
+	evalAt(e, 1, base)
+	reads := []storage.ResolvedRead{read("EPC1", -50), read("EPC1", -51), read("EPC1", -52)}
+	e.Evaluate(context.Background(), 42, 2, base.Add(presenceRefreshEvery), reads)
+	if d.onCount() != 2 {
+		t.Errorf("on = %d, want 2: the edge and one refresh for three reads", d.onCount())
 	}
 }
 

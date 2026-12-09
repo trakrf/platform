@@ -102,16 +102,22 @@ func TestEvaluate_AlarmInsertFailureStillDrivesAndRecords(t *testing.T) {
 	}
 }
 
-func TestEvaluate_DriveRecordFailureDoesNotStopTheNextDevice(t *testing.T) {
+// A failed drive-row write changes nothing the drives did: both outputs are
+// driven, and an alarm they delivered is not counted undelivered.
+func TestEvaluate_DriveRecordFailureChangesNoDelivery(t *testing.T) {
 	s := &fakeStore{devices: []outputdevice.OutputDevice{dev(1, nil), dev(2, nil)}, driveErr: errors.New("db down")}
 	d := &fakeDriver{}
 	e := newTestEngine(Config{RSSIThreshold: -65, LatchTTL: time.Minute}, s, d)
 	defer e.Stop()
 
+	before := undelivered(t)
 	e.Evaluate(context.Background(), 42, 9, time.Unix(1000, 0), []storage.ResolvedRead{read("EPC1", -50)})
 
 	if d.onCount() != 2 {
 		t.Fatalf("ON drives = %d, want 2", d.onCount())
+	}
+	if got := undelivered(t) - before; got != 0 {
+		t.Errorf("undelivered += %v after a failed row write, want 0", got)
 	}
 }
 

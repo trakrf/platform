@@ -210,6 +210,7 @@ func (e *Engine) decide(ctx context.Context, orgID int, receivedAt time.Time, re
 	inGrace := e.withinStartupGrace(receivedAt)
 
 	located := map[int]deviceLookup{}
+	queued := map[int]bool{} // presence outputs already due a refresh this message
 	for _, rd := range reads {
 		metricEvaluated.Inc()
 
@@ -265,9 +266,11 @@ func (e *Engine) decide(ctx context.Context, orgID int, receivedAt time.Time, re
 					f.undos = append(f.undos, func() { e.presence.forget(orgID, dev.ID) })
 					continue
 				}
-				if e.presence.refreshDue(orgID, dev.ID, receivedAt) {
-					// A refresh, or the retry of a failed ON. Not a fire: no
+				if !queued[dev.ID] && e.presence.refreshDue(orgID, dev.ID, receivedAt) {
+					// A refresh, or the retry of a failed ON, once per message
+					// however many member reads it has. Not a fire: no
 					// alarm_events row and nothing to undo.
+					queued[dev.ID] = true
 					refreshes = append(refreshes, dev)
 				}
 				continue
