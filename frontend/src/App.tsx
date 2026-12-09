@@ -1,4 +1,4 @@
-import { useState, useEffect, Suspense } from 'react';
+import { useState, useEffect, useRef, Suspense } from 'react';
 import { useUIStore, useDeviceStore, useAuthStore } from '@/stores';
 import type { TabType } from '@/stores';
 import { ReaderState } from '@/worker/types/reader';
@@ -65,6 +65,17 @@ export default function App() {
   // route definition rather than inside the screen, so an ungated org never
   // downloads the gated surface's chunk.
   const capabilityGate = useCapabilityRouteGate(activeTab);
+
+  // The content area is the page's scroller, so the scroll keys (PageDown,
+  // Space, arrows) only work once focus is inside it. Hand it focus on load and
+  // on every navigation, unless something else, such as a form field, has it.
+  const contentRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const active = document.activeElement;
+    if (!active || active === document.body || active.closest('[data-testid^="menu-item-"]')) {
+      contentRef.current?.focus({ preventScroll: true });
+    }
+  }, [activeTab]);
   const isAuthenticated = useAuthStore((state) => state.isAuthenticated);
   // Persisted token rehydrates synchronously, before the mount effect below
   // calls initialize() to flip isAuthenticated. Its presence on first paint
@@ -359,7 +370,11 @@ export default function App() {
   }
 
   return (
-    <div className="min-h-screen bg-gray-50 dark:bg-gray-900 flex relative">
+    <div className="h-screen h-dvh print:h-auto bg-gray-50 dark:bg-gray-900 flex relative">
+      {/* The window never scrolls: the shell is as tall as the window (h-dvh,
+          with h-screen for browsers without dvh) and the content area below
+          the header scrolls, both ways. Printing undoes that, or only the
+          part on screen would print. */}
       <Toaster
         position="top-center"
         toastOptions={{
@@ -394,7 +409,7 @@ export default function App() {
         </>
       )}
 
-      <div className="flex-1 flex flex-col xl:ml-64">
+      <div className="flex-1 min-w-0 min-h-0 flex flex-col xl:ml-64">
         <EnvironmentBanner />
         <ErrorBoundary name="Header">
           <Header onMenuToggle={() => setIsMobileMenuOpen(!isMobileMenuOpen)} isMobileMenuOpen={isMobileMenuOpen} />
@@ -403,10 +418,18 @@ export default function App() {
           <CurrentOrgSubscriptionNotice />
         </ErrorBoundary>
 
-        <div className="flex-1 p-2 md:p-8 bg-gray-50 dark:bg-gray-900">
-          <ErrorBoundary name="Tab Content">
-            {renderTabContent()}
-          </ErrorBoundary>
+        {/* A page wider or taller than the window scrolls here, under the header,
+            so the header and the sidebar never move and the sideways scrollbar
+            sits at the bottom of the window. `grid` sizes the one box inside to
+            the larger of this area and the page's own content, in both
+            directions: cards stay as wide as what is in them, and a screen's
+            `h-full` root still fills the area. */}
+        <div ref={contentRef} tabIndex={-1} className="flex-1 min-h-0 overflow-auto print:overflow-visible grid bg-gray-50 dark:bg-gray-900 focus:outline-none" data-testid="content-scroll">
+          <div className="p-2 md:p-8">
+            <ErrorBoundary name="Tab Content">
+              {renderTabContent()}
+            </ErrorBoundary>
+          </div>
         </div>
       </div>
     </div>
