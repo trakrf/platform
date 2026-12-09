@@ -22,29 +22,42 @@
 -- delivered already.
 SET search_path = trakrf, public;
 
-ALTER TABLE output_devices ADD CONSTRAINT output_devices_org_id_id_key UNIQUE (org_id, id);
-ALTER TABLE alarm_events ADD CONSTRAINT alarm_events_org_id_id_key UNIQUE (org_id, id);
-
-ALTER TABLE output_drives
-    DROP CONSTRAINT output_drives_output_device_id_fkey,
-    DROP CONSTRAINT output_drives_alarm_event_id_fkey,
-    DROP CONSTRAINT output_drives_pkey,
-    ADD PRIMARY KEY (driven_at, id),
-    ADD CONSTRAINT output_drives_output_device_fkey
-        FOREIGN KEY (org_id, output_device_id) REFERENCES output_devices (org_id, id),
-    ADD CONSTRAINT output_drives_alarm_event_fkey
-        FOREIGN KEY (org_id, alarm_event_id) REFERENCES alarm_events (org_id, id)
-        ON DELETE SET NULL (alarm_event_id),
-    DROP CONSTRAINT output_drives_cause_check,
-    ADD CONSTRAINT output_drives_cause_check
-        CHECK (cause IN ('alarm', 'alarm_retry', 'refresh', 'age_out', 'test', 'reset', 'delete')),
-    DROP CONSTRAINT output_drives_alarm_only_for_alarm_cause,
-    ADD CONSTRAINT output_drives_alarm_only_for_alarm_cause
-        CHECK (alarm_event_id IS NULL OR cause IN ('alarm', 'alarm_retry'));
+-- Idempotent (CONVENTIONS.md): each constraint step checks the catalog first.
+-- The output_drives ALTER is one statement, so one check covers it.
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'output_devices_org_id_id_key'
+                   AND conrelid = 'trakrf.output_devices'::regclass) THEN
+        ALTER TABLE output_devices ADD CONSTRAINT output_devices_org_id_id_key UNIQUE (org_id, id);
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'alarm_events_org_id_id_key'
+                   AND conrelid = 'trakrf.alarm_events'::regclass) THEN
+        ALTER TABLE alarm_events ADD CONSTRAINT alarm_events_org_id_id_key UNIQUE (org_id, id);
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'output_drives_output_device_fkey'
+                   AND conrelid = 'trakrf.output_drives'::regclass) THEN
+        ALTER TABLE output_drives
+            DROP CONSTRAINT output_drives_output_device_id_fkey,
+            DROP CONSTRAINT output_drives_alarm_event_id_fkey,
+            DROP CONSTRAINT output_drives_pkey,
+            ADD PRIMARY KEY (driven_at, id),
+            ADD CONSTRAINT output_drives_output_device_fkey
+                FOREIGN KEY (org_id, output_device_id) REFERENCES output_devices (org_id, id),
+            ADD CONSTRAINT output_drives_alarm_event_fkey
+                FOREIGN KEY (org_id, alarm_event_id) REFERENCES alarm_events (org_id, id)
+                ON DELETE SET NULL (alarm_event_id),
+            DROP CONSTRAINT output_drives_cause_check,
+            ADD CONSTRAINT output_drives_cause_check
+                CHECK (cause IN ('alarm', 'alarm_retry', 'refresh', 'age_out', 'test', 'reset', 'delete')),
+            DROP CONSTRAINT output_drives_alarm_only_for_alarm_cause,
+            ADD CONSTRAINT output_drives_alarm_only_for_alarm_cause
+                CHECK (alarm_event_id IS NULL OR cause IN ('alarm', 'alarm_retry'));
+    END IF;
+END $$;
 
 SELECT create_hypertable('output_drives', 'driven_at',
-    chunk_time_interval => INTERVAL '7 days', migrate_data => true);
-SELECT add_retention_policy('output_drives', INTERVAL '30 days');
+    chunk_time_interval => INTERVAL '7 days', migrate_data => true, if_not_exists => true);
+SELECT add_retention_policy('output_drives', INTERVAL '30 days', if_not_exists => true);
 
 COMMENT ON TABLE output_drives IS
     'One row per output-device drive and its result: the delivery record for alarm_events. Hypertable on driven_at, 30-day retention, never compressed (RLS). A presence refresh is recorded only when its result changes.';

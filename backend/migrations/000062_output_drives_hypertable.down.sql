@@ -30,6 +30,7 @@ SELECT id, org_id, output_device_id, alarm_event_id, edge,
 
 DROP TABLE output_drives;
 ALTER TABLE output_drives_v58 RENAME TO output_drives;
+ALTER SEQUENCE output_drives_v58_id_seq RENAME TO output_drives_id_seq;
 ALTER TABLE output_drives RENAME CONSTRAINT output_drives_v58_pkey TO output_drives_pkey;
 ALTER TABLE output_drives RENAME CONSTRAINT output_drives_v58_org_id_fkey TO output_drives_org_id_fkey;
 ALTER TABLE output_drives RENAME CONSTRAINT output_drives_v58_output_device_id_fkey TO output_drives_output_device_id_fkey;

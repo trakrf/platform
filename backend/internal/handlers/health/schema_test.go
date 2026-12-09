@@ -4,9 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"sort"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -57,14 +61,34 @@ func deref(t *testing.T, label string, v *uint) uint {
 	return *v
 }
 
+// twoBehind reads the embedded migration files directly, not through the
+// migrations package the handler uses, and returns the version of the
+// third-newest file and the names of the two after it. Numbers can gap
+// (CONVENTIONS.md), so it goes by file, not by latest-2.
+func twoBehind(t *testing.T) (applied uint, pending []string) {
+	t.Helper()
+	ups, err := fs.Glob(migrations.FS, "*.up.sql")
+	if err != nil || len(ups) < 3 {
+		t.Fatalf("embedded migrations = %v (%v), want at least 3", ups, err)
+	}
+	sort.Strings(ups)
+	n := len(ups)
+	v, err := strconv.ParseUint(strings.SplitN(ups[n-3], "_", 2)[0], 10, 32)
+	if err != nil {
+		t.Fatalf("version of %q: %v", ups[n-3], err)
+	}
+	return uint(v), []string{strings.TrimSuffix(ups[n-2], ".up.sql"), strings.TrimSuffix(ups[n-1], ".up.sql")}
+}
+
 func TestHealth_SchemaBehindFails(t *testing.T) {
 	latest, err := migrations.Latest()
 	if err != nil {
 		t.Fatalf("migrations.Latest(): %v", err)
 	}
+	behind, want := twoBehind(t)
 
 	h := newTestHandler(t, func(context.Context) (uint, bool, error) {
-		return latest - 2, false, nil
+		return behind, false, nil
 	})
 	rec := get(t, h)
 
@@ -86,17 +110,12 @@ func TestHealth_SchemaBehindFails(t *testing.T) {
 	}
 	applied := deref(t, "applied", resp.Schema.Applied)
 	expected := deref(t, "expected", resp.Schema.Expected)
-	if applied != latest-2 || expected != latest {
-		t.Errorf("schema = %d/%d, want %d/%d", applied, expected, latest-2, latest)
+	if applied != behind || expected != latest {
+		t.Errorf("schema = %d/%d, want %d/%d", applied, expected, behind, latest)
 	}
 	// Naming the pending migrations is deliberate. "38 vs 40" makes the reader
 	// go and look up what 39 and 40 were, and nobody did.
-	// Compared against the files, not a count: numbers can gap (CONVENTIONS.md).
-	want, err := migrations.PendingSince(latest - 2)
-	if err != nil {
-		t.Fatalf("migrations.PendingSince: %v", err)
-	}
-	if len(want) == 0 || !slices.Equal(resp.Schema.Pending, want) {
+	if !slices.Equal(resp.Schema.Pending, want) {
 		t.Errorf("pending = %v, want %v", resp.Schema.Pending, want)
 	}
 }
