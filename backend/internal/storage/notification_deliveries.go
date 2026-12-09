@@ -159,8 +159,7 @@ func (s *Storage) UpdateNotificationDeliveryState(ctx context.Context, orgID int
 			return nil
 		}
 		// A provider callback can arrive before the message id is stored.
-		_, err = tx.Exec(ctx, `SELECT trakrf.apply_email_delivery_outcome($1)`, *providerMessageID)
-		return err
+		return applyEmailOutcomeTx(ctx, tx, *providerMessageID)
 	})
 	if err != nil {
 		return fmt.Errorf("failed to update notification delivery state: %w", err)
