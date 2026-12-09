@@ -89,6 +89,8 @@ func (h *Handler) RegisterRoutes(r chi.Router, paidGate, adminGate func(http.Han
 	rr.With(paidGate).Patch("/api/v1/scan-devices/{scan_device_id}/reader-config", h.Set)
 	rr.Get("/api/v1/scan-devices/{scan_device_id}/reader-software", h.GetSoftware)
 	rr.With(paidGate, adminGate).Post("/api/v1/scan-devices/{scan_device_id}/reader-software/update", h.UpdateSoftware)
+	// Reboot / power off takes the reader offline: admin, like an update.
+	rr.With(paidGate, adminGate).Post("/api/v1/scan-devices/{scan_device_id}/reader-power", h.Power)
 }
 
 // baseTopicForDevice derives a reader's RPC base topic from its publish_topic by

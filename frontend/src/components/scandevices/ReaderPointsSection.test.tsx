@@ -16,6 +16,11 @@ vi.mock('./ReaderSoftwarePanel', () => ({
     <div data-testid="reader-software-panel">software:{deviceId}</div>
   ),
 }));
+vi.mock('./ReaderPowerPanel', () => ({
+  ReaderPowerPanel: ({ deviceId }: { deviceId: number }) => (
+    <div data-testid="reader-power-panel">power:{deviceId}</div>
+  ),
+}));
 vi.mock('./SinglePointLocationField', () => ({
   SinglePointLocationField: ({ device }: { device: ScanDevice }) => (
     <div data-testid="single-point-field">location:{device.id}</div>
@@ -50,6 +55,7 @@ describe('ReaderPointsSection', () => {
     render(<ReaderPointsSection device={device({ type: 'csl_cs463', transport: 'mqtt' })} />);
     expect(screen.getByTestId('antenna-settings-panel')).toBeInTheDocument();
     expect(screen.getByTestId('reader-software-panel')).toHaveTextContent('software:10');
+    expect(screen.getByTestId('reader-power-panel')).toHaveTextContent('power:10');
     expect(screen.queryByTestId('single-point-field')).not.toBeInTheDocument();
   });
 

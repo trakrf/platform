@@ -42,7 +42,7 @@ describe('ReaderSoftwarePanel', () => {
             error: 'crash_loop',
           },
         },
-        supports_update: true,
+        supports_update: true, supports_reboot: false, supports_shutdown: false,
       },
     });
     expect(screen.getByText('v1.5.0-292')).toBeInTheDocument();
@@ -51,7 +51,7 @@ describe('ReaderSoftwarePanel', () => {
   });
 
   it('starts an update only after confirmation', () => {
-    setup({ software: { daemon: { version: 'v1' }, supports_update: true } });
+    setup({ software: { daemon: { version: 'v1' }, supports_update: true, supports_reboot: false, supports_shutdown: false } });
     fireEvent.change(screen.getByLabelText(/target version/i), {
       target: { value: ' v2 ' },
     });
@@ -65,7 +65,7 @@ describe('ReaderSoftwarePanel', () => {
     setup({
       software: {
         daemon: { version: 'v2', update: { state: 'pending', target: 'v2' } },
-        supports_update: true,
+        supports_update: true, supports_reboot: false, supports_shutdown: false,
       },
       inFlight: true,
     });
@@ -78,7 +78,7 @@ describe('ReaderSoftwarePanel', () => {
 
   it('does not offer an update the reader cannot take', () => {
     setup({
-      software: { daemon: { version: 'v0.9.0' }, supports_update: false },
+      software: { daemon: { version: 'v0.9.0' }, supports_update: false, supports_reboot: false, supports_shutdown: false },
     });
     expect(screen.queryByRole('button', { name: /^update$/i })).not.toBeInTheDocument();
     expect(screen.getByText(/reinstall over ssh/i)).toBeInTheDocument();
@@ -86,7 +86,7 @@ describe('ReaderSoftwarePanel', () => {
 
   it('shows progress while watching and the outcome when it lands', () => {
     const { unmount } = setup({
-      software: { daemon: { version: 'v1' }, supports_update: true },
+      software: { daemon: { version: 'v1' }, supports_update: true, supports_reboot: false, supports_shutdown: false },
       target: 'v2',
       outcome: 'watching',
     });
@@ -97,7 +97,7 @@ describe('ReaderSoftwarePanel', () => {
     setup({
       software: {
         daemon: { version: 'v2', update: { state: 'committed', target: 'v2' } },
-        supports_update: true,
+        supports_update: true, supports_reboot: false, supports_shutdown: false,
       },
       target: 'v2',
       outcome: 'done',
@@ -112,7 +112,7 @@ describe('ReaderSoftwarePanel', () => {
           version: 'v1',
           update: { state: 'rolled_back', target: 'v2', error: 'no_commit' },
         },
-        supports_update: true,
+        supports_update: true, supports_reboot: false, supports_shutdown: false,
       },
       target: 'v2',
       outcome: 'rolled_back',
@@ -122,7 +122,7 @@ describe('ReaderSoftwarePanel', () => {
 
   it('shows why the reader refused an update', () => {
     setup({
-      software: { daemon: { version: 'v1' }, supports_update: true },
+      software: { daemon: { version: 'v1' }, supports_update: true, supports_reboot: false, supports_shutdown: false },
       startError: {
         response: {
           status: 422,
@@ -147,7 +147,7 @@ describe('ReaderSoftwarePanel', () => {
           version: 'v2',
           update: { state: 'unguarded', target: 'v2', error: 'no_commit_no_from' },
         },
-        supports_update: true,
+        supports_update: true, supports_reboot: false, supports_shutdown: false,
       },
     });
     expect(screen.getByText(/v2 is running but never confirmed/i)).toBeInTheDocument();
@@ -158,7 +158,7 @@ describe('ReaderSoftwarePanel', () => {
     setup({
       software: {
         daemon: { version: 'v2', update: { state: 'unguarded', target: 'v2' } },
-        supports_update: true,
+        supports_update: true, supports_reboot: false, supports_shutdown: false,
       },
       target: 'v2',
       outcome: 'unguarded',
@@ -168,7 +168,7 @@ describe('ReaderSoftwarePanel', () => {
 
   it('tells a non-admin why the update was not started', () => {
     setup({
-      software: { daemon: { version: 'v1' }, supports_update: true },
+      software: { daemon: { version: 'v1' }, supports_update: true, supports_reboot: false, supports_shutdown: false },
       startError: { response: { status: 403, data: {} } },
     });
     expect(screen.getByText(/only an org admin/i)).toBeInTheDocument();

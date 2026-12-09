@@ -19,7 +19,7 @@ vi.mock('@/lib/api/scandevices', () => ({
 
 const sw = (version: string, update?: DaemonUpdateInfo): ReaderSoftware => ({
   daemon: { version, update },
-  supports_update: true,
+  supports_update: true, supports_reboot: false, supports_shutdown: false,
 });
 
 describe('updateOutcome', () => {
