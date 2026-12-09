@@ -2,7 +2,9 @@ package storage
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -60,7 +62,8 @@ type OutputDrive struct {
 }
 
 // RecordOutputDrives writes drive rows under org context (RLS), in one
-// transaction. Callers write a call's rows after all of its drives, so a slow
+// transaction with a savepoint per row: a row the database rejects costs only
+// itself, and its error is returned after the others are written. Callers write a call's rows after all of its drives, so a slow
 // database never delays the next device, and treat the write as best-effort:
 // a failure here is logged and never changes what the drives did. The write is
 // detached from ctx's cancellation, because the drives have already happened:
@@ -72,7 +75,8 @@ func (s *Storage) RecordOutputDrives(ctx context.Context, orgID int, rows ...Out
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), recordDriveTimeout)
 	defer cancel()
 
-	return s.WithOrgTx(ctx, orgID, func(tx pgx.Tx) error {
+	var rejected []error
+	err := s.WithOrgTx(ctx, orgID, func(tx pgx.Tx) error {
 		for _, row := range rows {
 			edge := "off"
 			if row.On {
@@ -85,21 +89,33 @@ func (s *Storage) RecordOutputDrives(ctx context.Context, orgID int, rows ...Out
 			var errText *string
 			if row.Err != nil {
 				result = "error"
-				t := truncateDriveError(row.Err.Error())
+				t := cleanDriveError(row.Err.Error())
 				errText = &t
 			}
-			if _, err := tx.Exec(ctx,
+			sp, err := tx.Begin(ctx) // a savepoint
+			if err != nil {
+				return err
+			}
+			if _, err := sp.Exec(ctx,
 				`INSERT INTO trakrf.output_drives
 				   (org_id, output_device_id, alarm_event_id, edge, cause, result, error, latency_ms, driven_at)
 				 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
 				orgID, row.OutputDeviceID, row.AlarmEventID, edge, string(row.Cause), result, errText,
 				max(0, row.Latency.Milliseconds()), row.DrivenAt,
 			); err != nil {
-				return fmt.Errorf("insert output_drive: %w", err)
+				rejected = append(rejected, fmt.Errorf("insert output_drive for device %d: %w", row.OutputDeviceID, err))
+				if err := sp.Rollback(ctx); err != nil {
+					return err
+				}
+				continue
+			}
+			if err := sp.Commit(ctx); err != nil {
+				return err
 			}
 		}
 		return nil
 	})
+	return errors.Join(append(rejected, err)...)
 }
 
 // ListOutputDrives reads one output device's most recent drives, newest
@@ -134,8 +150,10 @@ func (s *Storage) ListOutputDrives(ctx context.Context, orgID, outputDeviceID, l
 	return out, nil
 }
 
-// truncateDriveError caps s at maxDriveErrorBytes without splitting a rune.
-func truncateDriveError(s string) string {
+// cleanDriveError drops NUL and replaces invalid UTF-8, both of which Postgres
+// rejects in text, and caps s at maxDriveErrorBytes without splitting a rune.
+func cleanDriveError(s string) string {
+	s = strings.ToValidUTF8(strings.ReplaceAll(s, "\x00", ""), "\uFFFD")
 	if len(s) <= maxDriveErrorBytes {
 		return s
 	}

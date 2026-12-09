@@ -4,6 +4,7 @@ package storage_test
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -99,4 +100,29 @@ func TestRecordOutputDrives_WritesEveryRow(t *testing.T) {
 	got, err := db.Store.ListOutputDrives(ctx, orgID, horn, 10)
 	require.NoError(t, err)
 	assert.Len(t, got, 2)
+}
+
+// A row the database rejects costs only itself: the fire's other rows land,
+// and the error is still returned for the caller to log. Error text with NUL
+// and invalid UTF-8 is cleaned, not rejected.
+func TestRecordOutputDrives_ABadRowCostsOnlyItself(t *testing.T) {
+	db := testutil.SetupTestDBFull(t)
+	ctx := context.Background()
+	orgID := testutil.CreateTestAccount(t, db.AdminPool)
+	horn := createOutput(t, db, orgID, "horn")
+	t0 := time.Now()
+
+	err := db.Store.RecordOutputDrives(ctx, orgID,
+		storage.OutputDriveRow{OutputDeviceID: horn, On: true, Cause: storage.DriveCauseTest, DrivenAt: t0},
+		storage.OutputDriveRow{OutputDeviceID: -1, On: true, Cause: storage.DriveCauseTest, DrivenAt: t0},
+		storage.OutputDriveRow{OutputDeviceID: horn, On: true, Cause: storage.DriveCauseTest, DrivenAt: t0.Add(time.Second),
+			Err: errors.New("bad\x00 body \xff")},
+	)
+	require.Error(t, err, "the rejected row is still reported")
+
+	got, err := db.Store.ListOutputDrives(ctx, orgID, horn, 10)
+	require.NoError(t, err)
+	require.Len(t, got, 2)
+	require.NotNil(t, got[0].Error)
+	assert.Equal(t, "bad body �", *got[0].Error)
 }
