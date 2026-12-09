@@ -53,12 +53,35 @@ func TestEmailCallbackPersistence(t *testing.T) {
 		next.OccurredAt = at.Add(-2 * time.Hour)
 		require.NoError(t, consumer.HandleEvent(ctx, next))
 	}
+	// The provider's bounce/suppression classification is kept verbatim.
+	for _, classified := range []email.CallbackEvent{
+		{ProviderEventID: "bounce-detail", Type: email.EventBounced, ReasonType: "Permanent", ReasonSubtype: "General"},
+		{ProviderEventID: "suppressed-detail", Type: email.EventSuppressed, ReasonType: "OnAccountSuppressionList"},
+	} {
+		next := event
+		next.ProviderEventID, next.Type, next.ReasonType, next.ReasonSubtype = classified.ProviderEventID, classified.Type, classified.ReasonType, classified.ReasonSubtype
+		require.NoError(t, consumer.HandleEvent(ctx, next))
+		var kind email.EventType
+		var reasonType, reasonSubtype *string
+		require.NoError(t, db.AdminPool.QueryRow(ctx, `SELECT event_type, reason_type, reason_subtype FROM trakrf.email_callback_events WHERE provider_event_id = $1`, next.ProviderEventID).Scan(&kind, &reasonType, &reasonSubtype))
+		require.Equal(t, next.Type, kind)
+		require.NotNil(t, reasonType)
+		require.Equal(t, next.ReasonType, *reasonType)
+		if next.ReasonSubtype == "" {
+			require.Nil(t, reasonSubtype, "absent detail is stored as NULL")
+		} else {
+			require.Equal(t, next.ReasonSubtype, *reasonSubtype)
+		}
+	}
+	var unclassified bool
+	require.NoError(t, db.AdminPool.QueryRow(ctx, `SELECT reason_type IS NULL AND reason_subtype IS NULL FROM trakrf.email_callback_events WHERE provider_event_id = 'event-1'`).Scan(&unclassified))
+	require.True(t, unclassified)
 	otherProvider := event
 	otherProvider.Provider = "another-provider"
 	require.NoError(t, consumer.HandleEvent(ctx, otherProvider))
 	var count int
 	require.NoError(t, db.AdminPool.QueryRow(ctx, `SELECT count(*) FROM trakrf.email_callback_events`).Scan(&count))
-	require.Equal(t, 5, count)
+	require.Equal(t, 7, count)
 	// Canceled writes and real database failures must never acknowledge success.
 	canceled, cancel := context.WithCancel(ctx)
 	cancel()
@@ -71,10 +94,36 @@ func TestEmailCallbackPersistence(t *testing.T) {
 	require.NoError(t, consumer.HandleEvent(ctx, event))
 }
 
+func TestEmailCallbackReasonsMigrationRoundTrip(t *testing.T) {
+	db := testutil.SetupTestDBFull(t)
+	ctx := context.Background()
+	exec := func(name string) {
+		t.Helper()
+		sql, err := migrations.FS.ReadFile(name)
+		require.NoError(t, err)
+		_, err = db.AdminPool.Exec(ctx, string(sql))
+		require.NoError(t, err)
+	}
+	insertSuppressed := `INSERT INTO trakrf.email_callback_events (provider, provider_event_id, provider_message_id, event_type, occurred_at, received_at) VALUES ('resend', 'suppressed-roundtrip', 'm', 'suppressed', now(), now())`
+	_, err := db.AdminPool.Exec(ctx, insertSuppressed)
+	require.NoError(t, err)
+	// Down removes suppressed events it cannot represent, then the old CHECK holds.
+	exec("000063_email_callback_reasons.down.sql")
+	_, err = db.AdminPool.Exec(ctx, insertSuppressed)
+	require.Error(t, err)
+	exec("000063_email_callback_reasons.up.sql")
+	exec("000063_email_callback_reasons.up.sql") // idempotent
+	_, err = db.AdminPool.Exec(ctx, insertSuppressed)
+	require.NoError(t, err)
+	_, err = db.AdminPool.Exec(ctx, `INSERT INTO trakrf.email_callback_events (provider, provider_event_id, provider_message_id, event_type, occurred_at, received_at, reason_type) VALUES ('resend', 'blank-reason', 'm', 'bounced', now(), now(), ' ')`)
+	require.Error(t, err, "blank reason must be NULL instead")
+}
+
 func TestEmailCallbackMigrationRoundTrip(t *testing.T) {
 	db := testutil.SetupTestDBFull(t)
 	ctx := context.Background()
-	// Suppressions reference this table since 000053; unwind that first, as
+	// Suppressions (000053) and delivery outcomes (000064) reference this
+	// table; unwind those first, as
 	// migrating down would.
 	exec := func(name string) {
 		t.Helper()
@@ -83,6 +132,8 @@ func TestEmailCallbackMigrationRoundTrip(t *testing.T) {
 		_, err = db.AdminPool.Exec(ctx, string(sql))
 		require.NoError(t, err)
 	}
+	exec("000064_email_delivery_outcome.down.sql")
+	exec("000063_email_callback_reasons.down.sql")
 	exec("000053_suppression_source_callback_fks.down.sql")
 	exec("000042_email_callback_events.down.sql")
 	var absent bool
@@ -90,6 +141,8 @@ func TestEmailCallbackMigrationRoundTrip(t *testing.T) {
 	require.True(t, absent)
 	exec("000042_email_callback_events.up.sql")
 	exec("000053_suppression_source_callback_fks.up.sql")
+	exec("000063_email_callback_reasons.up.sql")
+	exec("000064_email_delivery_outcome.up.sql")
 	var count int
 	require.NoError(t, db.AdminPool.QueryRow(ctx, `SELECT count(*) FROM trakrf.email_callback_events`).Scan(&count))
 	require.Zero(t, count)

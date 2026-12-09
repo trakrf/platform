@@ -65,6 +65,16 @@ psql ENV QUERY="":
 logs ENV SINCE="10m":
     @echo "STUB logs {{ ENV }} {{ SINCE }}"
 
+psql-ro ENV QUERY="":
+    #!/usr/bin/env bash
+    query={{ quote(QUERY) }}
+    echo "STUB psql-ro {{ ENV }} [$query]"
+
+mqtt-sub ENV TOPIC="#":
+    #!/usr/bin/env bash
+    topic={{ quote(TOPIC) }}
+    echo "STUB mqtt-sub {{ ENV }} [$topic]"
+
 sourcecheck:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -178,6 +188,15 @@ expect "psql alias with no query stays the interactive form" "STUB psql preview 
 # not restate it. If this prints 10m, platform never saw the default at all.
 out=$(cd "$repo_root" && TRAKRF_INFRA_DIR="$tmp/infra-explicit" just logs prod 2>&1)
 expect "logs alias leaves infra's default arg to infra" "STUB logs prod 10m" "$out"
+
+out=$(cd "$repo_root" && TRAKRF_INFRA_DIR="$tmp/infra-explicit" just psql-ro prod "$q" 2>&1)
+expect "psql-ro alias keeps a quoted multi-word arg in one piece" "STUB psql-ro prod [$q]" "$out"
+
+out=$(cd "$repo_root" && TRAKRF_INFRA_DIR="$tmp/infra-explicit" just mqtt-sub prod 2>&1)
+expect "mqtt-sub alias leaves infra's default topic to infra" "STUB mqtt-sub prod [#]" "$out"
+
+out=$(cd "$repo_root" && TRAKRF_INFRA_DIR="$tmp/infra-explicit" just mqtt-sub preview 'trakrf.id/+/tag_scan' 2>&1)
+expect "mqtt-sub alias forwards a topic" "STUB mqtt-sub preview [trakrf.id/+/tag_scan]" "$out"
 
 echo "== workspace delegation keeps arguments intact (TRA-1105) =="
 
