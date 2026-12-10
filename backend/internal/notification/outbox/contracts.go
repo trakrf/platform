@@ -42,6 +42,9 @@ const (
 	ErrorTransient      ErrorKind = "transient"
 	ErrorPermanent      ErrorKind = "permanent"
 	ErrorOutcomeUnknown ErrorKind = "outcome_unknown"
+	// ErrorAccount means the provider refused our account, such as a bad key,
+	// so nothing was sent and the same message can succeed later.
+	ErrorAccount ErrorKind = "account"
 )
 
 // ProviderError never retains payload or provider response text — only the

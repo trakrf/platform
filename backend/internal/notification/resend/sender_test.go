@@ -123,7 +123,7 @@ func TestSenderClassifiesHTTPFailuresWithoutProviderDetails(t *testing.T) {
 		ambiguous bool
 	}{
 		{301, email.ErrorPermanent, false}, {400, email.ErrorPermanent, false},
-		{401, email.ErrorPermanent, false}, {403, email.ErrorPermanent, false},
+		{401, email.ErrorAccount, false}, {403, email.ErrorAccount, false},
 		{404, email.ErrorPermanent, false}, {408, email.ErrorTransient, true},
 		{409, email.ErrorPermanent, true}, {422, email.ErrorPermanent, false},
 		{429, email.ErrorTransient, false}, {500, email.ErrorTransient, true},
@@ -144,6 +144,33 @@ func TestSenderClassifiesHTTPFailuresWithoutProviderDetails(t *testing.T) {
 			})
 		}
 	}
+}
+
+// A used-up quota lasts hours or days, unlike ordinary rate limiting, so it
+// must be told apart from it.
+func TestSenderSeparatesUsedUpQuotaFromRateLimiting(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		kind email.ErrorKind
+	}{
+		{"daily_quota_exceeded", email.ErrorAccount},
+		{"monthly_quota_exceeded", email.ErrorAccount},
+		{"rate_limit_exceeded", email.ErrorTransient},
+		{"future_limit", email.ErrorTransient},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sender := newTestSender(t, roundTripFunc(func(*http.Request) (*http.Response, error) {
+				return response(429, `{"name":"`+tc.name+`","message":"private body"}`), nil
+			}))
+			_, err := sender.SendEmail(context.Background(), command())
+			require.Equal(t, &email.ProviderError{Kind: tc.kind, HTTPStatus: 429}, err)
+			require.NotContains(t, err.Error(), "private")
+		})
+	}
+}
+
+func TestAccountFailureIsNamedInErrorText(t *testing.T) {
+	require.Equal(t, "email provider account failure", (&email.ProviderError{Kind: email.ErrorAccount}).Error())
 }
 
 func TestSenderMalformedAcceptanceIsAmbiguous(t *testing.T) {
