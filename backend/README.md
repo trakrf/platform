@@ -419,9 +419,7 @@ cd ../backend && go build -o bin/trakrf .
 - **Phase 5**: ✅ Authentication (JWT, auth middleware, signup/login)
 - **Phase 6**: ✅ Frontend integration (embedded React, SPA routing, cache headers)
 - **Phase 7**: ✅ GKE deployment
-
-### Future Phases
-- **Phase 8**: MQTT ingestion pipeline
+- **Phase 8**: ✅ MQTT ingestion pipeline
 
 ## Database Migrations
 
