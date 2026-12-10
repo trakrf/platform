@@ -2,6 +2,7 @@ package storage
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
@@ -55,4 +56,35 @@ func (s *Storage) GetEmailUnsubscribe(ctx context.Context, orgID int, address st
 		return EmailUnsubscribe{}, fmt.Errorf("failed to read email unsubscribe: %w", err)
 	}
 	return got, nil
+}
+
+// AlertEmail says who one alert email went to and what it was about.
+type AlertEmail struct {
+	Address   string // PII: never log it
+	AssetID   int
+	AssetName string
+	OrgName   string
+}
+
+// GetAlertEmail finds an alert email by its delivery's public id. The address is
+// the one it was sent to, even if the contact has changed since. It returns nil
+// when the org has no such email.
+func (s *Storage) GetAlertEmail(ctx context.Context, orgID int, publicID int64) (*AlertEmail, error) {
+	const query = `
+		SELECT d.payload->>'to', a.id, a.name, o.name
+		FROM trakrf.notification_deliveries d
+		JOIN trakrf.assets a ON a.id = d.asset_id
+		JOIN trakrf.organizations o ON o.id = d.org_id
+		WHERE d.org_id = $1 AND d.public_id = $2 AND d.channel = 'email' AND d.payload->>'to' <> ''`
+	var got AlertEmail
+	err := s.WithOrgTx(ctx, orgID, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, query, orgID, publicID).Scan(&got.Address, &got.AssetID, &got.AssetName, &got.OrgName)
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to find alert email: %w", err)
+	}
+	return &got, nil
 }
