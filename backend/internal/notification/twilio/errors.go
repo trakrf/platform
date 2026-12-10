@@ -70,8 +70,9 @@ func classifyTwilioFailure(code string, status int) sms.ErrorKind {
 		return sms.ErrorPermanent
 	}
 
-	if status >= 400 && status < 500 {
-		return sms.ErrorPermanent
+	// Checked after the codes above: a 403 can also be about the destination.
+	if status == 401 || status == 403 {
+		return sms.ErrorAccount
 	}
 	return sms.ErrorPermanent
 }
