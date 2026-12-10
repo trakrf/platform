@@ -25,7 +25,7 @@ type Store interface {
 	GetLocationChangeOccurrence(ctx context.Context, orgID, id int) (notificationevent.Occurrence, bool, error)
 	LookupMoveNames(ctx context.Context, orgID int, assetIDs, locationIDs []int) (map[int]storage.AssetIdentity, map[int]string, error)
 	ListSubscribersForAsset(ctx context.Context, orgID, assetID int) ([]notificationrecipient.Subscriber, error)
-	IsSuppressed(ctx context.Context, orgID int, ch notificationdelivery.Channel, address string) (bool, error)
+	IsSuppressed(ctx context.Context, orgID int, ch notificationdelivery.Channel, address string, assetID int) (bool, error)
 	WithOrgTx(ctx context.Context, orgID int, fn func(tx pgx.Tx) error) error
 	InsertNotificationEventIfAbsentTx(ctx context.Context, tx pgx.Tx, orgID int, e notificationevent.NotificationEvent) (int, bool, error)
 	InsertNotificationDeliveryIfAbsentTx(ctx context.Context, tx pgx.Tx, orgID int, d notificationdelivery.NotificationDelivery) (int64, bool, error)
@@ -191,7 +191,7 @@ func (p *DeliveryPlanner) plan(ctx context.Context, t Trigger, log zerolog.Logge
 		return Result{}, fmt.Errorf("routing: list subscribers for asset %d: %w", occ.AssetID, err)
 	}
 	cands, err := filterEligible(ctx, subs, p.region, func(ctx context.Context, ch notificationdelivery.Channel, addr string) (bool, error) {
-		return p.store.IsSuppressed(ctx, t.OrgID, ch, addr)
+		return p.store.IsSuppressed(ctx, t.OrgID, ch, addr, occ.AssetID)
 	})
 	if err != nil {
 		return Result{}, err

@@ -82,7 +82,7 @@ func (f *fakeStore) ListSubscribersForAsset(context.Context, int, int) ([]notifi
 	return f.subs, nil
 }
 
-func (f *fakeStore) IsSuppressed(context.Context, int, notificationdelivery.Channel, string) (bool, error) {
+func (f *fakeStore) IsSuppressed(context.Context, int, notificationdelivery.Channel, string, int) (bool, error) {
 	f.storeCalls++
 	return false, nil
 }
