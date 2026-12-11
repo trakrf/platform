@@ -107,8 +107,9 @@ jobs:
               embeds: [{title: $title, url: $url, color: $color}],
               allowed_mentions: {parse: ["users"]}
             }')
-          # A Discord outage or revoked webhook must not turn the PR's checks red.
-          if curl -fsS --retry 3 -H 'Content-Type: application/json' \
+          # A Discord outage, hang or revoked webhook must not turn the PR's checks red.
+          # 4 tries x 15s plus backoff stays well inside timeout-minutes: 2.
+          if curl -fsS --connect-timeout 5 --max-time 15 --retry 3 -H 'Content-Type: application/json' \
               -d "${payload}" "${WEBHOOK_URL}" >/dev/null; then
             echo "Posted: ${msg}"
           else
