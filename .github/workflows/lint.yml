@@ -248,7 +248,19 @@ jobs:
           # so only the API origin has to be pointed at the backend — there is
           # no dev-server proxy for /api.
           VITE_API_URL: http://localhost:8080/api/v1
-        run: pnpm --filter frontend exec playwright test --grep-invert @hardware
+        run: |
+          pnpm --filter frontend exec playwright test --grep-invert @hardware 2>&1 | tee /tmp/e2e.log
+          # The workers share one vite dev server. If vite discovers a
+          # dependency mid-run it re-optimizes and reloads EVERY connected
+          # page, so a spec in another worker reloads mid-test and `retries`
+          # hides it as a flake. Its startup scan follows static and literal
+          # dynamic imports, so this should not happen; fail loudly if it does.
+          # The fix is to add the named dependency to optimizeDeps.include in
+          # frontend/vite.config.ts.
+          if grep -E "new dependencies optimized|optimized dependencies changed" /tmp/e2e.log; then
+            echo "::error::vite re-optimized dependencies during e2e and reloaded every worker's page; add them to optimizeDeps.include"
+            exit 1
+          fi
 
       - name: Backend log on failure
         if: failure()
