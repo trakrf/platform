@@ -54,6 +54,15 @@ describe('routeBarcodeRead (TRA-1031)', () => {
     routeBarcodeRead({ barcode: '00123ABC', timestamp: 1000 });
     expect(useTagStore.getState().tags).toHaveLength(0);
   });
+
+  it('feeds tagStore with source barcode when scan tab is in camera mode (TRA-1333)', () => {
+    useUIStore.setState({ scanTabMode: 'camera' });
+    routeBarcodeRead({ barcode: 'X', symbology: 'code_128', timestamp: 1000 });
+    const { tags } = useTagStore.getState();
+    expect(tags).toHaveLength(1);
+    expect(tags[0].epc).toBe('X');
+    expect(tags[0].source).toBe('barcode');
+  });
 });
 
 describe('routeBarcodeRead on the kits tab (TRA-1033)', () => {
@@ -76,5 +85,14 @@ describe('routeBarcodeRead on the kits tab (TRA-1033)', () => {
     useKitStore.setState({ scanMode: 'rfid' });
     routeBarcodeRead({ barcode: 'LOT-1184015-C1', timestamp: 1000 });
     expect(useTagStore.getState().tags).toHaveLength(0);
+  });
+
+  it('feeds tagStore with source barcode when the kits tab is in camera mode (TRA-1333)', () => {
+    useKitStore.setState({ scanMode: 'camera' });
+    routeBarcodeRead({ barcode: 'X', symbology: 'code_128', timestamp: 1000 });
+    const { tags } = useTagStore.getState();
+    expect(tags).toHaveLength(1);
+    expect(tags[0].epc).toBe('X');
+    expect(tags[0].source).toBe('barcode');
   });
 });

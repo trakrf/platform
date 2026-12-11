@@ -12,6 +12,7 @@ import (
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
 
+	"github.com/trakrf/platform/backend/internal/arbitration"
 	"github.com/trakrf/platform/backend/internal/detection"
 	"github.com/trakrf/platform/backend/internal/models/scandevice"
 	"github.com/trakrf/platform/backend/internal/models/scanread"
@@ -42,14 +43,20 @@ type fakeScanStore struct {
 	persistPanic bool
 	plain        int
 	withHook     int
+	arbitrated   int
+	deviceType   string // routed device type; CS463 when empty
 }
 
 func (*fakeScanStore) InsertRawTagScan(context.Context, string, []byte) (int64, error) {
 	return 1, nil
 }
 
-func (*fakeScanStore) ResolveScanTopic(context.Context, string) (storage.ScanRoute, bool, error) {
-	return storage.ScanRoute{OrgID: 1, ScanDeviceID: 2, DeviceType: scandevice.DeviceTypeCS463}, true, nil
+func (f *fakeScanStore) ResolveScanTopic(context.Context, string) (storage.ScanRoute, bool, error) {
+	dt := f.deviceType
+	if dt == "" {
+		dt = scandevice.DeviceTypeCS463
+	}
+	return storage.ScanRoute{OrgID: 1, ScanDeviceID: 2, DeviceType: dt}, true, nil
 }
 
 func (f *fakeScanStore) PersistReads(context.Context, int, int, int64, time.Time, []scanread.Read) (storage.PersistResult, error) {
@@ -108,13 +115,32 @@ func newDetectSubscriber(store scanStore, eval ReadEvaluator) *Subscriber {
 	return &Subscriber{store: store, registry: topicroute.NewRegistry(nil, log), eval: eval, log: log}
 }
 
+// setStages gives every org the same detector and arbiter, either of them nil.
+func setStages(s *Subscriber, det *detection.Pipeline, arb *arbitration.Stage) {
+	s.SetStages(func() Stages { return Stages{Detector: det, Arbiter: arb} }, arbitration.DefaultConfig())
+}
+
+// handleNow runs a message through the same routing, resolve and derive the
+// actors run, synchronously, so a test can assert as soon as it returns.
+func handleNow(s *Subscriber, m mqtt.Message) {
+	msg := message{topic: m.Topic(), payload: m.Payload(), receivedAt: time.Now()}
+	j := job{message: msg}
+	var ok bool
+	if j.route, ok = s.registry.Lookup(msg.topic); !ok {
+		if j, ok = s.resolve(msg); !ok {
+			return
+		}
+	}
+	s.derive(s.org(j.route.OrgID).stages, j)
+}
+
 func TestHandleMessage_WithDetector_CommitsThenEvaluates(t *testing.T) {
 	store, events := &fakeScanStore{}, &eventLog{}
 	log := zerolog.Nop()
 	s := newDetectSubscriber(store, events)
-	s.SetDetector(detection.NewPipeline(&log, events))
+	setStages(s, detection.NewPipeline(&log, events), nil)
 
-	s.handleMessage(nil, fakeMessage{})
+	handleNow(s, fakeMessage{})
 
 	assert.Equal(t, []string{"detect", "committed", "evaluate"}, events.events)
 	assert.Equal(t, 1, store.withHook)
@@ -125,9 +151,9 @@ func TestHandleMessage_PersistFailure_RollsBackRun(t *testing.T) {
 	store, events := &fakeScanStore{persistErr: errors.New("commit failed")}, &eventLog{}
 	log := zerolog.Nop()
 	s := newDetectSubscriber(store, events)
-	s.SetDetector(detection.NewPipeline(&log, events))
+	setStages(s, detection.NewPipeline(&log, events), nil)
 
-	s.handleMessage(nil, fakeMessage{})
+	handleNow(s, fakeMessage{})
 
 	assert.Equal(t, []string{"detect", "rolled_back"}, events.events)
 }
@@ -136,9 +162,9 @@ func TestHandleMessage_PersistPanic_RollsBackRun(t *testing.T) {
 	store, events := &fakeScanStore{persistPanic: true}, &eventLog{}
 	log := zerolog.Nop()
 	s := newDetectSubscriber(store, events)
-	s.SetDetector(detection.NewPipeline(&log, events))
+	setStages(s, detection.NewPipeline(&log, events), nil)
 
-	assert.NotPanics(t, func() { s.handleMessage(nil, fakeMessage{}) })
+	assert.NotPanics(t, func() { handleNow(s, fakeMessage{}) })
 
 	assert.Equal(t, []string{"detect", "rolled_back"}, events.events)
 }
@@ -147,9 +173,9 @@ func TestHandleMessage_PanicAfterCommit_DoesNotRollBack(t *testing.T) {
 	store, events := &fakeScanStore{}, &eventLog{commitPanics: true}
 	log := zerolog.Nop()
 	s := newDetectSubscriber(store, events)
-	s.SetDetector(detection.NewPipeline(&log, events))
+	setStages(s, detection.NewPipeline(&log, events), nil)
 
-	assert.NotPanics(t, func() { s.handleMessage(nil, fakeMessage{}) })
+	assert.NotPanics(t, func() { handleNow(s, fakeMessage{}) })
 
 	assert.Equal(t, []string{"detect", "committed"}, events.events, "a committed scan must not be undone")
 }
@@ -158,7 +184,7 @@ func TestHandleMessage_NoDetector_UsesPersistReads(t *testing.T) {
 	store, events := &fakeScanStore{}, &eventLog{}
 	s := newDetectSubscriber(store, events)
 
-	s.handleMessage(nil, fakeMessage{})
+	handleNow(s, fakeMessage{})
 
 	assert.Equal(t, []string{"evaluate"}, events.events)
 	assert.Equal(t, 1, store.plain)

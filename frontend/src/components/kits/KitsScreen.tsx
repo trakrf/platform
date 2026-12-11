@@ -3,6 +3,7 @@ import { useKitStore } from '@/stores/kitStore';
 import { useDeviceStore } from '@/stores/deviceStore';
 import { ConfigurationSpinner } from '@/components/ConfigurationSpinner';
 import { ScanModeToggle } from '@/components/inventory/ScanModeToggle';
+import { CameraPanel } from '@/components/inventory/CameraPanel';
 import { ScanControls } from './ScanControls';
 import KitWorkspace from './KitWorkspace';
 
@@ -16,13 +17,17 @@ const KitsScreen: React.FC = () => {
   const scanMode = useKitStore((state) => state.scanMode);
   const setScanMode = useKitStore((state) => state.setScanMode);
   const readerState = useDeviceStore((state) => state.readerState);
+  // Camera mode needs no reader: no spinner, no Start/(Re)connect (TRA-1333).
+  const isCamera = scanMode === 'camera';
 
   return (
     <div className="p-4 max-w-4xl mx-auto">
-      <ConfigurationSpinner
-        readerState={readerState}
-        mode={scanMode === 'barcode' ? 'Barcode' : 'RFID'}
-      />
+      {!isCamera && (
+        <ConfigurationSpinner
+          readerState={readerState}
+          mode={scanMode === 'barcode' ? 'Barcode' : 'RFID'}
+        />
+      )}
 
       <div className="flex justify-between items-start mb-4 gap-3 flex-wrap">
         <div>
@@ -37,9 +42,15 @@ const KitsScreen: React.FC = () => {
             onSelect={setScanMode}
             testIdPrefix="kits-scan-mode-"
           />
-          <ScanControls />
+          {!isCamera && <ScanControls />}
         </div>
       </div>
+
+      {isCamera && (
+        <div className="mb-4">
+          <CameraPanel />
+        </div>
+      )}
 
       <KitWorkspace />
     </div>

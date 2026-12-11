@@ -2,6 +2,7 @@ package serve
 
 import (
 	"context"
+	locationmapshandler "github.com/trakrf/platform/backend/internal/handlers/locationmaps"
 	"io/fs"
 	"net/http"
 	"os"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/trakrf/platform/backend/internal/alarm"
 	"github.com/trakrf/platform/backend/internal/alarm/shelly"
+	"github.com/trakrf/platform/backend/internal/arbitration"
 	"github.com/trakrf/platform/backend/internal/assetevent"
 	"github.com/trakrf/platform/backend/internal/buildinfo"
 	"github.com/trakrf/platform/backend/internal/crossing"
@@ -45,6 +47,7 @@ import (
 	"github.com/trakrf/platform/backend/internal/notification/resend"
 	"github.com/trakrf/platform/backend/internal/notification/routing"
 	"github.com/trakrf/platform/backend/internal/notification/twilio"
+	"github.com/trakrf/platform/backend/internal/presence"
 	"github.com/trakrf/platform/backend/internal/readercontrol"
 	"github.com/trakrf/platform/backend/internal/readerrelease"
 	authservice "github.com/trakrf/platform/backend/internal/services/auth"
@@ -243,6 +246,20 @@ func Run(ctx context.Context, info buildinfo.Info, frontendFS fs.FS) error {
 	// reader stages and for handheld saves, which happen with ingestion off.
 	recorder := detection.NewRecorder(store, triggerJobs)
 
+	// TRA-1369 (ADR 0028): one presence layer. Arbitration's env config is the
+	// system tier of the shared tuning; the org and location tiers are read from
+	// the database through a short cache. The live engine takes every committed
+	// scan on its org's actor and publishes position records to its feed, which
+	// the location map streams. It is built with ingestion off too, so the map's
+	// stream still serves the stored-room snapshot.
+	arbCfg := arbitration.ConfigFromEnv()
+	presenceSystem := presence.System(arbCfg.Window, float64(arbCfg.MarginDB))
+	presenceTuning := presence.NewTuningSource(store, 30*time.Second, log)
+	presenceEngine := presence.NewEngine(presence.EngineConfig{System: presenceSystem},
+		presenceTuning, presence.StoredFromReports{Lister: store},
+		presence.NewFeed(presence.RealClock{}, time.Second).WithLog(log.With().Str("component", "presence").Logger()), log)
+	defer presenceEngine.Stop() // after the subscriber stops: defers run last-first
+
 	mqttCfg := ingest.ConfigFromEnv()
 	var alarmDispatcher alarm.Dispatcher
 	// TRA-993: cloud reader-control RPC client. Only constructed when the broker
@@ -275,20 +292,26 @@ func Run(ctx context.Context, info buildinfo.Info, frontendFS fs.FS) error {
 		// through Evaluate, which never queues a trigger.
 		musterEvaluators = ingest.MultiEvaluator{geofenceEngine, musterEngine, assetEventEvaluator}
 
+		subscriberEvaluators := ingest.MultiEvaluator{musterEngine, assetEventEvaluator}
+		subscriber := ingest.NewSubscriber(mqttCfg, store, topicRegistry, subscriberEvaluators, readBroadcaster, log)
+
+		// TRA-1365: BLE gateways at room density all hear the same badge; the
+		// arbiter stores the strongest one's location instead of the first
+		// message of each minute. Fixed RFID readers keep the ordinary path.
+		crossingCfg := crossing.ConfigFromEnv()
+		// TRA-1420: each org's ingest actor builds its own stateful stages.
+		//
 		// Hardware reads reach geofence through its detection stage instead, so its
 		// fan-out must leave the engine out: Evaluate would decide each read a second
 		// time, and anything it fired would be recorded and driven outside the scan
-		// transaction, with no trigger. Geofence runs first, so the relay decision is
-		// not behind the other writes.
-		detector := detection.NewPipeline(log,
-			geofenceEngine.Stage(store, recorder),
-			assetevent.NewMoveStage(store, recorder),
-			crossing.NewStage(crossing.NewTracker(crossing.ConfigFromEnv()), store, recorder),
-		)
-		subscriberEvaluators := ingest.MultiEvaluator{musterEngine, assetEventEvaluator}
-
-		subscriber := ingest.NewSubscriber(mqttCfg, store, topicRegistry, subscriberEvaluators, readBroadcaster, log)
-		subscriber.SetDetector(detector)
+		// transaction, with no trigger.
+		stageDeps := orgStageDeps{
+			log: log, geofence: geofenceEngine, store: store, recorder: recorder,
+			arbCfg: arbCfg, presenceSystem: presenceSystem, presenceTuning: presenceTuning,
+			crossingCfg: crossingCfg,
+		}
+		subscriber.SetStages(func() ingest.Stages { return newOrgStages(stageDeps) }, arbCfg)
+		subscriber.SetPresence(presenceEngine)
 		if err := subscriber.Start(); err != nil {
 			log.Error().Err(err).Msg("Failed to start MQTT subscriber")
 			return err
@@ -376,9 +399,10 @@ func Run(ctx context.Context, info buildinfo.Info, frontendFS fs.FS) error {
 	// TRA-1043: shares the delivery client with the sink, so a test fire
 	// exercises the same SSRF guard, signing, and timeout as a real delivery.
 	webhooksHandler := webhookshandler.NewHandler(store, webhookClient)
+	locationMapsHandler := locationmapshandler.NewHandler(store, presenceEngine)
 	log.Info().Msg("Handlers initialized")
 
-	r := setupRouter(authHandler, orgsHandler, usersHandler, assetsHandler, locationsHandler, inventoryHandler, reportsHandler, scanDevicesHandler, scanPointsHandler, outputDevicesHandler, readerConfigHandler, lookupHandler, healthHandler, frontendHandler, readstreamHandler, musteringHandler, kitsHandler, webhooksHandler, testHandler, notificationRecipientsHandler, store, smsRuntime, emailRuntime)
+	r := setupRouter(authHandler, orgsHandler, usersHandler, assetsHandler, locationsHandler, inventoryHandler, reportsHandler, scanDevicesHandler, scanPointsHandler, outputDevicesHandler, readerConfigHandler, lookupHandler, healthHandler, frontendHandler, readstreamHandler, musteringHandler, kitsHandler, webhooksHandler, testHandler, notificationRecipientsHandler, locationMapsHandler, store, smsRuntime, emailRuntime)
 	log.Info().Msg("Routes registered")
 
 	server := &http.Server{

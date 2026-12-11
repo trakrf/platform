@@ -2,6 +2,7 @@ import { useMemo, useState, type FormEvent } from 'react';
 import toast from 'react-hot-toast';
 import {
   useAssetSubscriptionMutations,
+  useAssetSubscriptions,
   useNotificationRecipientMutations,
   useNotificationRecipients,
 } from '@/hooks/notifications';
@@ -13,8 +14,10 @@ import {
   type ContactFormInput,
 } from '@/lib/notifications/validators';
 import { PaidGate } from '@/components/entitlement';
+import { AlertConsentCheckbox } from './AlertConsentCheckbox';
+import { ContactPicker } from './ContactPicker';
 import { PhoneInput } from './PhoneInput';
-import type { NotificationChannel } from '@/types/notifications';
+import type { NotificationChannel, NotificationRecipient } from '@/types/notifications';
 
 const CHANNELS: NotificationChannel[] = ['email', 'sms'];
 const CHANNEL_LABELS: Record<NotificationChannel, string> = { email: 'Email', sms: 'SMS' };
@@ -63,6 +66,8 @@ function isConflict(error: unknown) {
  */
 export function AddSubscriberForm({ assetId, assetName, onDone, onCancel }: AddSubscriberFormProps) {
   const { recipients, isLoading } = useNotificationRecipients();
+  const current = useAssetSubscriptions(assetId);
+  const { subscriptions } = current;
   const { create } = useNotificationRecipientMutations();
   const { subscribe } = useAssetSubscriptionMutations(assetId);
 
@@ -91,26 +96,56 @@ export function AddSubscriberForm({ assetId, assetName, onDone, onCancel }: AddS
   const [unchecked, setUnchecked] = useState<Set<NotificationChannel>>(new Set());
   const [submitting, setSubmitting] = useState(false);
   const [retry, setRetry] = useState<RetryState | null>(null);
+  // The operator confirms, every time, that the contact agreed to the channels
+  // chosen (carrier rules require it for texts). Never pre-ticked, and cleared
+  // whenever the contact, an address or the choice of channels changes.
+  const [consent, setConsent] = useState(false);
 
+  // Nobody can be picked until it is known who is subscribed already: adding a
+  // switched-off subscriber again would silently turn their alerts back on.
+  const subscribersUnknown =
+    current.isLoading || (!!current.error && subscriptions.length === 0);
   const filtered = useMemo(() => {
+    if (subscribersUnknown) return [];
     const q = search.trim().toLowerCase();
     if (!q) return contacts;
     return contacts.filter((r) =>
       [r.name, r.email, r.phone].some((v) => v?.toLowerCase().includes(q))
     );
-  }, [contacts, search]);
+  }, [contacts, search, subscribersUnknown]);
   const selected = filtered.find((r) => r.id === selectedId);
+
+  const subscriptionFor = (recipientId: number, channel: NotificationChannel) =>
+    subscriptions.find((s) => s.recipient_id === recipientId && s.channel === channel);
+  const blockedReason = (r: NotificationRecipient) => {
+    const reachable = CHANNELS.filter((c) => (c === 'email' ? r.email : r.phone));
+    const existing = reachable.flatMap((c) => subscriptionFor(r.id, c) ?? []);
+    if (existing.length === 0 || existing.length < reachable.length) return null;
+    return existing.some((s) => s.is_active) ? 'Already subscribed' : 'Alerts off';
+  };
   const phone = joinPhone({ code: form.phoneCode, number: form.phoneNumber });
 
   const hasDetail: Record<NotificationChannel, boolean> =
     mode === 'existing'
       ? { email: !!selected?.email, sms: !!selected?.phone }
       : { email: form.email.trim() !== '', sms: phone !== '' };
-  const checked = CHANNELS.filter((c) => hasDetail[c] && !unchecked.has(c));
+  const existingFor = (c: NotificationChannel) =>
+    mode === 'existing' && selected ? subscriptionFor(selected.id, c) : undefined;
+  const canAdd = (c: NotificationChannel) => hasDetail[c] && !existingFor(c);
+  const checked = CHANNELS.filter((c) => canAdd(c) && !unchecked.has(c));
   const locked = submitting || retry !== null;
   const needsContact = mode === 'existing' && !selected;
 
   const found: ContactErrors = mode === 'new' ? validateContactForm(form) : {};
+  const needsConsent = checked.length > 0 && !consent;
+  const consentName = (mode === 'existing' ? selected?.name : form.name.trim()) || 'this contact';
+  // A half-typed address or number is not shown as if it were real.
+  const typedEmail = found.email ? '' : form.email.trim();
+  const typedPhone = found.phoneCode || found.phoneNumber ? '' : phone;
+  const consentEmail =
+    (mode === 'existing' ? selected?.email : typedEmail) || 'the address provided';
+  const consentPhone =
+    (mode === 'existing' ? selected?.phone : typedPhone) || 'the number provided';
   const show = (field: NewField) => submitted || !!touched[field];
   const fieldErrors: ContactErrors = {
     name: show('name') ? found.name : undefined,
@@ -133,6 +168,7 @@ export function AddSubscriberForm({ assetId, assetName, onDone, onCancel }: AddS
       else next.add(channel);
       return next;
     });
+    setConsent(false);
   };
 
   const runSubscribe = async (
@@ -168,7 +204,13 @@ export function AddSubscriberForm({ assetId, assetName, onDone, onCancel }: AddS
 
     setSubmitted(true);
     setServerError(null);
-    if (needsContact || checked.length === 0 || Object.values(found).some(Boolean)) return;
+    if (
+      needsContact ||
+      checked.length === 0 ||
+      needsConsent ||
+      Object.values(found).some(Boolean)
+    )
+      return;
 
     setSubmitting(true);
     try {
@@ -222,6 +264,7 @@ export function AddSubscriberForm({ assetId, assetName, onDone, onCancel }: AddS
         setTouched({});
         setSubmitted(false);
         setServerError(null);
+        setConsent(false);
       }}
       className={`flex-1 px-3 py-1.5 text-sm font-medium rounded-md transition-colors disabled:opacity-50 ${
         mode === value
@@ -267,50 +310,26 @@ export function AddSubscriberForm({ assetId, assetName, onDone, onCancel }: AddS
             onChange={(e) => setSearch(e.target.value)}
             className={inputClass(false)}
           />
-          {/* Radio rows rather than a native list box: nothing looks picked
-              until the user picks, and long details wrap on narrow screens. */}
           {filtered.length > 0 && (
-            <div
-              role="radiogroup"
-              aria-label="Choose a contact"
-              data-testid="add-subscriber-contact-select"
-              className="mt-2 max-h-48 overflow-y-auto border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-800 divide-y divide-gray-200 dark:divide-gray-700"
-            >
-              {filtered.map((r) => (
-                <label
-                  key={r.id}
-                  className={`flex items-start gap-3 px-3 py-2 cursor-pointer ${
-                    r.id === selectedId ? 'bg-blue-50 dark:bg-blue-900/20' : 'hover:bg-gray-50 dark:hover:bg-gray-700/50'
-                  }`}
-                >
-                  <input
-                    type="radio"
-                    name="add-subscriber-contact"
-                    data-testid={`add-subscriber-contact-${r.id}`}
-                    value={r.id}
-                    checked={r.id === selectedId}
-                    disabled={locked}
-                    onChange={() => {
-                      setSelectedId(r.id);
-                      setUnchecked(new Set());
-                    }}
-                    className="mt-1 h-4 w-4 text-blue-600 border-gray-300 dark:border-gray-600 focus:ring-blue-500"
-                  />
-                  <span className="min-w-0">
-                    <span className="block text-sm font-medium text-gray-900 dark:text-gray-100">
-                      {r.name}
-                    </span>
-                    <span className="block text-xs text-gray-500 dark:text-gray-400 break-all">
-                      {[r.email, r.phone].filter(Boolean).join(' · ')}
-                    </span>
-                  </span>
-                </label>
-              ))}
-            </div>
+            <ContactPicker
+              contacts={filtered}
+              selectedId={selectedId}
+              disabled={locked}
+              blockedReason={blockedReason}
+              onSelect={(id) => {
+                setSelectedId(id);
+                setUnchecked(new Set());
+                setConsent(false);
+              }}
+            />
           )}
           {filtered.length === 0 && (
             <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">
-              {isLoading ? 'Loading contacts…' : 'No contacts match your search.'}
+              {isLoading || current.isLoading
+                ? 'Loading contacts…'
+                : subscribersUnknown
+                  ? 'Could not load who is already subscribed. Close this and try again.'
+                  : 'No contacts match your search.'}
             </p>
           )}
         </div>
@@ -340,7 +359,10 @@ export function AddSubscriberForm({ assetId, assetName, onDone, onCancel }: AddS
                   value={form[field]}
                   disabled={locked}
                   aria-invalid={!!fieldErrors[field]}
-                  onChange={(e) => setField({ [field]: e.target.value })}
+                  onChange={(e) => {
+                    setField({ [field]: e.target.value });
+                    if (field === 'email') setConsent(false);
+                  }}
                   onBlur={() => touch(field)}
                   className={inputClass(!!fieldErrors[field])}
                 />
@@ -350,7 +372,10 @@ export function AddSubscriberForm({ assetId, assetName, onDone, onCancel }: AddS
             <PhoneInput
               id="add-subscriber-phone"
               value={{ code: form.phoneCode, number: form.phoneNumber }}
-              onChange={({ code, number }) => setField({ phoneCode: code, phoneNumber: number })}
+              onChange={({ code, number }) => {
+                setField({ phoneCode: code, phoneNumber: number });
+                setConsent(false);
+              }}
               onBlur={() => touch('phone')}
               errors={{ phoneCode: fieldErrors.phoneCode, phoneNumber: fieldErrors.phoneNumber }}
               disabled={locked}
@@ -370,12 +395,19 @@ export function AddSubscriberForm({ assetId, assetName, onDone, onCancel }: AddS
                   type="checkbox"
                   data-testid={`add-subscriber-channel-${channel}`}
                   checked={checked.includes(channel)}
-                  disabled={locked || needsContact || !hasDetail[channel]}
+                  disabled={locked || needsContact || !canAdd(channel)}
                   onChange={(e) => toggleChannel(channel, e.target.checked)}
                   className="h-4 w-4 text-blue-600 border-gray-300 dark:border-gray-600 rounded focus:ring-blue-500 disabled:opacity-50"
                 />
                 {CHANNEL_LABELS[channel]}
               </label>
+              {existingFor(channel) && (
+                <p className="text-xs text-gray-500 dark:text-gray-400">
+                  {existingFor(channel)?.is_active
+                    ? 'Already subscribed'
+                    : 'Alerts off. Turn them back on in the list below'}
+                </p>
+              )}
               {!hasDetail[channel] && !needsContact && (
                 <p className="text-xs text-gray-500 dark:text-gray-400">
                   {mode === 'new'
@@ -397,6 +429,19 @@ export function AddSubscriberForm({ assetId, assetName, onDone, onCancel }: AddS
           checked.length === 0 && <p className={FIELD_ERROR}>Choose at least one channel</p>
         )}
       </fieldset>
+
+      <AlertConsentCheckbox
+        id="add-subscriber-consent"
+        channels={checked}
+        contactName={consentName}
+        email={consentEmail}
+        phone={consentPhone}
+        assetName={assetName}
+        checked={consent}
+        showError={submitted && needsConsent}
+        disabled={locked}
+        onChange={setConsent}
+      />
 
       {retry && (
         <div role="alert" className="p-3 space-y-1 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-lg text-sm">
@@ -440,7 +485,7 @@ export function AddSubscriberForm({ assetId, assetName, onDone, onCancel }: AddS
             <button
               type="submit"
               data-testid="add-subscriber-submit"
-              disabled={submitting || needsContact || checked.length === 0}
+              disabled={submitting || needsContact || checked.length === 0 || needsConsent}
               className="w-full px-4 py-2 text-sm font-medium text-white bg-blue-600 dark:bg-blue-500 rounded-lg hover:bg-blue-700 dark:hover:bg-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-500 disabled:opacity-50 transition-colors"
             >
               {submitting ? 'Subscribing…' : 'Subscribe'}

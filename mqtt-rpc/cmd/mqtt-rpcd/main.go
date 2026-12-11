@@ -74,9 +74,10 @@ func main() {
 	client := cs463.New(baseURL, user, pass, 0)
 
 	adapter := cs463.NewAdapter(client, cs463.AdapterConfig{
-		AntennaCount: cfg.AntennaCount,
-		EventID:      cfg.EventID,
-		Logger:       &logger,
+		AntennaCount:   cfg.AntennaCount,
+		DefaultAntenna: cfg.DefaultAntenna,
+		EventID:        cfg.EventID,
+		Logger:         &logger,
 		// Every GPO off also goes through the kernel's GPIO lines, so it lands
 		// while the vendor app is wedged. Start and Stop drive all four off.
 		GPO: cs463.SysfsGPO(),

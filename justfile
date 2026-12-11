@@ -55,9 +55,15 @@ alias be := backend
 check-contributing:
     @./scripts/assert-contributing-paths.sh
 
-lint: check-contributing (frontend "lint") (backend "lint") (cli "lint")
+lint: check-contributing lint-edge (frontend "lint") (backend "lint") (cli "lint")
 
-test: test-ops test-release-guards test-db-init test-env-drift test-bootstrap (frontend "test") (backend "test") (cli "test")
+# Demo-box host scripts: they run as root on a laptop at a venue, where a
+# quoting slip is found by Tim rather than by CI.
+lint-edge:
+    shellcheck deploy/edge/smoke-test.sh deploy/edge/laptop/setup-host.sh deploy/edge/laptop/seed.sh deploy/edge/laptop/files/trakrf-kiosk
+    shellcheck -x deploy/edge/cs463/*.sh
+
+test: test-ops test-release-guards test-db-init test-env-drift test-bootstrap test-commission test-preview-composition (frontend "test") (backend "test") (cli "test")
 
 build: (frontend "build") (backend "build") (cli "build")
 
@@ -119,6 +125,15 @@ gcp-auth *ARGS:
 psql *ARGS:
     @just ops psql "$@"
 
+# Read-only psql as `trakrf-readonly` (no exec needed, works for gcp-dev):
+# `just psql-ro preview`, `just psql-ro prod "SELECT count(*) FROM trakrf.organizations;"`
+psql-ro *ARGS:
+    @just ops psql-ro "$@"
+
+# Subscribe to the broker as `trakrf-readonly`: `just mqtt-sub prod`, or with a topic
+mqtt-sub *ARGS:
+    @just ops mqtt-sub "$@"
+
 # Follow backend logs: `just logs preview`, `just logs prod 1h`
 logs *ARGS:
     @just ops logs "$@"
@@ -132,6 +147,11 @@ test-ops:
 # tag decision. Pure bash, no registry or cluster needed.
 test-release-guards:
     @./scripts/test-release-guards.sh
+
+# The reader commissioning scripts' offline self-checks: no reader, no network.
+test-commission:
+    bash deploy/edge/cs463/test-lib.sh
+    cd deploy/edge/cs463 && python3 -B -m unittest -q test_factory_cleanup
 
 # The on-reader daemon (its own Go module) and its deploy scripts. Customer
 # readers keep whatever updater and rollback guard they were installed with, so
@@ -165,6 +185,12 @@ test-env-drift:
 # the real script against a stub toolchain in a temp dir — no network, no vite.
 test-bootstrap:
     @./scripts/test-bootstrap.sh
+
+# The rule deciding which open PRs' migrations may reach preview's shared
+# database, and the check that a rebuild did not drop migrations preview already
+# applied. Runs the real script against throwaway git repos — git only.
+test-preview-composition:
+    @./scripts/test-preview-composition.sh
 
 # ============================================================================
 # Full Stack Development

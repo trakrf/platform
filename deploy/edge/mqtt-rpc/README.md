@@ -81,6 +81,11 @@ python3. The reader must already be commissioned: golden CloudServer, the
 `trakrf` web user, and `READER_API_USER=trakrf` / `READER_API_PASS` in
 `/opt/trakrf/mqtt-rpcd.env`.
 
+[`../cs463/commission.sh`](../cs463/README.md) runs the steps below as `link`,
+`install`, `recover`, `release` and `recover_login`, and the commissioning
+before them. A CS203X also needs `READERD_MODEL=cs203x` in the env file, which
+its `seed` step writes.
+
 1. **Link:** `cat /sys/class/net/eth0/speed` on the reader reads `1000`. Anything
    less is a bad cable pair, not a bad port.
 2. **Install:** `./install.sh root@<reader>` from `main`. It installs the daemon,
@@ -96,7 +101,8 @@ python3. The reader must already be commissioned: golden CloudServer, the
    on this reader: GitHub download, signature check, broker round trip.
 5. **Operator path, once per site network:** `ssh recover@<reader>` with that
    password. It should report the release as already intact, then reboot the
-   reader cleanly. Wait for it to come back (2–7 min) and check
+   reader cleanly. Wait for it to come back (about 2 min to reads on a healthy
+   boot, about 10 if the vendor app wedges) and check
    `/opt/trakrf/update/recover.log`.
 6. **Before shipping:** `systemctl poweroff`, never a power pull.
 

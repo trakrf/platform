@@ -15,6 +15,7 @@ import type { ExportResult } from '@/types/export';
 import { getDateString, getTimestamp } from '@/utils/shareUtils';
 import {
   getFreshnessStatus,
+  isSeenToday,
   formatRelativeTime,
   formatDuration,
   formatTimestampForExport,
@@ -73,10 +74,7 @@ export function generateCurrentLocationsPDF(
   doc.text(`Total Assets: ${data.length}`, 14, 36);
 
   const liveCount = data.filter((d) => getFreshnessStatus(d.asset_last_seen) === 'live').length;
-  const todayCount = data.filter((d) => {
-    const status = getFreshnessStatus(d.asset_last_seen);
-    return status === 'live' || status === 'today';
-  }).length;
+  const todayCount = data.filter((d) => isSeenToday(d.asset_last_seen)).length;
   const staleCount = data.filter((d) => getFreshnessStatus(d.asset_last_seen) === 'stale').length;
 
   doc.text(`Live (< 15 min): ${liveCount}`, 14, 42);
@@ -177,10 +175,7 @@ export function generateCurrentLocationsExcel(
   XLSX.utils.book_append_sheet(wb, ws, 'Locations History');
 
   const liveCount = data.filter((d) => getFreshnessStatus(d.asset_last_seen) === 'live').length;
-  const todayCount = data.filter((d) => {
-    const status = getFreshnessStatus(d.asset_last_seen);
-    return status === 'live' || status === 'today';
-  }).length;
+  const todayCount = data.filter((d) => isSeenToday(d.asset_last_seen)).length;
   const staleCount = data.filter((d) => getFreshnessStatus(d.asset_last_seen) === 'stale').length;
 
   const summaryData = [

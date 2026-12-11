@@ -330,3 +330,62 @@ func TestGpoDefaultOnInvalidValuesError(t *testing.T) {
 		})
 	}
 }
+
+// The reader model decides which antenna the first profile arms and which
+// EventList file the vendor app keeps live. A CS203X has ports 3 (external) and
+// 4 (internal) and no port 1; the bench unit kept its events in EventListCS203X.
+func TestModel_DefaultsToCS463(t *testing.T) {
+	brokerEnv(t)
+	cfg, err := LoadConfig()
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	if cfg.DefaultAntenna != 1 {
+		t.Errorf("DefaultAntenna = %d, want 1 for a CS463", cfg.DefaultAntenna)
+	}
+	if got := readerModels["cs463"].eventListFile; got != "/opt/EmbeddedGlassFish/config/EventListCS463" {
+		t.Errorf("cs463 EventList file = %q", got)
+	}
+}
+
+func TestModel_CS203XArmsItsInternalAntenna(t *testing.T) {
+	brokerEnv(t)
+	t.Setenv("READERD_MODEL", "cs203x")
+	cfg, err := LoadConfig()
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	if cfg.DefaultAntenna != 4 {
+		t.Errorf("DefaultAntenna = %d, want 4 for a CS203X", cfg.DefaultAntenna)
+	}
+	if got := readerModels["cs203x"].eventListFile; got != "/opt/EmbeddedGlassFish/config/EventListCS203X" {
+		t.Errorf("cs203x EventList file = %q", got)
+	}
+}
+
+func TestModel_EventListFileStillOverridable(t *testing.T) {
+	directBrokerEnv(t)
+	t.Setenv("READERD_MODEL", "cs203x")
+	writeEventList(t, `[{"eventId":"Mine","enable":true}]`)
+	cfg, err := LoadConfig()
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	if cfg.EventID != "Mine" {
+		t.Errorf("EventID = %q, want the override file's enabled event", cfg.EventID)
+	}
+}
+
+func TestModel_UnknownIsRefused(t *testing.T) {
+	brokerEnv(t)
+	t.Setenv("READERD_MODEL", "cs999")
+	_, err := LoadConfig()
+	if err == nil {
+		t.Fatal("an unknown READERD_MODEL must stop the daemon, not fall back to a CS463")
+	}
+	for _, want := range []string{"cs999", "cs463", "cs203x"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q does not name %q", err, want)
+		}
+	}
+}

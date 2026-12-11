@@ -21,7 +21,12 @@ vi.mock('@/components/entitlement', () => ({
 
 const create = vi.fn();
 const subscribe = vi.fn();
-const hookState = { recipients: [] as NotificationRecipient[] };
+const hookState = {
+  recipients: [] as NotificationRecipient[],
+  subscriptions: [] as NotificationSubscription[],
+  subscriptionsLoading: false,
+  subscriptionsError: null as Error | null,
+};
 vi.mock('@/hooks/notifications', () => ({
   useNotificationRecipients: () => ({
     recipients: hookState.recipients,
@@ -29,6 +34,11 @@ vi.mock('@/hooks/notifications', () => ({
     error: null,
   }),
   useNotificationRecipientMutations: () => ({ create }),
+  useAssetSubscriptions: () => ({
+    subscriptions: hookState.subscriptions,
+    isLoading: hookState.subscriptionsLoading,
+    error: hookState.subscriptionsError,
+  }),
   useAssetSubscriptionMutations: () => ({ subscribe }),
 }));
 
@@ -73,8 +83,15 @@ function renderForm() {
 const checkbox = (channel: NotificationChannel) =>
   screen.getByTestId(`add-subscriber-channel-${channel}`) as HTMLInputElement;
 
+const consent = () => screen.getByTestId('add-subscriber-consent-checkbox') as HTMLInputElement;
+const consentBox = () => screen.getByTestId('add-subscriber-consent');
+const submitButton = () => screen.getByTestId('add-subscriber-submit') as HTMLButtonElement;
+
 describe('AddSubscriberForm', () => {
   beforeEach(() => {
+    hookState.subscriptions = [];
+    hookState.subscriptionsLoading = false;
+    hookState.subscriptionsError = null;
     hookState.recipients = [
       recipient(1, 'Ana', { email: 'ana@example.com' }),
       recipient(2, 'Ben', { email: 'ben@example.com', phone: '+15551234567' }),
@@ -97,6 +114,7 @@ describe('AddSubscriberForm', () => {
     fireEvent.change(screen.getByTestId('add-subscriber-contact-search'), { target: { value: 'ana' } });
     fireEvent.click(screen.getByTestId('add-subscriber-contact-1'));
     expect(checkbox('email')).toBeChecked();
+    fireEvent.click(consent());
     fireEvent.click(screen.getByTestId('add-subscriber-submit'));
 
     await waitFor(() => expect(onDone).toHaveBeenCalled());
@@ -137,6 +155,7 @@ describe('AddSubscriberForm', () => {
     fireEvent.change(screen.getByTestId('add-subscriber-phone-number'), { target: { value: '(555) 123-4567' } });
     expect(checkbox('email')).toBeChecked();
     expect(checkbox('sms')).toBeChecked();
+    fireEvent.click(consent());
     fireEvent.click(screen.getByTestId('add-subscriber-submit'));
 
     await waitFor(() => expect(onDone).toHaveBeenCalled());
@@ -156,6 +175,7 @@ describe('AddSubscriberForm', () => {
     fireEvent.click(screen.getByTestId('add-subscriber-mode-new'));
     fireEvent.change(screen.getByTestId('add-subscriber-name'), { target: { value: 'Dup' } });
     fireEvent.change(screen.getByTestId('add-subscriber-email'), { target: { value: 'ana@example.com' } });
+    fireEvent.click(consent());
     fireEvent.click(screen.getByTestId('add-subscriber-submit'));
 
     expect(await screen.findByText(/email already in use\./)).toBeInTheDocument();
@@ -177,6 +197,7 @@ describe('AddSubscriberForm', () => {
     fireEvent.change(screen.getByTestId('add-subscriber-email'), { target: { value: 'cleo@example.com' } });
     fireEvent.change(screen.getByTestId('add-subscriber-phone-code'), { target: { value: '+1' } });
     fireEvent.change(screen.getByTestId('add-subscriber-phone-number'), { target: { value: '5551234567' } });
+    fireEvent.click(consent());
     fireEvent.click(screen.getByTestId('add-subscriber-submit'));
 
     expect(await screen.findByText('SMS failed: SMS provider unavailable')).toBeInTheDocument();
@@ -216,6 +237,7 @@ describe('AddSubscriberForm', () => {
 
     fireEvent.click(screen.getByTestId('add-subscriber-contact-1'));
     expect(screen.queryByText('Choose a contact first')).not.toBeInTheDocument();
+    fireEvent.click(consent());
     expect(screen.getByTestId('add-subscriber-submit')).toBeEnabled();
   });
 
@@ -247,10 +269,227 @@ describe('AddSubscriberForm', () => {
     renderForm();
     fireEvent.click(screen.getByTestId('add-subscriber-mode-new'));
     fireEvent.change(screen.getByTestId('add-subscriber-email'), { target: { value: 'cleo@' } });
+    fireEvent.click(consent());
     fireEvent.click(screen.getByTestId('add-subscriber-submit'));
 
     expect(screen.getByText('Name is required')).toBeInTheDocument();
     expect(screen.getByText('Enter a valid email address')).toBeInTheDocument();
     expect(create).not.toHaveBeenCalled();
+  });
+
+  describe('existing subscribers', () => {
+    const radio = (id: number) => screen.getByTestId(`add-subscriber-contact-${id}`);
+    const off = (id: number, recipientId: number, channel: NotificationChannel) => ({
+      ...sub(id, recipientId, channel),
+      is_active: false,
+    });
+
+    it('cannot pick someone subscribed on every channel they have', () => {
+      hookState.subscriptions = [sub(10, 1, 'email'), sub(11, 2, 'email'), sub(12, 2, 'sms')];
+      renderForm();
+
+      expect(radio(1)).toBeDisabled();
+      expect(radio(2)).toBeDisabled();
+      expect(screen.getAllByText('Already subscribed')).toHaveLength(2);
+    });
+
+    it('offers only the channel they are not on yet', async () => {
+      hookState.subscriptions = [sub(11, 2, 'email')];
+      subscribe.mockResolvedValue({ succeeded: [sub(12, 2, 'sms')], failed: [] });
+      renderForm();
+      fireEvent.click(radio(2));
+
+      expect(checkbox('email')).toBeDisabled();
+      expect(checkbox('email')).not.toBeChecked();
+      expect(screen.getByText('Already subscribed')).toBeInTheDocument();
+      expect(consentBox()).toHaveTextContent('recurring automated SMS alerts');
+
+      fireEvent.click(consent());
+      fireEvent.click(submitButton());
+      await waitFor(() => expect(onDone).toHaveBeenCalled());
+      expect(subscribe).toHaveBeenCalledWith({ recipientId: 2, channels: ['sms'] });
+    });
+
+    it('does not turn switched-off alerts back on', () => {
+      hookState.subscriptions = [off(10, 1, 'email'), off(11, 2, 'email')];
+      renderForm();
+
+      expect(radio(1)).toBeDisabled();
+      expect(screen.getByText('Alerts off')).toBeInTheDocument();
+
+      fireEvent.click(radio(2));
+      expect(checkbox('email')).toBeDisabled();
+      expect(checkbox('sms')).toBeChecked();
+      expect(screen.getByText(/Turn them back on in the list below/)).toBeInTheDocument();
+    });
+
+    it('offers no one until the current subscribers are known', () => {
+      hookState.subscriptionsLoading = true;
+      const { unmount } = renderForm();
+      expect(screen.queryByRole('radio')).not.toBeInTheDocument();
+      expect(screen.getByText('Loading contacts…')).toBeInTheDocument();
+      unmount();
+
+      hookState.subscriptionsLoading = false;
+      hookState.subscriptionsError = new Error('down');
+      renderForm();
+      expect(screen.queryByRole('radio')).not.toBeInTheDocument();
+      expect(screen.getByText(/Could not load who is already subscribed/)).toBeInTheDocument();
+    });
+  });
+
+  describe('consent', () => {
+    const pickAna = () => fireEvent.click(screen.getByTestId('add-subscriber-contact-1'));
+    const pickBen = () => fireEvent.click(screen.getByTestId('add-subscriber-contact-2'));
+    const type = (field: string, value: string) =>
+      fireEvent.change(screen.getByTestId(`add-subscriber-${field}`), { target: { value } });
+    const submitForm = () => fireEvent.submit(screen.getByTestId('add-subscriber-form'));
+
+    it('names only email when only email is chosen', () => {
+      renderForm();
+      pickAna();
+
+      expect(consent()).not.toBeChecked();
+      expect(consentBox()).toHaveTextContent(
+        'I confirm Ana has agreed to receive automated email alerts from TrakRF about Forklift 3 at ana@example.com.'
+      );
+      expect(consentBox()).toHaveTextContent('when the asset changes location or triggers an alarm');
+      expect(consentBox()).toHaveTextContent('To opt out, they can ask your organization');
+      expect(consentBox()).not.toHaveTextContent(/SMS|STOP|data rates/);
+    });
+
+    it('names only SMS, with the carrier disclosures, when only SMS is chosen', () => {
+      renderForm();
+      pickBen();
+      fireEvent.click(checkbox('email'));
+
+      expect(consentBox()).toHaveTextContent(
+        'I confirm Ben has agreed to receive recurring automated SMS alerts from TrakRF about Forklift 3 at +15551234567.'
+      );
+      expect(consentBox()).toHaveTextContent(
+        'Consent is not a condition of purchase. Message frequency varies. Message and data rates may apply. Reply HELP for help or STOP to opt out.'
+      );
+      expect(consentBox()).not.toHaveTextContent(/email/i);
+    });
+
+    it('covers email and SMS in one box when both are chosen', () => {
+      renderForm();
+      pickBen();
+
+      expect(screen.getAllByTestId('add-subscriber-consent-checkbox')).toHaveLength(1);
+      expect(consentBox()).toHaveTextContent(
+        'I confirm Ben has agreed to receive recurring automated email and SMS alerts from TrakRF about Forklift 3 at ben@example.com and +15551234567.'
+      );
+      expect(consentBox()).toHaveTextContent('Message and data rates may apply.');
+      expect(consentBox()).toHaveTextContent('Reply HELP for help or STOP to opt out of texts.');
+      expect(consentBox()).toHaveTextContent('To opt out of emails, they can ask your organization');
+    });
+
+    it('links the terms and the privacy policy', () => {
+      renderForm();
+
+      expect(screen.getByRole('link', { name: 'Terms and Conditions' })).toHaveAttribute(
+        'href',
+        'https://docs.trakrf.id/terms'
+      );
+      expect(screen.getByRole('link', { name: 'Privacy Policy' })).toHaveAttribute(
+        'href',
+        'https://docs.trakrf.id/privacy'
+      );
+    });
+
+    it('is shown but inactive until a channel is chosen', () => {
+      renderForm();
+      expect(consentBox()).toHaveTextContent('I confirm this contact has agreed');
+      expect(consentBox()).toHaveTextContent('email and SMS alerts');
+      expect(consent()).toBeDisabled();
+
+      pickAna();
+      expect(consent()).toBeEnabled();
+      fireEvent.click(checkbox('email'));
+      expect(consent()).toBeDisabled();
+      expect(screen.getByText(/Choose Email or SMS above/)).toBeInTheDocument();
+    });
+
+    it('blocks Subscribe until ticked, then subscribes both channels', async () => {
+      subscribe.mockResolvedValue({ succeeded: [sub(11, 2, 'email'), sub(12, 2, 'sms')], failed: [] });
+      renderForm();
+      pickBen();
+      expect(submitButton()).toBeDisabled();
+
+      fireEvent.click(consent());
+      expect(submitButton()).toBeEnabled();
+      fireEvent.click(submitButton());
+      await waitFor(() => expect(onDone).toHaveBeenCalled());
+      expect(subscribe).toHaveBeenCalledWith({ recipientId: 2, channels: ['email', 'sms'] });
+    });
+
+    it('shows an error, and sends nothing, when submitted directly without consent', () => {
+      renderForm();
+      pickBen();
+      submitForm();
+
+      expect(subscribe).not.toHaveBeenCalled();
+      expect(screen.getByTestId('add-subscriber-consent-error')).toHaveTextContent(
+        'Confirm the contact agreed to email and SMS alerts to continue.'
+      );
+      expect(consent()).toHaveAttribute('aria-invalid', 'true');
+
+      fireEvent.click(consent());
+      expect(screen.queryByTestId('add-subscriber-consent-error')).not.toBeInTheDocument();
+      expect(consent()).toHaveAttribute('aria-invalid', 'false');
+    });
+
+    it('does not create a new contact when submitted without consent', () => {
+      renderForm();
+      fireEvent.click(screen.getByTestId('add-subscriber-mode-new'));
+      type('name', 'Dee');
+      type('email', 'dee@example.com');
+      submitForm();
+
+      expect(create).not.toHaveBeenCalled();
+      expect(subscribe).not.toHaveBeenCalled();
+    });
+
+    it('clears when a channel is unticked or ticked', () => {
+      renderForm();
+      pickBen();
+      fireEvent.click(consent());
+      fireEvent.click(checkbox('sms'));
+      expect(consent()).not.toBeChecked();
+
+      fireEvent.click(consent());
+      fireEvent.click(checkbox('sms'));
+      expect(consent()).not.toBeChecked();
+    });
+
+    it('clears when a different contact is picked', () => {
+      renderForm();
+      pickAna();
+      fireEvent.click(consent());
+      pickBen();
+
+      expect(consent()).not.toBeChecked();
+      expect(consentBox()).toHaveTextContent('I confirm Ben has agreed');
+    });
+
+    it('follows the details typed for a new contact and clears when they change', () => {
+      renderForm();
+      fireEvent.click(screen.getByTestId('add-subscriber-mode-new'));
+      type('name', 'Dee');
+      type('email', 'dee@example.com');
+      expect(consentBox()).toHaveTextContent('automated email alerts from TrakRF about Forklift 3 at dee@example.com.');
+      fireEvent.click(consent());
+
+      type('phone-number', '5551112222');
+      expect(consent()).not.toBeChecked();
+      expect(consentBox()).toHaveTextContent('at dee@example.com and the number provided.');
+      type('phone-code', '+1');
+      expect(consentBox()).toHaveTextContent('at dee@example.com and +15551112222.');
+
+      fireEvent.click(consent());
+      type('email', 'dan@example.com');
+      expect(consent()).not.toBeChecked();
+    });
   });
 });

@@ -177,6 +177,8 @@ export interface ReaderSoftware {
   /** Null for a daemon too old to report its version. */
   daemon: DaemonInfo | null;
   supports_update: boolean;
+  supports_reboot: boolean;
+  supports_shutdown: boolean;
 }
 
 export interface ReaderSoftwareResponse {
@@ -185,6 +187,14 @@ export interface ReaderSoftwareResponse {
 
 export interface StartReaderUpdateResponse {
   data: { accepted: boolean; from: string; to: string };
+}
+
+/** A clean reboot, or a clean power-off that needs someone on site to undo. */
+export type ReaderPowerAction = 'reboot' | 'shutdown';
+
+export interface ReaderPowerResponse {
+  /** The reader acknowledged; it acts in_ms later and goes offline. */
+  data: { action: ReaderPowerAction; in_ms: number };
 }
 
 /** One antenna's enablement + transmit power. antenna is 1-based. */

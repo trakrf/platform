@@ -4,13 +4,17 @@ import (
 	"context"
 	"errors"
 	"os"
+	"sync"
 	"time"
 
 	mqtt "github.com/eclipse/paho.mqtt.golang"
 	"github.com/rs/zerolog"
 
+	"github.com/trakrf/platform/backend/internal/actor"
+	"github.com/trakrf/platform/backend/internal/arbitration"
 	"github.com/trakrf/platform/backend/internal/detection"
 	"github.com/trakrf/platform/backend/internal/models/scanread"
+	"github.com/trakrf/platform/backend/internal/presence"
 	"github.com/trakrf/platform/backend/internal/services/topicroute"
 	"github.com/trakrf/platform/backend/internal/storage"
 )
@@ -32,26 +36,48 @@ type ReadPublisher interface {
 	Publish(orgID int, topic string, reads []scanread.Read)
 }
 
-// scanStore is the storage surface handleMessage needs; *storage.Storage
+// LiveObserver receives every committed scan for the live tier of the presence
+// layer (ADR 0028). Observe must not block: it is called on the ingest path,
+// after commit. *presence.Engine satisfies it.
+type LiveObserver interface {
+	Observe(presence.Observation)
+}
+
+// scanStore is the storage surface the pipeline needs; *storage.Storage
 // satisfies it. Narrowed so unit tests can drive a message without a database.
 type scanStore interface {
 	InsertRawTagScan(ctx context.Context, topic string, payload []byte) (int64, error)
 	ResolveScanTopic(ctx context.Context, topic string) (storage.ScanRoute, bool, error)
 	PersistReads(ctx context.Context, orgID, scanDeviceID int, tagScanID int64, receivedAt time.Time, reads []scanread.Read) (storage.PersistResult, error)
 	PersistReadsDetect(ctx context.Context, orgID, scanDeviceID int, tagScanID int64, receivedAt time.Time, reads []scanread.Read, detect storage.DetectFunc) (storage.PersistResult, error)
+	PersistReadsArbitrated(ctx context.Context, orgID, scanDeviceID int, tagScanID int64, receivedAt time.Time, reads []scanread.Read, arbitrate storage.ArbitrateFunc, detect storage.DetectFunc) (storage.PersistResult, error)
 }
 
 // Subscriber consumes MQTT reads and derives asset_scans (TRA-900). It is the
 // observable replacement for the silent process_tag_scans trigger.
+//
+// Each org's messages run on that org's actor, in arrival order, so one slow
+// org never delays another's (ADR 0028). The paho handler only routes and
+// enqueues; it never takes a database connection, which is what lets paho's
+// OrderMatters stay at its default without serialising every org.
 type Subscriber struct {
-	cfg      Config
-	store    scanStore
-	registry *topicroute.Registry // routing map + subscription set (TRA-922)
-	eval     ReadEvaluator        // optional; nil disables post-commit evaluation
-	feed     ReadPublisher        // optional; nil disables live-feed fan-out
-	detector *detection.Pipeline  // optional; nil disables in-transaction detection
-	log      zerolog.Logger
-	client   mqtt.Client
+	cfg       Config
+	store     scanStore
+	registry  *topicroute.Registry // routing map + subscription set (TRA-922)
+	eval      ReadEvaluator        // optional; nil disables post-commit evaluation
+	feed      ReadPublisher        // optional; nil disables live-feed fan-out
+	newStages func() Stages        // optional; nil runs no detector and no arbiter
+	arbCfg    arbitration.Config   // which device types the arbiter decides for
+	live      LiveObserver         // optional; nil disables the live tier
+	mailbox   int                  // each mailbox's capacity; 0 means defaultMailbox
+	maxLag    time.Duration        // oldest a message may be at dequeue; 0 means defaultMaxLag
+	log       zerolog.Logger
+	client    mqtt.Client
+
+	mu       sync.Mutex
+	orgs     map[int]*orgPipeline
+	fallback *actor.Actor[message] // registry misses: audit, then resolve
+	stopped  bool
 }
 
 // NewSubscriber builds a subscriber. It does not connect; call Start. eval and
@@ -64,9 +90,20 @@ func NewSubscriber(cfg Config, store *storage.Storage, registry *topicroute.Regi
 	return s
 }
 
-// SetDetector runs d inside each scan's transaction. Call it before Start: the
-// message handler reads it without a lock.
-func (s *Subscriber) SetDetector(d *detection.Pipeline) { s.detector = d }
+// SetStages builds each org's stateful stages, once, when its actor starts:
+// the detector runs inside each scan's transaction, and the arbiter stores the
+// location it decides, not the reporting device's, for messages from the
+// device types arbCfg enables. Call it before Start. Their state is in-memory,
+// which is safe because the backend runs a single ingest consumer (one
+// replica; a second would also double-write asset_scans until shared
+// subscriptions land, TRA-907).
+func (s *Subscriber) SetStages(newStages func() Stages, arbCfg arbitration.Config) {
+	s.newStages, s.arbCfg = newStages, arbCfg
+}
+
+// SetPresence hands every committed scan to p, the live tier. Call it before
+// Start.
+func (s *Subscriber) SetPresence(p LiveObserver) { s.live = p }
 
 // Subscribe adds a single topic to the live broker subscription (TRA-922).
 // Called by the registry when a scan device is created/updated. While
@@ -98,8 +135,8 @@ func (s *Subscriber) Unsubscribe(topic string) {
 // Start begins connecting in the background and returns immediately — it never
 // blocks server startup on broker availability. ConnectRetry + AutoReconnect
 // keep the client trying until the broker is reachable, then OnConnect
-// (re)subscribes; every state change is logged. Message handling runs on paho's
-// goroutines until Stop.
+// (re)subscribes; every state change is logged. Messages run on the org actors
+// until Stop.
 func (s *Subscriber) Start() error {
 	clientID := s.cfg.ClientID
 	if host, _ := os.Hostname(); host != "" {
@@ -147,58 +184,99 @@ func (s *Subscriber) Start() error {
 	return nil
 }
 
-// Stop disconnects the client (idempotent).
+// Stop disconnects the client, then stops every actor, dropping what is
+// queued: reads are QoS 0, and nothing replays them. Idempotent.
 func (s *Subscriber) Stop() {
 	if s.client != nil && s.client.IsConnected() {
 		s.client.Disconnect(250)
 		s.log.Info().Msg("mqtt subscriber disconnected")
 	}
+	s.stopActors()
 }
 
-// handleMessage is the per-message pipeline. It recovers from panics so one bad
-// payload never kills ingestion, and it logs/metrics every outcome (no silent
-// swallow, unlike the old trigger).
+// handleMessage routes a message to its org's actor. It runs on paho's one
+// ordered goroutine for every org, so it must never block: no database, no
+// waiting on a full mailbox. A topic the registry does not know goes to the
+// fallback, which can afford the database lookup.
 func (s *Subscriber) handleMessage(_ mqtt.Client, m mqtt.Message) {
-	defer func() {
-		if r := recover(); r != nil {
-			s.log.Error().Interface("panic", r).Str("topic", m.Topic()).Msg("recovered from panic in handler")
-			metricMessages.WithLabelValues("panic").Inc()
-		}
-	}()
+	metricMessages.WithLabelValues("received").Inc()
+	// Server time wins over reader timeStampOfRead, and it is the arrival time:
+	// time spent queued must not shift what the reads are judged at.
+	msg := message{topic: m.Topic(), payload: m.Payload(), receivedAt: time.Now()}
+	// A registry miss detours through the fallback before reaching its org, so a
+	// later message for that org which hits the registry can overtake it. Misses
+	// only happen in the Subscribe/registry race, so this is accepted.
+	if route, ok := s.registry.Lookup(msg.topic); ok {
+		s.enqueue(job{message: msg, route: route})
+		return
+	}
+	if fb := s.fallbackActor(); fb != nil {
+		fb.Submit(msg)
+	}
+}
 
+// recoverMessage keeps one bad payload from killing the actor running it.
+func (s *Subscriber) recoverMessage(topic string) {
+	if r := recover(); r != nil {
+		s.log.Error().Interface("panic", r).Str("topic", topic).Msg("recovered from panic in handler")
+		metricMessages.WithLabelValues("panic").Inc()
+	}
+}
+
+// audit appends the message to the audit log, which gives every derived row
+// its tag_scan_id provenance.
+func (s *Subscriber) audit(ctx context.Context, m message) (int64, bool) {
+	tagScanID, err := s.store.InsertRawTagScan(ctx, m.topic, m.payload)
+	if err != nil {
+		s.log.Error().Err(err).Str("topic", m.topic).Msg("audit insert failed")
+		metricMessages.WithLabelValues("audit_error").Inc()
+		return 0, false
+	}
+	return tagScanID, true
+}
+
+// resolve routes a message the registry missed, on the fallback actor. A miss
+// should not normally happen — we only receive topics we subscribed to — so
+// resolve_scan_topic (SECURITY DEFINER) covers any Subscribe/registry race.
+// The audit row is written first either way, so an unregistered topic is kept.
+func (s *Subscriber) resolve(m message) (job, bool) {
+	defer s.recoverMessage(m.topic)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	topic, payload := m.Topic(), m.Payload()
-	receivedAt := time.Now() // server time wins over reader timeStampOfRead
-	metricMessages.WithLabelValues("received").Inc()
-
-	// 1. Always append to the audit log first (gives us tag_scan_id provenance).
-	tagScanID, err := s.store.InsertRawTagScan(ctx, topic, payload)
-	if err != nil {
-		s.log.Error().Err(err).Str("topic", topic).Msg("audit insert failed")
-		metricMessages.WithLabelValues("audit_error").Inc()
-		return
+	tagScanID, ok := s.audit(ctx, m)
+	if !ok {
+		return job{}, false
 	}
-
-	// 2. Route topic -> org/device. Primary path is the in-memory registry (the
-	// same set we subscribe to). A miss should not normally happen — we only
-	// receive topics we subscribed to — so fall back to resolve_scan_topic
-	// (SECURITY DEFINER) defensively, covering any Subscribe/registry race.
-	route, found := s.registry.Lookup(topic)
+	route, found, err := s.store.ResolveScanTopic(ctx, m.topic)
+	if err != nil {
+		s.log.Error().Err(err).Str("topic", m.topic).Msg("topic resolution failed")
+		metricMessages.WithLabelValues("resolve_error").Inc()
+		return job{}, false
+	}
 	if !found {
-		var err error
-		route, found, err = s.store.ResolveScanTopic(ctx, topic)
-		if err != nil {
-			s.log.Error().Err(err).Str("topic", topic).Msg("topic resolution failed")
-			metricMessages.WithLabelValues("resolve_error").Inc()
+		s.log.Debug().Str("topic", m.topic).Msg("unregistered topic; audit kept, no derivation")
+		metricMessages.WithLabelValues("unregistered_topic").Inc()
+		return job{}, false
+	}
+	return job{message: m, route: route, tagScanID: tagScanID}, true
+}
+
+// derive is the per-message pipeline, on the org's actor with that org's
+// stages. It logs/metrics every outcome (no silent swallow, unlike the old
+// trigger).
+func (s *Subscriber) derive(st Stages, j job) {
+	defer s.recoverMessage(j.topic)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	topic, payload, route, receivedAt, tagScanID := j.topic, j.payload, j.route, j.receivedAt, j.tagScanID
+	// 1–2. A registry hit is audited here; the fallback audited and routed a miss.
+	if tagScanID == 0 {
+		var ok bool
+		if tagScanID, ok = s.audit(ctx, j.message); !ok {
 			return
 		}
-	}
-	if !found {
-		s.log.Debug().Str("topic", topic).Msg("unregistered topic; audit kept, no derivation")
-		metricMessages.WithLabelValues("unregistered_topic").Inc()
-		return
 	}
 
 	// 3. Parse by registered device type.
@@ -225,7 +303,7 @@ func (s *Subscriber) handleMessage(_ mqtt.Client, m mqtt.Message) {
 
 	// 4. Derive asset_scans under org context (RLS-correct), with detection in the
 	// same transaction.
-	res, err := s.persist(ctx, route, tagScanID, receivedAt, reads)
+	res, err := s.persist(ctx, st, route, tagScanID, receivedAt, reads)
 	if err != nil {
 		// The raw message is already durable in tag_scans (audit row above), so a
 		// transient failure here loses only the derivation, which is reproducible
@@ -235,6 +313,7 @@ func (s *Subscriber) handleMessage(_ mqtt.Client, m mqtt.Message) {
 		return
 	}
 	metricAssetScansInserted.Add(float64(res.Inserted))
+	metricAssetScansUpdated.Add(float64(res.Updated))
 	for reason, n := range res.Dropped {
 		metricReadsDropped.WithLabelValues(reason).Add(float64(n))
 	}
@@ -252,11 +331,18 @@ func (s *Subscriber) handleMessage(_ mqtt.Client, m mqtt.Message) {
 // persist derives the message's asset_scans. With a detector, its stages write
 // inside the same transaction, and the outcome is reported to them before persist
 // returns: outputs drive here, after commit and before post-commit evaluation.
-func (s *Subscriber) persist(ctx context.Context, route storage.ScanRoute, tagScanID int64, receivedAt time.Time, reads []scanread.Read) (storage.PersistResult, error) {
-	if s.detector == nil {
-		return s.store.PersistReads(ctx, route.OrgID, route.ScanDeviceID, tagScanID, receivedAt, reads)
+func (s *Subscriber) persist(ctx context.Context, st Stages, route storage.ScanRoute, tagScanID int64, receivedAt time.Time, reads []scanread.Read) (storage.PersistResult, error) {
+	if st.Arbiter != nil && s.arbCfg.Enabled(route.DeviceType) {
+		return s.persistArbitrated(ctx, st, route, tagScanID, receivedAt, reads)
 	}
-	run := s.detector.Begin()
+	if st.Detector == nil {
+		res, err := s.store.PersistReads(ctx, route.OrgID, route.ScanDeviceID, tagScanID, receivedAt, reads)
+		if err == nil {
+			s.observe(route, receivedAt, res, nil)
+		}
+		return res, err
+	}
+	run := st.Detector.Begin()
 	// A deferred check, so a panic that escapes the scan transaction still reports
 	// the rollback. committed is set before Committed runs: a panic in a drive must
 	// not undo a scan that did commit.
@@ -272,7 +358,78 @@ func (s *Subscriber) persist(ctx context.Context, route storage.ScanRoute, tagSc
 	}
 	committed = true
 	run.Committed()
+	s.observe(route, receivedAt, res, nil)
 	return res, nil
+}
+
+// persistArbitrated is persist for an arbitrated device type. The arbiter's
+// decision commits only with the scan; detection, when configured, runs in the
+// same transaction exactly as on the ordinary path.
+func (s *Subscriber) persistArbitrated(ctx context.Context, st Stages, route storage.ScanRoute, tagScanID int64, receivedAt time.Time, reads []scanread.Read) (storage.PersistResult, error) {
+	arb := st.Arbiter.Begin(route.DeviceType)
+	var detect storage.DetectFunc
+	var run *detection.Run
+	if st.Detector != nil {
+		run = st.Detector.Begin()
+		detect = run.Detect
+	}
+	committed := false
+	defer func() {
+		if !committed && run != nil {
+			run.RolledBack()
+		}
+	}()
+	res, err := s.store.PersistReadsArbitrated(ctx, route.OrgID, route.ScanDeviceID, tagScanID, receivedAt, reads, arb.Arbitrate, detect)
+	if err != nil {
+		return res, err
+	}
+	committed = true
+	arb.Committed()
+	if run != nil {
+		run.Committed()
+	}
+	s.observe(route, receivedAt, res, arb)
+	return res, nil
+}
+
+// observe hands a committed scan to the live tier. Never call it for a scan
+// that rolled back: the live tier would run ahead of the database.
+func (s *Subscriber) observe(route storage.ScanRoute, receivedAt time.Time, res storage.PersistResult, arb *arbitration.Run) {
+	if s.live == nil || len(res.Resolved) == 0 {
+		return
+	}
+	s.live.Observe(observation(route, receivedAt, res, arb))
+}
+
+// observation is what the live tier sees of a committed scan. For an
+// arbitrated scan, the live room and stored room are the arbiter's; otherwise
+// each read passes through and a stored read names the stored room.
+func observation(route storage.ScanRoute, receivedAt time.Time, res storage.PersistResult, arb *arbitration.Run) presence.Observation {
+	o := presence.Observation{
+		OrgID:      route.OrgID,
+		DeviceType: route.DeviceType,
+		ReceivedAt: receivedAt,
+		Reads:      make([]presence.ObservedRead, 0, len(res.Resolved)),
+	}
+	if arb != nil {
+		o.Live, o.Stored = arb.Live(), arb.Stored()
+	} else {
+		o.Stored = map[int]int{}
+	}
+	for _, rd := range res.Resolved {
+		o.Reads = append(o.Reads, presence.ObservedRead{
+			AssetID:     rd.AssetID,
+			ScanPointID: rd.ScanPointID,
+			LocationID:  rd.LocationID,
+			RSSI:        rd.RSSI,
+			ReaderAt:    rd.ReaderTimestamp,
+			ScanPoint:   presence.ParseOverrides(rd.PresenceTuning),
+		})
+		if arb == nil && rd.Stored && rd.LocationID != nil {
+			o.Stored[rd.AssetID] = *rd.LocationID
+		}
+	}
+	return o
 }
 
 // logMessageProcessed emits the per-message processing summary. It is Debug, not

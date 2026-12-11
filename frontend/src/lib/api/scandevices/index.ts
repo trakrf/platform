@@ -21,6 +21,8 @@ import type {
   SetReaderConfigResponse,
   ReaderSoftwareResponse,
   StartReaderUpdateResponse,
+  ReaderPowerAction,
+  ReaderPowerResponse,
 } from '@/types/scandevices';
 
 /**
@@ -135,6 +137,19 @@ export const scanDevicesApi = {
     apiClient.post<StartReaderUpdateResponse>(
       `/scan-devices/${id}/reader-software/update`,
       { version },
+      { headers: { 'Content-Type': 'application/json' } }
+    ),
+
+  /**
+   * Cleanly reboot or power off a fixed reader. 202 once the reader has
+   * acknowledged; 409 with the reason if it refused (already going down, or an
+   * update is under way).
+   * POST /api/v1/scan-devices/:id/reader-power
+   */
+  readerPower: (id: number, action: ReaderPowerAction) =>
+    apiClient.post<ReaderPowerResponse>(
+      `/scan-devices/${id}/reader-power`,
+      { action },
       { headers: { 'Content-Type': 'application/json' } }
     ),
 };

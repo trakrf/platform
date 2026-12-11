@@ -197,6 +197,10 @@ export function resolveModeForTab(
 ): ReaderModeType {
   if (tab === 'scan' && scanTabMode === 'barcode') return ReaderMode.BARCODE;
   if (tab === 'kits' && kitsScanMode === 'barcode') return ReaderMode.BARCODE;
+  // Camera mode reads through the camera, so a connected reader sits idle
+  // rather than running an RFID round nobody is looking at (TRA-1333).
+  if (tab === 'scan' && scanTabMode === 'camera') return ReaderMode.IDLE;
+  if (tab === 'kits' && kitsScanMode === 'camera') return ReaderMode.IDLE;
   if (tab === 'locate' && !locateHasTarget) return ReaderMode.BARCODE;
   return TAB_TO_MODE[tab] || ReaderMode.IDLE;
 }

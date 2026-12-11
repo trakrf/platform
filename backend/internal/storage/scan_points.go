@@ -210,11 +210,20 @@ func (s *Storage) DeleteScanPoint(ctx context.Context, orgID, id int) (bool, err
 // ScanDeviceLocationIDsTx returns the distinct locations of a device's live scan
 // points, on a caller's transaction that already carries the org context.
 // Soft-deleted scan points and scan points with no location are left out.
+//
+// GROUP BY, never SELECT DISTINCT: TimescaleDB plans SkipScan for a DISTINCT
+// on plain tables too, and on 2.18 (prod and preview) it aborts with
+// "unsupported subplan type for SkipScan: Result" (XX000) once the RLS policy
+// qual is planned under it — the crossing stage failed on every scan (TRA-1411).
+// It does not reproduce on 2.26, and SET LOCAL enable_skipscan = off would
+// outlive this statement on the caller's ingest transaction. Same class as
+// TRA-1021.
 func (s *Storage) ScanDeviceLocationIDsTx(ctx context.Context, tx pgx.Tx, orgID, scanDeviceID int) ([]int, error) {
 	rows, err := tx.Query(ctx,
-		`SELECT DISTINCT location_id
+		`SELECT location_id
 		 FROM trakrf.scan_points
 		 WHERE org_id = $1 AND scan_device_id = $2 AND deleted_at IS NULL AND location_id IS NOT NULL
+		 GROUP BY location_id
 		 ORDER BY location_id`, orgID, scanDeviceID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to list scan device locations: %w", err)

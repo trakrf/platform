@@ -144,6 +144,45 @@ using AC adaptor, please remember to screw tight"*), **or** PoE+ 802.3at from a
 30 W port. Both appear on the unit's label. The manual gives no DC input voltage
 range.
 
+## The CS203X
+
+The same user manual covers it (§4.3, §5.1.3, §5.2.2, §7.2): an integrated
+reader with one internal antenna and one external port, Ethernet only, IP68,
+PoE+ or 12 V DC, the same factory address. It runs the same vendor software as
+the CS463. What a bench unit showed (web application 1.4.92, RFID firmware
+2.6.47; the CS463s here run 1.3.23 and 2.6.38):
+
+- **The antennas are ports 3 (external) and 4 (internal).** There is no port 1.
+  The factory event is described as "Internal Antenna (Port 4)".
+- **`getReaderStatus` names the model** (`<Model name="CS203X-2 "/>`, and
+  `CS463-2` on a CS463) and the serial number, with no session.
+- **The vendor app keeps one config file per model and reads its own.**
+  `/opt/EmbeddedGlassFish/config/` holds `EventListCS463`, `EventListCS203X` and
+  more, with the same split for `OperationProfile`, `Trigger` and
+  `ResultantAction`. On the CS203X the live ones are the `…CS203X` files.
+- **The Default Event is armed at the factory**, reading port 4 and publishing
+  nowhere. A factory CS463 has no event armed.
+- **More factory entities publish**: a UDP and an internal HTTP server, and a GPI
+  interrupt notification that must be deleted before its server will go.
+- **The vendor app stops `systemd-journald` when it starts** (about a minute
+  after boot) and logs through `syslogd` to `/var/log`. A service's stdout then
+  goes nowhere: `journalctl -u mqtt-rpcd` is empty. The daemon also showed one
+  systemd restart after each of two boots; the cause was not established. The
+  app's own log is `GlassFishServer.log`; `CS463System.log` gets
+  only its start-up lines.
+- **`setOperProfile` over `/API` enables the antenna it is given**, which it
+  does not on 1.3.23. The web form the daemon uses instead (`OperationProfileDetail`)
+  enables the antenna and then throws a `NullPointerException`, leaving power
+  unchanged. Dwell reads back as 2000 ms on the ports the form touched.
+- **All four GPO ports are acknowledged** by `directIOOutput`, and the same four
+  kernel GPIO lines are exported as on a CS463.
+- **The vendor app connects to the broker with its first read**, not at boot.
+- It wedged on one boot of eight, and the daemon cleared it in about ten minutes.
+
+The vendor's factory-default tool, for either model, rewrites the filesystem
+from the recovery partition over the debug serial port:
+<https://github.com/cslrfid/CSL-Factory-Default>.
+
 ## Operational: the post-power-cycle wedge
 
 Seen on cs463-212, 2026-07-25. **A power cycle can leave the reader with a fully
@@ -165,17 +204,23 @@ The boot itself was unhealthy in ways nothing surfaced: the RTC started at
 **2019-04-12**, and the daemon logged `crypto/rand: blocked for 60 seconds
 waiting to read random data from the kernel`.
 
-**Recovery:**
+**Recovery:** mqtt-rpcd now does this itself ("Reader-API health and wedge
+recovery" in `mqtt-rpc/README.md`): it probes `/API` on content, restarts the
+vendor app after 6 minutes, reboots if that fails, and re-runs its golden-config
+reconcile once `/API` is healthy, so the daemon needs no restart. By hand, on a
+reader with no daemon yet:
 
-1. `systemctl restart embeddedglassfish`
+1. `systemctl reboot`. Or restart the app the way the daemon does:
+   `systemctl stop embeddedglassfish`, kill whatever is still listed in
+   `/sys/fs/cgroup/systemd/system.slice/embeddedglassfish.service/cgroup.procs`,
+   then `systemctl start embeddedglassfish`. **`systemctl restart` alone is not
+   a restart on this image:** the vendor stop script can leave the old java
+   running, and a second one starts beside it.
 2. Wait for `/API` to *actually answer* — roughly two minutes. **systemd "active"
    is not "serving"**, which is the whole trap.
-3. `systemctl restart mqtt-rpcd`, so its golden-config reconcile runs against a
-   healthy API rather than failing on a 502 and never retrying.
 
-Tracked as TRA-1041 (content-validating health probe + reconcile retry). The
-durable lesson: **assert on returned content, never on HTTP status or systemd
-state.**
+The durable lesson: **assert on returned content, never on HTTP status or
+systemd state.**
 
 **Fetching the manual** (21 MB, not checked in):
 
