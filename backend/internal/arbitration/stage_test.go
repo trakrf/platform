@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	dto "github.com/prometheus/client_model/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -157,4 +158,23 @@ func TestStageSeedLookupErrorFailsTheScan(t *testing.T) {
 		OrgID: org, ReceivedAt: recv, Reads: []storage.ResolvedRead{resolved(spA, locA, -50)},
 	})
 	require.Error(t, err)
+}
+
+// Each org's actor has its own stage, so the asset gauge is their sum.
+func TestAssetGaugeSumsEveryStage(t *testing.T) {
+	m := &dto.Metric{}
+	gauge := func() float64 {
+		require.NoError(t, metricAssets.Write(m))
+		return m.GetGauge().GetValue()
+	}
+	before := gauge()
+	for range 2 {
+		run := NewStage(New(testConfig()), &fakeSeedStore{}).Begin(scandevice.DeviceTypeGLS10)
+		_, err := run.Arbitrate(context.Background(), scanTx{}, storage.ArbitrateInput{
+			OrgID: org, ReceivedAt: recv, Reads: []storage.ResolvedRead{resolved(spA, locA, -50)},
+		})
+		require.NoError(t, err)
+		run.Committed()
+	}
+	assert.Equal(t, 2.0, gauge()-before)
 }

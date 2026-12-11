@@ -62,6 +62,8 @@ func ClassifyOutcome(err error) DeliveryOutcome {
 			return DeliveryPermanentFailure
 		case ErrorTransient, ErrorOutcomeUnknown:
 			return DeliveryRetryableFailure
+		case ErrorAccount:
+			return DeliveryHeld
 		}
 	}
 	return DeliveryRetryableFailure
@@ -111,6 +113,13 @@ func (w *DeliveryWorker) Work(ctx context.Context, job *river.Job[DeliveryJobArg
 
 	result, sendErr := w.adapter.Send(ctx, cmd)
 	outcome := ClassifyOutcome(sendErr)
+	var wait time.Duration
+	if outcome == DeliveryHeld {
+		var ok bool
+		if wait, ok = accountHold(time.Since(delivery.CreatedAt), job.Attempt); !ok {
+			outcome = DeliveryPermanentFailure
+		}
+	}
 	w.metrics.RecordDelivery(outcome)
 
 	var state notificationdelivery.State
@@ -123,6 +132,10 @@ func (w *DeliveryWorker) Work(ctx context.Context, job *river.Job[DeliveryJobArg
 	case DeliveryPermanentFailure:
 		state = notificationdelivery.StatePermanentlyFailed
 		kind := errorKind(sendErr, ErrorPermanent)
+		errorKindPtr = &kind
+	case DeliveryHeld:
+		state = notificationdelivery.StateInFlight
+		kind := errorKind(sendErr, ErrorAccount)
 		errorKindPtr = &kind
 	default: // DeliveryRetryableFailure
 		// River discards a job itself once Attempt reaches MaxAttempts; no
@@ -159,6 +172,9 @@ func (w *DeliveryWorker) Work(ctx context.Context, job *river.Job[DeliveryJobArg
 		// retry ladder even though the audit row already says
 		// permanently_failed.
 		return river.JobCancel(sendErr)
+	case DeliveryHeld:
+		// A snooze does not use up one of the job's attempts.
+		return river.JobSnooze(wait)
 	default:
 		// Returning the original error (not a wrapped one) lets River's own
 		// retry/discard logic classify it the same way for every job kind.

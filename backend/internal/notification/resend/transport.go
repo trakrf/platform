@@ -7,13 +7,13 @@ import (
 )
 
 // Resend SDK v2.28.0 flattens most API errors to strings, discarding status.
-// Preserve status and only allowlisted conflict names before SDK decoding.
+// Preserve status and only allowlisted error names before SDK decoding.
 // No arbitrary provider response text is retained. Authentication, payload encoding and success decoding remain
 // SDK responsibilities. No mutable per-request status is stored on the sender.
 type providerTransport struct{ base http.RoundTripper }
 type httpFailure struct {
-	status   int
-	conflict string
+	status int
+	name   string // allowlisted provider error name, or ""
 }
 
 func (*httpFailure) Error() string { return "email provider HTTP failure" }
@@ -28,17 +28,19 @@ func (t providerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	}
 	defer response.Body.Close()
 	failure := &httpFailure{status: response.StatusCode}
-	if response.StatusCode == http.StatusConflict {
+	if response.StatusCode == http.StatusConflict || response.StatusCode == http.StatusTooManyRequests {
 		// The pinned SDK loses the distinction between the two idempotency
-		// conflicts. Inspect a bounded body only for those two names.
+		// conflicts, and between a used-up quota and rate limiting. Inspect a
+		// bounded body only for those names.
 		body, err := io.ReadAll(io.LimitReader(response.Body, 4097))
 		var detail struct {
 			Name string `json:"name"`
 		}
 		if err == nil && len(body) <= 4096 && json.Unmarshal(body, &detail) == nil {
 			switch detail.Name {
-			case "invalid_idempotent_request", "concurrent_idempotent_requests":
-				failure.conflict = detail.Name
+			case "invalid_idempotent_request", "concurrent_idempotent_requests",
+				"daily_quota_exceeded", "monthly_quota_exceeded":
+				failure.name = detail.Name
 			}
 		}
 	}

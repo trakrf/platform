@@ -34,6 +34,10 @@ type Sender interface {
 type ErrorKind string
 
 const (
+	// ErrorAccount means the provider refused our account, not this message: a
+	// bad or suspended key, an unverified sending domain or a used-up quota. The
+	// same message can succeed once the account is fixed.
+	ErrorAccount   ErrorKind = "account"
 	ErrorInvalid   ErrorKind = "invalid"
 	ErrorDisabled  ErrorKind = "disabled"
 	ErrorPermanent ErrorKind = "permanent"
@@ -56,7 +60,7 @@ func (err *ProviderError) Error() string {
 	kind := ErrorUnknown
 	if err != nil {
 		switch err.Kind {
-		case ErrorInvalid, ErrorDisabled, ErrorPermanent, ErrorTransient, ErrorCanceled, ErrorTimeout:
+		case ErrorAccount, ErrorInvalid, ErrorDisabled, ErrorPermanent, ErrorTransient, ErrorCanceled, ErrorTimeout:
 			kind = err.Kind
 		}
 	}
@@ -76,7 +80,15 @@ const (
 	EventFailed     EventType = "failed"
 	EventBounced    EventType = "bounced"
 	EventComplained EventType = "complained"
+	// EventSuppressed is a send the provider refused because the address is
+	// on its suppression list, e.g. after an earlier hard bounce.
+	EventSuppressed EventType = "suppressed"
 )
+
+// MaxReasonLength bounds the provider classification labels kept on an event.
+// It must match email_callback_events_reason_check (migration 000063): raising
+// only this one would make longer labels fail to store.
+const MaxReasonLength = 64
 
 // CallbackEvent is an immutable normalized provider event. Provider together
 // with ProviderEventID is its deduplication identity, NOT ProviderMessageID:
@@ -90,6 +102,11 @@ type CallbackEvent struct {
 	Type              EventType
 	OccurredAt        time.Time
 	ReceivedAt        time.Time
+	// ReasonType and ReasonSubtype are the provider's own classification
+	// labels, kept verbatim: bounce type/subtype for EventBounced, suppression
+	// type for EventSuppressed. Empty when absent. Never a free-text message.
+	ReasonType    string
+	ReasonSubtype string
 }
 
 // CallbackConsumer durably records an event before returning nil. A duplicate
