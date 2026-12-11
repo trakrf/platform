@@ -23,6 +23,7 @@ import (
 
 const (
 	pagePath     = "/api/v1/notifications/unsubscribe"
+	statePath    = pagePath + "/state"
 	oneClickPath = pagePath + "/one-click"
 	maxBodyBytes = 4096
 
@@ -55,8 +56,9 @@ func NewHandler(links Links, store Store, limiter *ratelimit.Limiter) *Handler {
 
 // RegisterRoutes mounts the endpoints outside the login and JSON-only groups.
 func (h *Handler) RegisterRoutes(r chi.Router) {
-	r.Get(pagePath, h.show)
+	// The page sends its token in the body, never the URL: access logs keep URLs.
 	// JSON only: another site's form cannot send it without a CORS check.
+	r.With(middleware.ContentType).Post(statePath, h.show)
 	r.With(middleware.ContentType).Post(pagePath, h.choose)
 	// A mail provider posts a form here, so any content type is accepted.
 	r.Post(oneClickPath, h.oneClick)
@@ -81,7 +83,15 @@ type choiceRequest struct {
 
 // show never changes anything: mail scanners open every link.
 func (h *Handler) show(w http.ResponseWriter, r *http.Request) {
-	if orgID, alert, ok := h.find(w, r, r.URL.Query().Get("token")); ok {
+	r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)
+	var req struct {
+		Token string `json:"token"`
+	}
+	if err := httputil.DecodeJSONStrict(r, &req); err != nil {
+		httputil.RespondDecodeError(w, r, err, middleware.GetRequestID(r.Context()))
+		return
+	}
+	if orgID, alert, ok := h.find(w, r, req.Token); ok {
 		h.writeState(w, r, orgID, alert)
 	}
 }
