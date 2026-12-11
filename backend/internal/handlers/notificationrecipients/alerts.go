@@ -21,7 +21,7 @@ const (
 	maxAlertsPerPage     = 100
 )
 
-var alertQueryParams = []string{"asset_id", "recipient_id", "type", "channel", "from", "to", "page", "per_page"}
+var alertQueryParams = []string{"asset_id", "recipient_id", "type", "channel", "status", "from", "to", "page", "per_page"}
 
 type listAlertsResponse struct {
 	Data       []notificationalert.Alert `json:"data"`
@@ -30,7 +30,7 @@ type listAlertsResponse struct {
 
 // ListAlerts returns sent notifications, newest first, paginated by page and
 // per_page. Filters: asset_id, recipient_id, type (alarm, location_change),
-// channel (email, sms), and from/to on the sent time as inclusive RFC 3339
+// channel (email, sms), status (sent, not_delivered), and from/to on the sent time as inclusive RFC 3339
 // instants.
 func (h *Handler) ListAlerts(w http.ResponseWriter, r *http.Request) {
 	reqID := middleware.GetRequestID(r.Context())
@@ -116,6 +116,15 @@ func parseAlertQuery(q url.Values) (notificationalert.ListFilter, int, int, erro
 			f.Channel = &v
 		default:
 			fail("channel", "channel must be one of: email, sms")
+		}
+	}
+
+	if q.Has("status") {
+		switch v := notificationalert.Status(q.Get("status")); v {
+		case notificationalert.StatusSent, notificationalert.StatusNotDelivered:
+			f.Status = &v
+		default:
+			fail("status", "status must be one of: sent, not_delivered")
 		}
 	}
 

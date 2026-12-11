@@ -15,7 +15,9 @@ import (
 // ListNotificationAlerts returns the org's sent notifications, newest first,
 // and the total matching f before paging. Only delivered rows that carry their
 // routing context count as sent: pending, in-flight and failed deliveries, and
-// rows written before routing was recorded, are left out.
+// rows written before routing was recorded, are left out. A sent email the
+// provider later reported as bounced, complained or suppressed stays listed,
+// with status not_delivered and the reason.
 //
 // The count and the page both run on the deliveries alone (plus the event for
 // a type filter); names, places and the message are read only for the page's
@@ -35,7 +37,7 @@ func (s *Storage) ListNotificationAlerts(ctx context.Context, orgID int, f notif
 		SELECT d.public_id, d.asset_id, a.name, a.external_key, e.source, e.occurred_at,
 			d.finalized_at, d.recipient_id, r.name, d.channel,
 			d.payload->>'subject', COALESCE(d.payload->>'body', ''),
-			al.name, lt.name, lf.name
+			al.name, lt.name, lf.name, d.outcome, d.outcome_at
 		FROM page
 		JOIN trakrf.notification_deliveries d ON d.id = page.id
 		JOIN trakrf.notification_events e ON e.org_id = d.org_id AND e.id = d.event_id
@@ -68,13 +70,18 @@ func (s *Storage) ListNotificationAlerts(ctx context.Context, orgID int, f notif
 			)
 			if err := rows.Scan(&publicID, &a.AssetID, &a.AssetName, &a.AssetExternalKey, &source, &a.OccurredAt,
 				&a.SentAt, &a.RecipientID, &a.RecipientName, &channel,
-				&a.Subject, &a.Body, &alarmLocation, &toLocation, &fromPlace); err != nil {
+				&a.Subject, &a.Body, &alarmLocation, &toLocation, &fromPlace,
+				&a.NotDeliveredReason, &a.NotDeliveredAt); err != nil {
 				return err
 			}
 			a.Type = notificationevent.Source(source)
 			a.ID = notificationalert.FormatID(a.SentAt, a.Type, publicID)
 			a.Channel = notificationdelivery.Channel(channel)
 			a.Details = alertDetails(a.Type, alarmLocation, toLocation, fromPlace)
+			a.Status = notificationalert.StatusSent
+			if a.NotDeliveredReason != nil {
+				a.Status = notificationalert.StatusNotDelivered
+			}
 			out = append(out, a)
 		}
 		return rows.Err()
@@ -117,6 +124,13 @@ func notificationAlertsFilter(orgID int, f notificationalert.ListFilter) (string
 	}
 	if f.Channel != nil {
 		add("d.channel = $%d", string(*f.Channel))
+	}
+	if f.Status != nil {
+		if *f.Status == notificationalert.StatusNotDelivered {
+			conds = append(conds, "d.outcome IS NOT NULL")
+		} else {
+			conds = append(conds, "d.outcome IS NULL")
+		}
 	}
 	if f.From != nil {
 		add("d.finalized_at >= $%d", *f.From)
