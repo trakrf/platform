@@ -50,6 +50,9 @@ jobs:
           DRAFT: ${{ github.event.pull_request.draft }}
           MERGED: ${{ github.event.pull_request.merged }}
           REVIEWER: ${{ github.event.requested_reviewer.login || github.event.requested_team.name }}
+          # Reviewers requested while the PR was a draft; announced when it goes ready.
+          PENDING_USERS: ${{ join(github.event.pull_request.requested_reviewers.*.login, ' ') }}
+          PENDING_TEAMS: ${{ join(github.event.pull_request.requested_teams.*.name, ' ') }}
           REVIEW_STATE: ${{ github.event.review.state }}
           REVIEW_URL: ${{ github.event.review.html_url }}
         run: |
@@ -82,6 +85,12 @@ jobs:
               # Opened is always the author; reopen and ready can be anyone.
               by=${ACTOR}; [ "${ACTION}" = "opened" ] && by=${AUTHOR}
               msg="🆕 $(who "${by}") ${verb} ${link}"
+              # review_requested is skipped on drafts, so name pending reviewers when the
+              # PR goes ready. Not on opened: GitHub fires review_requested for those.
+              pending=""
+              [ "${ACTION}" = "ready_for_review" ] || { PENDING_USERS=""; PENDING_TEAMS=""; }
+              for u in ${PENDING_USERS} ${PENDING_TEAMS}; do pending="${pending:+${pending} }$(who "${u}")"; done
+              [ -n "${pending}" ] && msg="${msg} · 👀 review requested: ${pending}"
               color=3447003 ;;
             pull_request/review_requested)
               [ -n "${REVIEWER}" ] || { echo "No reviewer in payload; skipping."; exit 0; }
