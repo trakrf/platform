@@ -17,6 +17,9 @@ type Command struct {
 	Subject    string
 	Text       string
 	HTML       string
+	// Headers are extra mail headers, such as List-Unsubscribe. They must be the
+	// same on every attempt, like the rest of the command.
+	Headers map[string]string
 }
 
 // Submission means the provider accepted the request, NOT that the recipient
