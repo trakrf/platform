@@ -17,7 +17,7 @@ import (
 
 // SuppressionChecker reports whether an address has opted out of a channel.
 type SuppressionChecker interface {
-	IsSuppressed(ctx context.Context, orgID int, ch notificationdelivery.Channel, address string) (bool, error)
+	IsSuppressed(ctx context.Context, orgID int, ch notificationdelivery.Channel, address string, assetID int) (bool, error)
 }
 
 // Deps are the adapter's collaborators. A nil sender disables that channel.
@@ -65,7 +65,7 @@ func (a *Adapter) Send(ctx context.Context, cmd outbox.Command) (outbox.Result, 
 		return outbox.Result{}, a.fail(cmd, permanent(reasonDisabled))
 	}
 
-	suppressed, err := a.supp.IsSuppressed(ctx, cmd.OrgID, cmd.Channel, msg.To)
+	suppressed, err := a.supp.IsSuppressed(ctx, cmd.OrgID, cmd.Channel, msg.To, cmd.AssetID)
 	if err != nil {
 		// Wrapping err is PII-safe only because storage.IsSuppressed omits the
 		// address from its error text; keep it that way.
