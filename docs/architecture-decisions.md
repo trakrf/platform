@@ -4,7 +4,7 @@ Core Stack:
 Backend: Go (rejected Python, TypeScript, Rust)
 Database: TimescaleDB with community features (continuous aggregates, compression)
 Frontend: React (moving away from Next.js)
-Deployment: Railway initially, then ECS/K8s at scale
+Deployment: Railway initially (decommissioned 2026-08), now GKE
 MQTT: Direct ingestion in Go backend (removing Redpanda Connect)
 
 Architecture Pattern:
@@ -56,7 +56,7 @@ Atomic commits across stack changes
 
 Key Insights
 
-Time-to-market over architecture: Ship on Railway, optimize later
+Time-to-market over architecture: Ship on Railway, optimize later (we did: Railway, then GKE)
 Use DevOps expertise to know when (not) to optimize
 TimescaleDB features (continuous aggregates) are perfect for RFID use case
 Start with boring choices, add complexity only when customers demand it

@@ -9,6 +9,10 @@ three-axis separation 0001 records — platform version, API contract version,
 OpenAPI `info.version` — stands unchanged. Only the *source* of the platform
 version changes.
 
+> **2026-12 — Railway removed.** Railway was decommissioned in August 2026 and
+> the Dockerfile no longer declares the `RAILWAY_*` build args. Mentions of
+> Railway below describe the setup at the time this record was written.
+
 ## Context
 
 ADR 0001 made the platform version the output of

@@ -29,7 +29,6 @@ These documents are actively maintained and cover current development:
   - **[`CS108-PROTOCOL-QUIRKS.md`](./CS108-PROTOCOL-QUIRKS.md)**: Known protocol issues and workarounds
 
 #### Deployment & Operations
-- **[`DEPLOYMENT.md`](./DEPLOYMENT.md)**: Railway deployment guide with configuration and troubleshooting
 - **[`OPENREPLAY-TROUBLESHOOTING.md`](./OPENREPLAY-TROUBLESHOOTING.md)**: Session replay debugging
 
 #### Feature Documentation
