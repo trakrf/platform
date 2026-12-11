@@ -55,6 +55,7 @@ export function alertQuery(
   if (filters.type) query.type = filters.type;
   if (filters.recipient_id !== undefined) query.recipient_id = filters.recipient_id;
   if (filters.channel) query.channel = filters.channel;
+  if (filters.status) query.status = filters.status;
   if (filters.from) query.from = toInstant(filters.from, 'start');
   if (filters.to) query.to = toInstant(filters.to, 'end');
   return query;
