@@ -12,6 +12,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { ArrowLeft, Search } from "lucide-react";
 import { orgsApi } from "@/lib/api/orgs";
+import WaitingAlertsSection from "@/components/WaitingAlertsSection";
 import { extractErrorMessage } from "@/lib/asset/helpers";
 import type { AdminOrgListItem } from "@/types/org";
 
@@ -85,6 +86,8 @@ export default function SuperadminOrgsScreen() {
             All Organizations
           </h1>
         </div>
+
+        <WaitingAlertsSection />
 
         {error && (
           <div className="bg-red-900/20 border border-red-800 rounded-lg p-3 mb-6">
