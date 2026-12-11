@@ -24,7 +24,8 @@ func response(status int, body string) *http.Response {
 	return &http.Response{StatusCode: status, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(body))}
 }
 func command() email.Command {
-	return email.Command{DeliveryID: "delivery-1", To: "recipient@example.com", Subject: "Asset moved", Text: "Moved to receiving", HTML: "<p>Moved to receiving</p>"}
+	return email.Command{DeliveryID: "delivery-1", To: "recipient@example.com", Subject: "Asset moved", Text: "Moved to receiving", HTML: "<p>Moved to receiving</p>",
+		Headers: map[string]string{"List-Unsubscribe": "<https://app.example.com/u?token=t>", "List-Unsubscribe-Post": "List-Unsubscribe=One-Click"}}
 }
 func newTestSender(t *testing.T, transport http.RoundTripper) *Sender {
 	t.Helper()
@@ -54,6 +55,7 @@ func TestSenderMapsCommandThroughSDK(t *testing.T) {
 					From                string
 					To                  []string
 					Subject, Text, HTML string
+					Headers             map[string]string
 				}
 				require.NoError(t, json.NewDecoder(r.Body).Decode(&payload))
 				require.Equal(t, "TrakRF <alerts@example.com>", payload.From)
@@ -61,6 +63,7 @@ func TestSenderMapsCommandThroughSDK(t *testing.T) {
 				require.Equal(t, "Asset moved", payload.Subject)
 				require.Equal(t, cmd.Text, payload.Text)
 				require.Equal(t, cmd.HTML, payload.HTML)
+				require.Equal(t, cmd.Headers, payload.Headers)
 				deadline, ok := r.Context().Deadline()
 				require.True(t, ok)
 				require.LessOrEqual(t, time.Until(deadline), 10*time.Second)
@@ -91,6 +94,9 @@ func TestSenderRejectsInvalidInputWithoutNetwork(t *testing.T) {
 		{"subject", func(c *email.Command) { c.Subject = " " }},
 		{"subject newline", func(c *email.Command) { c.Subject = "hello\r\nBcc: b@example.com" }},
 		{"body", func(c *email.Command) { c.Text = " \n"; c.HTML = "" }},
+		{"header value newline", func(c *email.Command) { c.Headers = map[string]string{"List-Unsubscribe": "<x>\r\nBcc: b@example.com"} }},
+		{"header name", func(c *email.Command) { c.Headers = map[string]string{"Bad Name:": "x"} }},
+		{"header that sets recipients", func(c *email.Command) { c.Headers = map[string]string{"bcc": "b@example.com"} }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cmd := command()
