@@ -80,18 +80,27 @@ export default function App() {
     (state) => state.profile?.must_change_password ?? state.user?.must_change_password ?? false
   );
 
-  useEffect(() => {
-    initOpenReplay();
-  }, []);
+  // The unsubscribe page needs no login, and its address holds a token. Starting
+  // a session could send a visitor with an expired login to the login page, and a
+  // session recording would keep the token. The hash covers the first render,
+  // before the mount effect below sets the tab.
+  const onUnsubscribePage =
+    activeTab === 'unsubscribe' || window.location.hash.split('?')[0] === '#unsubscribe';
 
   useEffect(() => {
+    if (onUnsubscribePage) return;
+    initOpenReplay();
+  }, [onUnsubscribePage]);
+
+  useEffect(() => {
+    if (onUnsubscribePage) return;
     // Initialize auth state from persisted storage
     useAuthStore.getState().initialize();
     // If already authenticated, fetch profile to get org data
     if (useAuthStore.getState().isAuthenticated) {
       useAuthStore.getState().fetchProfile();
     }
-  }, []);
+  }, [onUnsubscribePage]);
 
   const parseHash = (hash: string = window.location.hash.slice(1)) => {
     const queryIndex = hash.indexOf('?');

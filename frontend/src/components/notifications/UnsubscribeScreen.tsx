@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ConfirmModal } from '@/components/shared';
 import { unsubscribeApi, type UnsubscribeScope } from '@/lib/api/unsubscribe';
@@ -13,8 +13,8 @@ function tokenFromHash() {
   return new URLSearchParams(window.location.hash.split('?')[1] ?? '').get('token') ?? '';
 }
 
-function isNotFound(error: unknown) {
-  return (error as { response?: { status?: number } } | null)?.response?.status === 404;
+function hasStatus(error: unknown, status: number) {
+  return (error as { response?: { status?: number } } | null)?.response?.status === status;
 }
 
 interface RowProps {
@@ -92,8 +92,18 @@ export default function UnsubscribeScreen() {
     return () => window.removeEventListener('hashchange', follow);
   }, [reset]);
 
-  if (!data) {
-    const invalid = token === '' || isNotFound(error);
+  const isConfirming = confirming !== null;
+  const confirmRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!isConfirming) return;
+    const opener = document.activeElement as HTMLElement | null;
+    confirmRef.current?.querySelector<HTMLElement>('button:last-of-type')?.focus();
+    return () => opener?.focus();
+  }, [isConfirming]);
+
+  // The email can be deleted after the page loads, so a change can be refused too.
+  const invalid = token === '' || hasStatus(error, 404) || hasStatus(change.error, 404);
+  if (!data || invalid) {
     return (
       <NotificationsDialog testId="unsubscribe-page">
         {invalid ? (
@@ -127,7 +137,7 @@ export default function UnsubscribeScreen() {
 
   return (
     <>
-      <NotificationsDialog subtitle={`${asset} · ${org}`} testId="unsubscribe-page">
+      <NotificationsDialog subtitle={`${asset} · ${org}`} testId="unsubscribe-page" covered={isConfirming}>
         <p className="mb-3 text-sm text-gray-600 dark:text-gray-400">Alert emails to {data.email}</p>
         <ul className="border border-gray-200 dark:border-gray-700 rounded-lg divide-y divide-gray-200 dark:divide-gray-700">
           <Row
@@ -151,15 +161,17 @@ export default function UnsubscribeScreen() {
         </p>
         {change.isError && (
           <p role="alert" className="text-sm text-red-600 dark:text-red-400">
-            We could not confirm that change. Please try again.
+            {hasStatus(change.error, 429)
+              ? 'Too many changes in a short time. Wait a minute, then try again.'
+              : 'We could not confirm that change. Please try again.'}
           </p>
         )}
       </NotificationsDialog>
 
       {/* ConfirmModal is z-50; lift it above the z-[60] dialog. */}
-      <div className="relative z-[70]">
+      <div ref={confirmRef} className="relative z-[70]">
         <ConfirmModal
-          isOpen={confirming !== null}
+          isOpen={isConfirming}
           title="Switch off alerts"
           message={`You will stop receiving ${
             confirming === 'asset' ? `email alerts for ${asset}` : `all alert emails from ${org}`
