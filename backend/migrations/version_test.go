@@ -90,12 +90,18 @@ func TestPendingSince(t *testing.T) {
 	})
 
 	t.Run("a database two behind names both", func(t *testing.T) {
-		pending, err := PendingSince(latest - 2)
+		// Two migrations behind, not two numbers: numbers can have gaps while
+		// an open PR holds them.
+		ms, err := all()
+		if err != nil {
+			t.Fatalf("all() error: %v", err)
+		}
+		pending, err := PendingSince(ms[len(ms)-3].version)
 		if err != nil {
 			t.Fatalf("PendingSince error: %v", err)
 		}
 		if len(pending) != 2 {
-			t.Fatalf("PendingSince(latest-2) = %v, want 2 entries", pending)
+			t.Fatalf("PendingSince(two behind) = %v, want 2 entries", pending)
 		}
 	})
 

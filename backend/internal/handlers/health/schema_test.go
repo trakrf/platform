@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -62,8 +63,18 @@ func TestHealth_SchemaBehindFails(t *testing.T) {
 		t.Fatalf("migrations.Latest(): %v", err)
 	}
 
+	// Two migrations behind, not two numbers: numbers can have gaps while an
+	// open PR holds them.
+	names, err := migrations.Names()
+	if err != nil {
+		t.Fatalf("migrations.Names(): %v", err)
+	}
+	var twoBehind uint
+	if _, err := fmt.Sscanf(names[len(names)-3], "%d_", &twoBehind); err != nil {
+		t.Fatalf("parse %q: %v", names[len(names)-3], err)
+	}
 	h := newTestHandler(t, func(context.Context) (uint, bool, error) {
-		return latest - 2, false, nil
+		return twoBehind, false, nil
 	})
 	rec := get(t, h)
 
@@ -85,8 +96,8 @@ func TestHealth_SchemaBehindFails(t *testing.T) {
 	}
 	applied := deref(t, "applied", resp.Schema.Applied)
 	expected := deref(t, "expected", resp.Schema.Expected)
-	if applied != latest-2 || expected != latest {
-		t.Errorf("schema = %d/%d, want %d/%d", applied, expected, latest-2, latest)
+	if applied != twoBehind || expected != latest {
+		t.Errorf("schema = %d/%d, want %d/%d", applied, expected, twoBehind, latest)
 	}
 	// Naming the pending migrations is deliberate. "38 vs 40" makes the reader
 	// go and look up what 39 and 40 were, and nobody did.

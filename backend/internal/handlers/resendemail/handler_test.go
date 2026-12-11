@@ -44,7 +44,7 @@ func signed(body string, at time.Time) *http.Request {
 	return r
 }
 func TestWebhookNormalizesVerifiedEvents(t *testing.T) {
-	for providerType, kind := range map[string]email.EventType{"email.delivered": email.EventDelivered, "email.failed": email.EventFailed, "email.bounced": email.EventBounced, "email.complained": email.EventComplained} {
+	for providerType, kind := range map[string]email.EventType{"email.delivered": email.EventDelivered, "email.failed": email.EventFailed, "email.bounced": email.EventBounced, "email.complained": email.EventComplained, "email.suppressed": email.EventSuppressed} {
 		t.Run(providerType, func(t *testing.T) {
 			var events []email.CallbackEvent
 			h, err := NewHandler(config(), consumeFunc(func(ctx context.Context, e email.CallbackEvent) error { events = append(events, e); return nil }))
@@ -63,6 +63,43 @@ func TestWebhookNormalizesVerifiedEvents(t *testing.T) {
 			require.False(t, e.ReceivedAt.Before(before))
 			require.False(t, e.ReceivedAt.After(time.Now()))
 			require.NotContains(t, fmt.Sprintf("%+v", e), "private")
+		})
+	}
+}
+
+// Resend documents data.bounce.{type,subType} on email.bounced and
+// data.suppressed.type on email.suppressed. The raw classification strings are
+// kept so a later policy can decide; the free-text message never is.
+func TestWebhookKeepsProviderClassification(t *testing.T) {
+	for _, tc := range []struct {
+		name, data            string
+		kind                  email.EventType
+		reasonType, reasonSub string
+	}{
+		{"permanent bounce", `"bounce":{"type":"Permanent","subType":"General","message":"private reason"}`, email.EventBounced, "Permanent", "General"},
+		{"suppressed bounce", `"bounce":{"type":"Permanent","subType":"Suppressed","message":"private reason"}`, email.EventBounced, "Permanent", "Suppressed"},
+		{"transient bounce", `"bounce":{"type":"Transient","subType":"MailboxFull"}`, email.EventBounced, "Transient", "MailboxFull"},
+		{"bounce without detail", `"bounce":null`, email.EventBounced, "", ""},
+		{"bounce detail of wrong shape", `"bounce":"Permanent"`, email.EventBounced, "", ""},
+		{"suppressed", `"suppressed":{"type":"OnAccountSuppressionList","message":"private reason"}`, email.EventSuppressed, "OnAccountSuppressionList", ""},
+		{"overlong", `"bounce":{"type":"` + strings.Repeat("x", 200) + `","subType":" Spaced "}`, email.EventBounced, strings.Repeat("x", 64), "Spaced"},
+		{"control characters are dropped", `"bounce":{"type":"\u0000Perma\u0000nent\u001b","subType":"\u0000"}`, email.EventBounced, "Permanent", ""},
+		{"delivered ignores bounce detail", `"bounce":{"type":"Permanent"}`, email.EventDelivered, "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var events []email.CallbackEvent
+			h, err := NewHandler(config(), consumeFunc(func(ctx context.Context, e email.CallbackEvent) error { events = append(events, e); return nil }))
+			require.NoError(t, err)
+			providerType := map[email.EventType]string{email.EventBounced: "email.bounced", email.EventSuppressed: "email.suppressed", email.EventDelivered: "email.delivered"}[tc.kind]
+			body := `{"type":"` + providerType + `","created_at":"2026-01-02T03:04:05Z","data":{"email_id":"email-123","to":["private@example.com"],` + tc.data + `}}`
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, signed(body, time.Now()))
+			require.Equal(t, http.StatusNoContent, w.Code)
+			require.Len(t, events, 1)
+			require.Equal(t, tc.kind, events[0].Type)
+			require.Equal(t, tc.reasonType, events[0].ReasonType)
+			require.Equal(t, tc.reasonSub, events[0].ReasonSubtype)
+			require.NotContains(t, fmt.Sprintf("%+v", events[0]), "private")
 		})
 	}
 }
