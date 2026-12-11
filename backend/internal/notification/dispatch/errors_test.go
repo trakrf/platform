@@ -22,6 +22,7 @@ func TestMapEmailError(t *testing.T) {
 		{"invalid", &email.ProviderError{Kind: email.ErrorInvalid}, outbox.ErrorPermanent, "invalid"},
 		{"disabled", &email.ProviderError{Kind: email.ErrorDisabled}, outbox.ErrorPermanent, "disabled"},
 		{"permanent", &email.ProviderError{Kind: email.ErrorPermanent}, outbox.ErrorPermanent, "permanent"},
+		{"account", &email.ProviderError{Kind: email.ErrorAccount}, outbox.ErrorAccount, ""},
 		{"transient", &email.ProviderError{Kind: email.ErrorTransient}, outbox.ErrorTransient, ""},
 		{"timeout", &email.ProviderError{Kind: email.ErrorTimeout}, outbox.ErrorTransient, ""},
 		{"canceled", &email.ProviderError{Kind: email.ErrorCanceled}, outbox.ErrorTransient, ""},
@@ -49,6 +50,7 @@ func TestMapSMSError(t *testing.T) {
 	}{
 		{"permanent", &sms.ProviderError{Kind: sms.ErrorPermanent}, outbox.ErrorPermanent, "permanent"},
 		{"rejected", &sms.ProviderError{Kind: sms.ErrorRejected}, outbox.ErrorPermanent, "rejected"},
+		{"account", &sms.ProviderError{Kind: sms.ErrorAccount}, outbox.ErrorAccount, ""},
 		{"transient", &sms.ProviderError{Kind: sms.ErrorTransient}, outbox.ErrorTransient, ""},
 		{"other kind", &sms.ProviderError{Kind: "weird"}, outbox.ErrorTransient, ""},
 		{"raw", errors.New("x"), outbox.ErrorTransient, ""},
