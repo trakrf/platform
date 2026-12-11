@@ -508,7 +508,7 @@ describe('AddSubscriberForm', () => {
         'I confirm Ana has agreed to receive automated email alerts from TrakRF about Forklift 3 at ana@example.com.'
       );
       expect(consentBox()).toHaveTextContent('when the asset changes location or triggers an alarm');
-      expect(consentBox()).toHaveTextContent('To opt out, they can ask your organization');
+      expect(consentBox()).toHaveTextContent('To opt out, they can use the unsubscribe link at the end of every alert email.');
       expect(consentBox()).not.toHaveTextContent(/SMS|STOP|data rates/);
     });
 
@@ -536,7 +536,7 @@ describe('AddSubscriberForm', () => {
       );
       expect(consentBox()).toHaveTextContent('Message and data rates may apply.');
       expect(consentBox()).toHaveTextContent('Reply HELP for help or STOP to opt out of texts.');
-      expect(consentBox()).toHaveTextContent('To opt out of emails, they can ask your organization');
+      expect(consentBox()).toHaveTextContent('To opt out of emails, they can use the unsubscribe link at the end of every alert email.');
     });
 
     it('links the terms and the privacy policy', () => {
