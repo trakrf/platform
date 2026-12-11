@@ -21,6 +21,10 @@ vi.mock('@/hooks/entitlement/useEntitlement', () => ({
   useEntitlement: () => useEntitlement(),
 }));
 
+vi.mock('@/hooks/orgs/useOrgMembers', () => ({
+  useOrgMembers: () => ({ members: [], isLoading: false, error: null }),
+}));
+
 vi.mock('@/hooks/notifications', () => ({
   useAssetSubscriptions: () => ({ subscriptions: [], isLoading: false, error: null }),
   useAssetSubscriptionMutations: () => ({

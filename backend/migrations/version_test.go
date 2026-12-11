@@ -89,9 +89,9 @@ func TestPendingSince(t *testing.T) {
 		}
 	})
 
-	// Two behind by file, not by number: an open PR's claimed number can leave
-	// a gap below main's newest migration (see CONVENTIONS.md).
 	t.Run("a database two behind names both", func(t *testing.T) {
+		// Two migrations behind, not two numbers: numbers can have gaps while
+		// an open PR holds them.
 		ms, err := all()
 		if err != nil {
 			t.Fatalf("all() error: %v", err)
@@ -101,7 +101,7 @@ func TestPendingSince(t *testing.T) {
 			t.Fatalf("PendingSince error: %v", err)
 		}
 		if len(pending) != 2 {
-			t.Fatalf("PendingSince(latest-2) = %v, want 2 entries", pending)
+			t.Fatalf("PendingSince(two behind) = %v, want 2 entries", pending)
 		}
 	})
 
