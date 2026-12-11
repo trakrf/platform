@@ -8,6 +8,7 @@ import {
 } from '@/hooks/notifications';
 import { getApiErrorMessage } from '@/lib/api/errorMessage';
 import { ConfirmModal } from '@/components/shared';
+import { EmailBlockedNote } from '@/components/notifications/EmailBlockedNote';
 import { PaidGate } from '@/components/entitlement';
 import { AlertConsentCheckbox } from './AlertConsentCheckbox';
 import type {
@@ -183,6 +184,9 @@ export function SubscriberList({ assetId, assetName }: SubscriberListProps) {
                   <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium border bg-gray-50 text-gray-700 border-gray-200 dark:bg-gray-900/20 dark:text-gray-400 dark:border-gray-800">
                     Off
                   </span>
+                )}
+                {recipient && sub.channel === 'email' && (
+                  <EmailBlockedNote blocked={recipient.email_blocked} />
                 )}
               </div>
               <p className="text-xs text-gray-500 dark:text-gray-400 truncate">
