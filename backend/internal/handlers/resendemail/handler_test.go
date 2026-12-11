@@ -83,6 +83,7 @@ func TestWebhookKeepsProviderClassification(t *testing.T) {
 		{"bounce detail of wrong shape", `"bounce":"Permanent"`, email.EventBounced, "", ""},
 		{"suppressed", `"suppressed":{"type":"OnAccountSuppressionList","message":"private reason"}`, email.EventSuppressed, "OnAccountSuppressionList", ""},
 		{"overlong", `"bounce":{"type":"` + strings.Repeat("x", 200) + `","subType":" Spaced "}`, email.EventBounced, strings.Repeat("x", 64), "Spaced"},
+		{"control characters are dropped", `"bounce":{"type":"\u0000Perma\u0000nent\u001b","subType":"\u0000"}`, email.EventBounced, "Permanent", ""},
 		{"delivered ignores bounce detail", `"bounce":{"type":"Permanent"}`, email.EventDelivered, "", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

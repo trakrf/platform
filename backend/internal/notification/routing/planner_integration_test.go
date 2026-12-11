@@ -15,6 +15,7 @@ import (
 	"github.com/trakrf/platform/backend/internal/models/notificationrecipient"
 	"github.com/trakrf/platform/backend/internal/notification/outbox"
 	"github.com/trakrf/platform/backend/internal/notification/routing"
+	"github.com/trakrf/platform/backend/internal/testutil"
 )
 
 const deliveryKind = "notification_delivery"
@@ -248,6 +249,24 @@ func TestPlan_SuppressionMatchesAcrossPhoneFormats(t *testing.T) {
 	require.Equal(t, 1, f.events(t, notificationevent.SourceAlarm))
 	require.Zero(t, f.count(t, `SELECT count(*) FROM trakrf.notification_deliveries WHERE org_id = $1 AND channel = 'sms'`, f.orgID))
 	require.Zero(t, f.jobs(t, deliveryKind))
+}
+
+func TestPlan_SkipsOnlyTheAssetUnsubscribedFrom(t *testing.T) {
+	_, f := newPlannerDB(t)
+	ctx := context.Background()
+	other := testutil.CreateTestAsset(t, f.db.AdminPool, f.orgID, "other-asset").ID
+	f.subscribe(t, notificationrecipient.ChannelEmail, "this@acme.test", "")
+	f.subscribe(t, notificationrecipient.ChannelEmail, "other@acme.test", "")
+	require.NoError(t, f.db.Store.SetEmailUnsubscribed(ctx, f.orgID, "this@acme.test", &f.assetID, true))
+	require.NoError(t, f.db.Store.SetEmailUnsubscribed(ctx, f.orgID, "other@acme.test", &other, true))
+
+	_, err := f.planner(t, f.realJobs(t)).Plan(ctx, alarmTrigger(f, f.alarm(t)))
+	require.NoError(t, err)
+
+	var to string
+	require.NoError(t, f.db.AdminPool.QueryRow(ctx,
+		`SELECT string_agg(payload->>'to', ',') FROM trakrf.notification_deliveries WHERE org_id = $1`, f.orgID).Scan(&to))
+	require.Equal(t, "other@acme.test", to)
 }
 
 func TestPlan_CancelledContextWritesNothing(t *testing.T) {

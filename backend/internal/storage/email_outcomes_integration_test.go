@@ -34,10 +34,14 @@ func sentEmail(t *testing.T, db *testutil.TestDB, orgID int, deliveryID, message
 
 func callback(t *testing.T, db *testutil.TestDB, eventID, messageID string, kind email.EventType, at time.Time) {
 	t.Helper()
-	require.NoError(t, db.Store.EmailCallbackConsumer().HandleEvent(context.Background(), email.CallbackEvent{
+	event := email.CallbackEvent{
 		Provider: "resend", ProviderEventID: eventID, ProviderMessageID: messageID, Type: kind,
-		OccurredAt: at, ReceivedAt: time.Now().UTC(), ReasonType: "Permanent",
-	}))
+		OccurredAt: at, ReceivedAt: time.Now().UTC(),
+	}
+	if kind == email.EventBounced || kind == email.EventSuppressed {
+		event.ReasonType = "Permanent"
+	}
+	require.NoError(t, db.Store.EmailCallbackConsumer().HandleEvent(context.Background(), event))
 }
 
 func outcomeOf(t *testing.T, db *testutil.TestDB, orgID int, deliveryID string) (notificationdelivery.State, *notificationdelivery.Outcome, *time.Time) {
@@ -130,7 +134,7 @@ func TestEmailOutcome_MigrationBackfillsAndRoundTrips(t *testing.T) {
 		_, err = db.AdminPool.Exec(ctx, string(sql))
 		require.NoError(t, err)
 	}
-	exec("000064_email_delivery_outcome.down.sql")
+	exec("000065_email_delivery_outcome.down.sql")
 	// Rows written before this migration: a sent email and its bounce.
 	_, err := db.AdminPool.Exec(ctx, `INSERT INTO trakrf.notification_deliveries (org_id, delivery_id, channel, state, provider_message_id)
 		VALUES ($1, 'old', 'email', 'delivered', 'msg-old'), ($1, 'fine', 'email', 'delivered', 'msg-fine')`, orgID)
@@ -138,8 +142,8 @@ func TestEmailOutcome_MigrationBackfillsAndRoundTrips(t *testing.T) {
 	_, err = db.AdminPool.Exec(ctx, `INSERT INTO trakrf.email_callback_events (provider, provider_event_id, provider_message_id, event_type, occurred_at, received_at)
 		VALUES ('resend', 'e1', 'msg-old', 'bounced', now(), now()), ('resend', 'e2', 'msg-fine', 'delivered', now(), now())`)
 	require.NoError(t, err)
-	exec("000064_email_delivery_outcome.up.sql")
-	exec("000064_email_delivery_outcome.up.sql") // idempotent
+	exec("000065_email_delivery_outcome.up.sql")
+	exec("000065_email_delivery_outcome.up.sql") // idempotent
 	_, outcome, _ := outcomeOf(t, db, orgID, "old")
 	require.NotNil(t, outcome)
 	require.Equal(t, notificationdelivery.OutcomeBounced, *outcome)

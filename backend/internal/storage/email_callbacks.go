@@ -30,7 +30,12 @@ func (c *emailCallbackConsumer) HandleEvent(ctx context.Context, event email.Cal
 	default:
 		return errors.New("invalid email callback event")
 	}
-	if utf8.RuneCountInString(event.ReasonType) > email.MaxReasonLength || utf8.RuneCountInString(event.ReasonSubtype) > email.MaxReasonLength {
+	reasonType, reasonSubtype := strings.TrimSpace(event.ReasonType), strings.TrimSpace(event.ReasonSubtype)
+	if utf8.RuneCountInString(reasonType) > email.MaxReasonLength || utf8.RuneCountInString(reasonSubtype) > email.MaxReasonLength {
+		return errors.New("invalid email callback event")
+	}
+	if (reasonType != "" && event.Type != email.EventBounced && event.Type != email.EventSuppressed) ||
+		(reasonSubtype != "" && event.Type != email.EventBounced) {
 		return errors.New("invalid email callback event")
 	}
 	// Stay within the HTTP server's write deadline during database contention.
@@ -43,10 +48,10 @@ func (c *emailCallbackConsumer) HandleEvent(ctx context.Context, event email.Cal
 	err := pgx.BeginFunc(ctx, c.store.pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `INSERT INTO trakrf.email_callback_events
   (provider, provider_event_id, provider_message_id, event_type, occurred_at, received_at, reason_type, reason_subtype)
-  VALUES ($1, $2, $3, $4, $5, $6, NULLIF(btrim($7), ''), NULLIF(btrim($8), ''))
+  VALUES ($1, $2, $3, $4, $5, $6, NULLIF($7, ''), NULLIF($8, ''))
   ON CONFLICT (provider, provider_event_id) DO NOTHING`,
 			event.Provider, event.ProviderEventID, event.ProviderMessageID, event.Type, event.OccurredAt.UTC(), event.ReceivedAt.UTC(),
-			event.ReasonType, event.ReasonSubtype); err != nil {
+			reasonType, reasonSubtype); err != nil {
 			return err
 		}
 		if event.Type == email.EventDelivered {

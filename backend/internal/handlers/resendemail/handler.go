@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	sdk "github.com/resend/resend-go/v2"
@@ -170,6 +171,13 @@ func reason(raw json.RawMessage) (kind, subtype string) {
 
 func label(v any) string {
 	s, _ := v.(string)
+	// Postgres text rejects NUL, which would fail the event on every retry.
+	s = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, s)
 	s = strings.TrimSpace(s)
 	if utf8.RuneCountInString(s) > email.MaxReasonLength {
 		s = string([]rune(s)[:email.MaxReasonLength])

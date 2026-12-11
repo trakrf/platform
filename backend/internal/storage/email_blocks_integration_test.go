@@ -47,7 +47,7 @@ func report(t *testing.T, db *testutil.TestDB, eventID, messageID string, kind e
 
 func blocked(t *testing.T, db *testutil.TestDB, orgID int, address string) bool {
 	t.Helper()
-	got, err := db.Store.IsSuppressed(context.Background(), orgID, notificationdelivery.ChannelEmail, address)
+	got, err := db.Store.IsSuppressed(context.Background(), orgID, notificationdelivery.ChannelEmail, address, 0)
 	require.NoError(t, err)
 	return got
 }
