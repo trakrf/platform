@@ -293,26 +293,25 @@ func Run(ctx context.Context, info buildinfo.Info, frontendFS fs.FS) error {
 		// through Evaluate, which never queues a trigger.
 		musterEvaluators = ingest.MultiEvaluator{geofenceEngine, musterEngine, assetEventEvaluator}
 
-		// Hardware reads reach geofence through its detection stage instead, so its
-		// fan-out must leave the engine out: Evaluate would decide each read a second
-		// time, and anything it fired would be recorded and driven outside the scan
-		// transaction, with no trigger. Geofence runs first, so the relay decision is
-		// not behind the other writes.
-		detector := detection.NewPipeline(log,
-			geofenceEngine.Stage(store, recorder),
-			assetevent.NewMoveStage(store, recorder),
-			crossing.NewStage(crossing.NewTracker(crossing.ConfigFromEnv()), store, recorder),
-		)
 		subscriberEvaluators := ingest.MultiEvaluator{musterEngine, assetEventEvaluator}
-
 		subscriber := ingest.NewSubscriber(mqttCfg, store, topicRegistry, subscriberEvaluators, readBroadcaster, log)
-		subscriber.SetDetector(detector)
+
 		// TRA-1365: BLE gateways at room density all hear the same badge; the
 		// arbiter stores the strongest one's location instead of the first
 		// message of each minute. Fixed RFID readers keep the ordinary path.
-		arbStage := arbitration.NewStage(arbitration.New(arbCfg), store)
-		arbStage.SetTuning(presenceSystem, presenceTuning)
-		subscriber.SetArbiter(arbStage, arbCfg)
+		crossingCfg := crossing.ConfigFromEnv()
+		// TRA-1420: each org's ingest actor builds its own stateful stages.
+		//
+		// Hardware reads reach geofence through its detection stage instead, so its
+		// fan-out must leave the engine out: Evaluate would decide each read a second
+		// time, and anything it fired would be recorded and driven outside the scan
+		// transaction, with no trigger.
+		stageDeps := orgStageDeps{
+			log: log, geofence: geofenceEngine, store: store, recorder: recorder,
+			arbCfg: arbCfg, presenceSystem: presenceSystem, presenceTuning: presenceTuning,
+			crossingCfg: crossingCfg,
+		}
+		subscriber.SetStages(func() ingest.Stages { return newOrgStages(stageDeps) }, arbCfg)
 		subscriber.SetPresence(presenceEngine)
 		if err := subscriber.Start(); err != nil {
 			log.Error().Err(err).Msg("Failed to start MQTT subscriber")
