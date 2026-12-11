@@ -4,6 +4,11 @@ import type { RefObject } from 'react';
 
 const detect = vi.fn();
 const detectorCtor = vi.fn();
+const captureException = vi.fn();
+
+vi.mock('@sentry/react', () => ({
+  captureException: (...args: unknown[]) => captureException(...args),
+}));
 
 vi.mock('@/lib/camera/zxing', () => ({
   loadBarcodeDetector: vi.fn(async () => ({
@@ -50,6 +55,7 @@ let getUserMedia: ReturnType<typeof vi.fn>;
 beforeEach(() => {
   detect.mockReset().mockResolvedValue([]);
   detectorCtor.mockReset();
+  captureException.mockReset();
   getUserMedia = vi.fn();
   Object.defineProperty(navigator, 'mediaDevices', {
     configurable: true,
@@ -78,16 +84,72 @@ describe('useCameraScanner', () => {
     expect(ref.current!.srcObject).toBe(stream);
     expect(result.current.mirrored).toBe(false);
     expect(detectorCtor).toHaveBeenCalledWith({
-      formats: expect.arrayContaining(['code_128', 'qr_code', 'data_matrix', 'ean_13']),
+      formats: expect.arrayContaining([
+        'code_128',
+        'qr_code',
+        'data_matrix',
+        'ean_13',
+        'code_39',
+        'itf',
+      ]),
     });
   });
 
-  it('mirrors a camera that is not rear-facing', async () => {
-    getUserMedia.mockResolvedValue(fakeStream(undefined).stream);
+  it('mirrors a front-facing camera', async () => {
+    getUserMedia.mockResolvedValue(fakeStream('user').stream);
     const video = fakeVideo();
     const { result } = renderHook(() => useCameraScanner(video, vi.fn()));
     await waitFor(() => expect(result.current.status).toBe('scanning'));
     expect(result.current.mirrored).toBe(true);
+  });
+
+  it('does not mirror a camera that reports no facing mode', async () => {
+    getUserMedia.mockResolvedValue(fakeStream(undefined).stream);
+    const video = fakeVideo();
+    const { result } = renderHook(() => useCameraScanner(video, vi.fn()));
+    await waitFor(() => expect(result.current.status).toBe('scanning'));
+    expect(result.current.mirrored).toBe(false);
+  });
+
+  it.each([
+    ['code_39', 'Code 39'],
+    ['itf', 'Interleaved 2 of 5'],
+  ])('reports %s with the sled name %s', async (format, symbology) => {
+    getUserMedia.mockResolvedValue(fakeStream('environment').stream);
+    detect.mockResolvedValueOnce([{ rawValue: 'ASSET-7', format }]);
+    const onRead = vi.fn();
+
+    const video = fakeVideo();
+    renderHook(() => useCameraScanner(video, onRead));
+
+    await waitFor(() => expect(onRead).toHaveBeenCalledWith({ barcode: 'ASSET-7', symbology }));
+  });
+
+  it('keeps scanning when the read handler throws, and delivers the rest of the frame', async () => {
+    getUserMedia.mockResolvedValue(fakeStream('environment').stream);
+    let n = 0;
+    // A new pair of labels every frame, so every frame calls the handler.
+    detect.mockImplementation(async () => {
+      n += 1;
+      return [
+        { rawValue: `BAD-${n}`, format: 'code_128' },
+        { rawValue: `OK-${n}`, format: 'code_128' },
+      ];
+    });
+    const onRead = vi.fn((read: { barcode: string }) => {
+      if (read.barcode.startsWith('BAD')) throw new Error('handler bug');
+    });
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    const video = fakeVideo();
+    const { result } = renderHook(() => useCameraScanner(video, onRead));
+
+    await waitFor(() => expect(detect.mock.calls.length).toBeGreaterThan(MAX_DECODE_FAILURES), {
+      timeout: 3000,
+    });
+    expect(result.current.status).toBe('scanning');
+    expect(onRead).toHaveBeenCalledWith({ barcode: 'OK-1', symbology: 'Code 128' });
+    expect(errors).toHaveBeenCalledWith('[camera] read handler failed', expect.any(Error));
   });
 
   it('reports a decoded barcode with the sled symbology name', async () => {
@@ -172,22 +234,30 @@ describe('useCameraScanner', () => {
 
     const { result } = renderHook(() => useCameraScanner(ref, vi.fn()));
 
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+
     await waitFor(() => expect(result.current.status).toBe('scan-error'), { timeout: 3000 });
     expect(detect).toHaveBeenCalledTimes(MAX_DECODE_FAILURES);
     expect(track.stop).toHaveBeenCalled();
     expect(ref.current!.srcObject).toBeNull();
+    expect(errors).toHaveBeenCalledWith('[camera] scan-error', expect.any(Error));
+    expect(captureException).toHaveBeenCalledWith(expect.any(Error), {
+      tags: { feature: 'camera-scan', status: 'scan-error' },
+    });
   });
 
   it('reports a decoder that fails to load and turns the camera off', async () => {
     const { stream, track } = fakeStream('environment');
     getUserMedia.mockResolvedValue(stream);
     vi.mocked(loadBarcodeDetector).mockRejectedValueOnce(new Error('wasm 404'));
+    vi.spyOn(console, 'error').mockImplementation(() => {});
 
     const video = fakeVideo();
     const { result } = renderHook(() => useCameraScanner(video, vi.fn()));
 
     await waitFor(() => expect(result.current.status).toBe('scan-error'));
     expect(track.stop).toHaveBeenCalled();
+    expect(captureException).toHaveBeenCalledTimes(1);
   });
 
   it('reports a playback failure without blaming another app', async () => {
@@ -281,6 +351,59 @@ describe('useCameraScanner', () => {
     });
     await waitFor(() => expect(getUserMedia).toHaveBeenCalledTimes(2));
     await waitFor(() => expect(result.current.status).toBe('scanning'));
+  });
+
+  it('does not read a label again after a tab switch', async () => {
+    const first = fakeStream('environment');
+    const second = fakeStream('environment');
+    getUserMedia.mockResolvedValueOnce(first.stream).mockResolvedValueOnce(second.stream);
+    detect.mockResolvedValue([{ rawValue: 'STILL-THERE', format: 'code_128' }]);
+    let hidden = false;
+    vi.spyOn(document, 'hidden', 'get').mockImplementation(() => hidden);
+    const onRead = vi.fn();
+
+    const video = fakeVideo();
+    const { result } = renderHook(() => useCameraScanner(video, onRead));
+    await waitFor(() => expect(onRead).toHaveBeenCalledTimes(1));
+
+    hidden = true;
+    act(() => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    hidden = false;
+    act(() => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await waitFor(() => expect(result.current.status).toBe('scanning'));
+    const before = detect.mock.calls.length;
+    await waitFor(() => expect(detect.mock.calls.length).toBeGreaterThanOrEqual(before + 3));
+
+    expect(getUserMedia).toHaveBeenCalledTimes(2);
+    expect(onRead).toHaveBeenCalledTimes(1);
+  });
+
+  it('stays off after a failure when the tab is shown again', async () => {
+    getUserMedia.mockRejectedValue(domError('NotAllowedError'));
+    let hidden = false;
+    vi.spyOn(document, 'hidden', 'get').mockImplementation(() => hidden);
+
+    const video = fakeVideo();
+    const { result } = renderHook(() => useCameraScanner(video, vi.fn()));
+    await waitFor(() => expect(result.current.status).toBe('denied'));
+
+    hidden = true;
+    act(() => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    hidden = false;
+    act(() => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+
+    expect(result.current.status).toBe('denied');
+    expect(getUserMedia).toHaveBeenCalledTimes(1);
+    // Denied is the user's choice, not a fault: nothing goes to Sentry.
+    expect(captureException).not.toHaveBeenCalled();
   });
 
   it.each([

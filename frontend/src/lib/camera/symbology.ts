@@ -15,6 +15,8 @@ export const CAMERA_FORMATS: BarcodeFormat[] = [
   'ean_8',
   'upc_a',
   'upc_e',
+  'code_39',
+  'itf',
 ];
 
 const SYMBOLOGY: Record<string, string> = {
@@ -25,6 +27,8 @@ const SYMBOLOGY: Record<string, string> = {
   ean_8: 'EAN/UPC',
   upc_a: 'EAN/UPC',
   upc_e: 'EAN/UPC',
+  code_39: 'Code 39',
+  itf: 'Interleaved 2 of 5',
 };
 
 export function toSymbology(format: string): string {

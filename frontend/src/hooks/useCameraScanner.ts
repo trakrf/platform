@@ -8,9 +8,12 @@
  * Lifecycle: the camera runs while the calling component is mounted and the
  * page is visible. Unmounting (leaving Camera mode) or hiding the tab stops
  * every track, so the browser's camera indicator goes off; coming back to the
- * tab starts it again.
+ * tab starts it again. After a failure the camera stays off, even across tab
+ * switches, until the component is mounted again (switching back to Camera
+ * mode).
  */
 import { useEffect, useRef, useState, type RefObject } from 'react';
+import * as Sentry from '@sentry/react';
 import { loadBarcodeDetector } from '@/lib/camera/zxing';
 import { CAMERA_FORMATS, toSymbology } from '@/lib/camera/symbology';
 import { createRepeatFilter } from '@/lib/camera/repeatFilter';
@@ -59,6 +62,17 @@ function stopStream(stream: MediaStream): void {
   stream.getTracks().forEach((track) => track.stop());
 }
 
+/**
+ * Permission and hardware outcomes are the user's to fix and are expected.
+ * Anything else is a fault on our side (decoder missing, playback failing),
+ * so it goes to the console and Sentry.
+ */
+function reportFailure(status: CameraStatus, err: unknown): void {
+  if (status !== 'error' && status !== 'scan-error') return;
+  console.error(`[camera] ${status}`, err);
+  Sentry.captureException(err, { tags: { feature: 'camera-scan', status } });
+}
+
 export function useCameraScanner(
   videoRef: RefObject<HTMLVideoElement>,
   onRead: (read: CameraRead) => void,
@@ -67,6 +81,11 @@ export function useCameraScanner(
   const [status, setStatus] = useState<CameraStatus>('starting');
   const [mirrored, setMirrored] = useState(false);
   const [visible, setVisible] = useState(() => !document.hidden);
+  // Set once the scanner has failed: a later tab switch must not restart it.
+  const stoppedRef = useRef(false);
+  // Lives as long as the component, so a label still in view after a tab
+  // switch is not read a second time.
+  const [isNew] = useState(() => createRepeatFilter());
 
   const onReadRef = useRef(onRead);
   useEffect(() => {
@@ -80,11 +99,13 @@ export function useCameraScanner(
   }, []);
 
   useEffect(() => {
-    if (!supported || !visible) return;
+    if (!supported || !visible || stoppedRef.current) return;
 
     const video = videoRef.current;
     if (!video) {
       // Nothing to show the camera in, so don't open it.
+      stoppedRef.current = true;
+      reportFailure('scan-error', new Error('camera video element is missing'));
       setStatus('scan-error');
       return;
     }
@@ -100,10 +121,12 @@ export function useCameraScanner(
       video.srcObject = null;
     };
 
-    // Give up for good: turn the camera off and say why.
-    const fail = (next: CameraStatus) => {
+    // Turn the camera off and say why. It stays off until remount.
+    const fail = (next: CameraStatus, err: unknown) => {
       cancelled = true;
+      stoppedRef.current = true;
       release();
+      reportFailure(next, err);
       setStatus(next);
     };
 
@@ -126,39 +149,46 @@ export function useCameraScanner(
 
         const detector = new BarcodeDetector({ formats: CAMERA_FORMATS });
 
-        // A rear camera shows the scene as-is. Anything else (front camera,
-        // laptop webcam, which often reports no facingMode) is mirrored so
-        // moving the label left moves it left on screen.
+        // Only a camera that says it faces the user is mirrored, so moving
+        // the label left moves it left on screen. A camera that reports no
+        // facingMode is shown as-is: some browsers leave it out for the rear
+        // camera, and a flipped rear view is worse than an unflipped webcam.
         const facing = opened.getVideoTracks()[0]?.getSettings().facingMode;
-        setMirrored(facing !== 'environment');
+        setMirrored(facing === 'user');
 
         video.srcObject = opened;
         await video.play();
         if (cancelled) return;
         setStatus('scanning');
 
-        const isNew = createRepeatFilter();
         let failures = 0;
         const tick = async () => {
           if (cancelled) return;
           if (video.readyState >= HAVE_CURRENT_DATA) {
+            let codes: Awaited<ReturnType<typeof detector.detect>> = [];
             try {
-              const codes = await detector.detect(video);
+              codes = await detector.detect(video);
               if (cancelled) return;
               failures = 0;
-              for (const code of codes) {
-                if (!code.rawValue || !isNew(code.rawValue)) continue;
+            } catch (err) {
+              if (cancelled) return;
+              // One bad frame is not fatal; a run of them is.
+              if (++failures >= MAX_DECODE_FAILURES) {
+                fail('scan-error', err);
+                return;
+              }
+            }
+            // Outside the decode try: a throwing read handler is not a camera
+            // failure, and must not stop the rest of the frame's reads.
+            for (const code of codes) {
+              if (!code.rawValue || !isNew(code.rawValue)) continue;
+              try {
                 onReadRef.current({
                   barcode: code.rawValue,
                   symbology: toSymbology(code.format),
                 });
-              }
-            } catch {
-              if (cancelled) return;
-              // One bad frame is not fatal; a run of them is.
-              if (++failures >= MAX_DECODE_FAILURES) {
-                fail('scan-error');
-                return;
+              } catch (err) {
+                console.error('[camera] read handler failed', err);
               }
             }
           }
@@ -171,7 +201,7 @@ export function useCameraScanner(
         if (cancelled) return;
         // Before the stream opens, the cause is permission or hardware. After
         // it, the cause is ours: the decoder did not load or playback failed.
-        fail(stream ? 'scan-error' : classifyCameraError(err));
+        fail(stream ? 'scan-error' : classifyCameraError(err), err);
       }
     };
     void start();
@@ -180,7 +210,7 @@ export function useCameraScanner(
       cancelled = true;
       release();
     };
-  }, [supported, visible, videoRef]);
+  }, [supported, visible, videoRef, isNew]);
 
   return { status: supported ? status : 'unsupported', mirrored };
 }
