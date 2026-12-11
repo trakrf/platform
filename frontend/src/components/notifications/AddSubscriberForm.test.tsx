@@ -4,6 +4,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, cleanup, waitFor } from '@testing-library/react';
 import toast from 'react-hot-toast';
 import { AddSubscriberForm } from './AddSubscriberForm';
+import type { OrgMember } from '@/types/org';
 import type {
   NotificationChannel,
   NotificationRecipient,
@@ -21,18 +22,34 @@ vi.mock('@/components/entitlement', () => ({
 
 const create = vi.fn();
 const subscribe = vi.fn();
+const refetchRecipients = vi.fn();
+const recipientsOptions = vi.fn();
 const hookState = {
   recipients: [] as NotificationRecipient[],
   subscriptions: [] as NotificationSubscription[],
   subscriptionsLoading: false,
+  members: [] as OrgMember[],
+  membersLoading: false,
+  membersError: null as Error | null,
   subscriptionsError: null as Error | null,
 };
-vi.mock('@/hooks/notifications', () => ({
-  useNotificationRecipients: () => ({
-    recipients: hookState.recipients,
-    isLoading: false,
-    error: null,
+vi.mock('@/hooks/orgs/useOrgMembers', () => ({
+  useOrgMembers: () => ({
+    members: hookState.members,
+    isLoading: hookState.membersLoading,
+    error: hookState.membersError,
   }),
+}));
+vi.mock('@/hooks/notifications', () => ({
+  useNotificationRecipients: (options: unknown) => {
+    recipientsOptions(options);
+    return {
+      recipients: hookState.recipients,
+      isLoading: false,
+      error: null,
+      refetch: refetchRecipients,
+    };
+  },
   useNotificationRecipientMutations: () => ({ create }),
   useAssetSubscriptions: () => ({
     subscriptions: hookState.subscriptions,
@@ -89,6 +106,9 @@ const submitButton = () => screen.getByTestId('add-subscriber-submit') as HTMLBu
 
 describe('AddSubscriberForm', () => {
   beforeEach(() => {
+    hookState.members = [];
+    hookState.membersLoading = false;
+    hookState.membersError = null;
     hookState.subscriptions = [];
     hookState.subscriptionsLoading = false;
     hookState.subscriptionsError = null;
@@ -275,6 +295,140 @@ describe('AddSubscriberForm', () => {
     expect(screen.getByText('Name is required')).toBeInTheDocument();
     expect(screen.getByText('Enter a valid email address')).toBeInTheDocument();
     expect(create).not.toHaveBeenCalled();
+  });
+
+  describe('org members', () => {
+    const member = (id: number, name: string, email: string): OrgMember => ({
+      user_id: id,
+      name,
+      email,
+      role: 'operator',
+      joined_at: '2026-01-01T00:00:00Z',
+    });
+    const pickMax = () => fireEvent.click(screen.getByTestId('add-subscriber-contact-member-70'));
+
+    it('lists members who are not contacts yet, after the contacts', () => {
+      hookState.members = [
+        member(70, 'Abe Max', 'max@example.com'),
+        member(71, 'Ana M', 'ANA@example.com'),
+        member(72, 'Olga', 'olga@example.com'), // her contact is inactive
+      ];
+      renderForm();
+
+      expect(screen.getAllByRole('radio').map((r) => (r as HTMLInputElement).value)).toEqual([
+        '1',
+        '2',
+        'member-70',
+        '3',
+      ]);
+      expect(screen.getAllByText('Org member')).toHaveLength(1);
+      // Listed, so nobody thinks Olga has left the org, but not pickable.
+      expect(screen.getByTestId('add-subscriber-contact-3')).toBeDisabled();
+      expect(screen.getByText('Contact inactive')).toBeInTheDocument();
+      expect(create).not.toHaveBeenCalled();
+    });
+
+    it('creates the contact and subscribes it only on submit, after consent', async () => {
+      hookState.members = [member(70, 'Max', 'max@example.com')];
+      create.mockResolvedValue(recipient(9, 'Max', { email: 'max@example.com' }));
+      subscribe.mockResolvedValue({ succeeded: [sub(11, 9, 'email')], failed: [] });
+      renderForm();
+      pickMax();
+
+      expect(checkbox('sms')).toBeDisabled();
+      expect(submitButton()).toBeDisabled();
+      expect(create).not.toHaveBeenCalled();
+
+      fireEvent.click(consent());
+      fireEvent.click(submitButton());
+      await waitFor(() => expect(onDone).toHaveBeenCalled());
+      expect(create).toHaveBeenCalledWith({ name: 'Max', email: 'max@example.com' });
+      expect(subscribe).toHaveBeenCalledWith({ recipientId: 9, channels: ['email'] });
+    });
+
+    it('asks for fresh contacts each time the form opens', () => {
+      renderForm();
+      expect(recipientsOptions).toHaveBeenCalledWith({ refetchOnMount: 'always' });
+    });
+
+    it('refreshes the list when someone else already made the member a contact', async () => {
+      hookState.members = [member(70, 'Max', 'max@example.com')];
+      create.mockRejectedValue(apiError(409, 'email already exists'));
+      refetchRecipients.mockImplementation(async () => {
+        hookState.recipients = [
+          ...hookState.recipients,
+          recipient(9, 'Max', { email: 'max@example.com' }),
+        ];
+      });
+      renderForm();
+      pickMax();
+      fireEvent.click(consent());
+      fireEvent.click(submitButton());
+
+      expect(await screen.findByRole('alert')).toHaveTextContent(
+        'Max is already a contact. Pick them again from the updated list.'
+      );
+      expect(screen.queryByText(/under "Existing contact"/)).not.toBeInTheDocument();
+      expect(screen.queryByTestId('add-subscriber-contact-member-70')).not.toBeInTheDocument();
+      expect(screen.getByTestId('add-subscriber-contact-9')).not.toBeChecked();
+      expect(subscribe).not.toHaveBeenCalled();
+
+      subscribe.mockResolvedValue({ succeeded: [sub(11, 9, 'email')], failed: [] });
+      fireEvent.click(screen.getByTestId('add-subscriber-contact-9'));
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+      fireEvent.click(consent());
+      fireEvent.click(submitButton());
+      await waitFor(() => expect(onDone).toHaveBeenCalled());
+      expect(subscribe).toHaveBeenCalledWith({ recipientId: 9, channels: ['email'] });
+    });
+
+    it('keeps the choice on screen between creating the contact and subscribing it', async () => {
+      hookState.members = [member(70, 'Max', 'max@example.com')];
+      create.mockResolvedValue(recipient(9, 'Max', { email: 'max@example.com' }));
+      let finish: (value: unknown) => void = () => {};
+      subscribe.mockReturnValue(new Promise((resolve) => (finish = resolve)));
+      renderForm();
+      pickMax();
+      fireEvent.click(consent());
+      fireEvent.click(submitButton());
+      await waitFor(() => expect(subscribe).toHaveBeenCalled());
+
+      expect(checkbox('email')).toBeChecked();
+      expect(screen.queryByText('Choose a contact first')).not.toBeInTheDocument();
+      finish({ succeeded: [sub(11, 9, 'email')], failed: [] });
+      await waitFor(() => expect(onDone).toHaveBeenCalled());
+    });
+
+    it('lists contacts while the members are still loading', () => {
+      hookState.membersLoading = true;
+      renderForm();
+      expect(screen.getByTestId('add-subscriber-contact-1')).toBeEnabled();
+    });
+
+    it('says when the members could not be loaded', () => {
+      hookState.membersError = new Error('boom');
+      renderForm();
+      expect(screen.getByTestId('add-subscriber-contact-1')).toBeEnabled();
+      expect(screen.getByText(/Org members could not be loaded/)).toBeInTheDocument();
+    });
+
+    it('does not create the contact again when only the subscribe step is retried', async () => {
+      hookState.members = [member(70, 'Max', 'max@example.com')];
+      create.mockResolvedValue(recipient(9, 'Max', { email: 'max@example.com' }));
+      subscribe.mockResolvedValueOnce({
+        succeeded: [],
+        failed: [{ channel: 'email', error: apiError(500, 'down') }],
+      });
+      renderForm();
+      pickMax();
+      fireEvent.click(consent());
+      fireEvent.click(submitButton());
+
+      subscribe.mockResolvedValueOnce({ succeeded: [sub(11, 9, 'email')], failed: [] });
+      fireEvent.click(await screen.findByTestId('add-subscriber-retry'));
+      await waitFor(() => expect(onDone).toHaveBeenCalled());
+      expect(create).toHaveBeenCalledTimes(1);
+    });
   });
 
   describe('existing subscribers', () => {

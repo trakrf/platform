@@ -9,7 +9,8 @@ import type {
 
 export interface UseNotificationRecipientsOptions {
   enabled?: boolean;
-  refetchOnMount?: boolean;
+  /** 'always' refetches even when the cached list is still fresh. */
+  refetchOnMount?: boolean | 'always';
 }
 
 /**
