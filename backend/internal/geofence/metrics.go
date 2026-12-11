@@ -35,7 +35,7 @@ var (
 
 	metricUndelivered = promauto.NewCounter(prometheus.CounterOpts{
 		Name: "geofence_alarms_undelivered_total",
-		Help: "Alarms whose every output-device drive returned an error. A drive over the broker that published cleanly is not counted: the reader does not confirm it.",
+		Help: "Alarms whose every output-device drive returned an error when fired. A presence output retries a failed ON on a later read (the next read after one failure, a read at least 2 s on after more), and a retry that lands is recorded in output_drives as alarm_retry. A drive over the broker that published cleanly is not counted: the reader does not confirm it.",
 	})
 
 	metricDriveWriteErrors = promauto.NewCounter(prometheus.CounterOpts{

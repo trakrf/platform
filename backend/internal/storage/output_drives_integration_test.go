@@ -57,14 +57,14 @@ func TestRecordOutputDrive_ListsEachDeviceNewestFirst(t *testing.T) {
 	require.NoError(t, err)
 
 	t0 := time.Now().Truncate(time.Millisecond)
-	require.NoError(t, db.Store.RecordOutputDrive(ctx, orgID, storage.OutputDriveRow{
+	require.NoError(t, db.Store.RecordOutputDrives(ctx, orgID, storage.OutputDriveRow{
 		OutputDeviceID: horn, AlarmEventID: &alarmID, On: true, Cause: storage.DriveCauseAlarm,
 		Err: errors.New("device unreachable: dial tcp 192.0.2.10:80: i/o timeout"), Latency: 5003 * time.Millisecond, DrivenAt: t0,
 	}))
-	require.NoError(t, db.Store.RecordOutputDrive(ctx, orgID, storage.OutputDriveRow{
+	require.NoError(t, db.Store.RecordOutputDrives(ctx, orgID, storage.OutputDriveRow{
 		OutputDeviceID: horn, On: false, Cause: storage.DriveCauseAgeOut, Latency: 12 * time.Millisecond, DrivenAt: t0.Add(time.Minute),
 	}))
-	require.NoError(t, db.Store.RecordOutputDrive(ctx, orgID, storage.OutputDriveRow{
+	require.NoError(t, db.Store.RecordOutputDrives(ctx, orgID, storage.OutputDriveRow{
 		OutputDeviceID: strobe, AlarmEventID: &alarmID, On: true, Cause: storage.DriveCauseAlarm, Latency: 40 * time.Millisecond, DrivenAt: t0,
 	}))
 
@@ -97,7 +97,7 @@ func TestRecordOutputDrive_SurvivesACancelledContext(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel() // the HTTP client hung up before the drive returned
-	require.NoError(t, db.Store.RecordOutputDrive(ctx, orgID, storage.OutputDriveRow{
+	require.NoError(t, db.Store.RecordOutputDrives(ctx, orgID, storage.OutputDriveRow{
 		OutputDeviceID: horn, On: true, Cause: storage.DriveCauseTest, DrivenAt: time.Now(),
 	}))
 
@@ -115,7 +115,7 @@ func TestOutputDrives_RLSIsolatesByOrg(t *testing.T) {
 		`INSERT INTO trakrf.organizations (name, identifier, is_active)
 		 VALUES ('Test Organization B', 'test-org-b', true) RETURNING id`).Scan(&orgB))
 	horn := createOutput(t, db, orgA, "horn")
-	require.NoError(t, db.Store.RecordOutputDrive(ctx, orgA, storage.OutputDriveRow{
+	require.NoError(t, db.Store.RecordOutputDrives(ctx, orgA, storage.OutputDriveRow{
 		OutputDeviceID: horn, On: true, Cause: storage.DriveCauseTest, DrivenAt: time.Now(),
 	}))
 
@@ -150,10 +150,10 @@ func TestRecordOutputDrive_UnconfirmedSuccessIsSent(t *testing.T) {
 	orgID := testutil.CreateTestAccount(t, db.AdminPool)
 	horn := createOutput(t, db, orgID, "horn")
 
-	require.NoError(t, db.Store.RecordOutputDrive(ctx, orgID, storage.OutputDriveRow{
+	require.NoError(t, db.Store.RecordOutputDrives(ctx, orgID, storage.OutputDriveRow{
 		OutputDeviceID: horn, On: true, Cause: storage.DriveCauseTest, Unconfirmed: true, DrivenAt: time.Now(),
 	}))
-	require.NoError(t, db.Store.RecordOutputDrive(ctx, orgID, storage.OutputDriveRow{
+	require.NoError(t, db.Store.RecordOutputDrives(ctx, orgID, storage.OutputDriveRow{
 		OutputDeviceID: horn, On: false, Cause: storage.DriveCauseTest, Unconfirmed: true,
 		Err: errors.New("broker unreachable"), DrivenAt: time.Now().Add(time.Second),
 	}))

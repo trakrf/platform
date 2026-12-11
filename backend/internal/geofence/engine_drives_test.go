@@ -102,20 +102,27 @@ func TestEvaluate_AlarmInsertFailureStillDrivesAndRecords(t *testing.T) {
 	}
 }
 
-func TestEvaluate_DriveRecordFailureDoesNotStopTheNextDevice(t *testing.T) {
+// A failed drive-row write changes nothing the drives did: both outputs are
+// driven, and an alarm they delivered is not counted undelivered.
+func TestEvaluate_DriveRecordFailureChangesNoDelivery(t *testing.T) {
 	s := &fakeStore{devices: []outputdevice.OutputDevice{dev(1, nil), dev(2, nil)}, driveErr: errors.New("db down")}
 	d := &fakeDriver{}
 	e := newTestEngine(Config{RSSIThreshold: -65, LatchTTL: time.Minute}, s, d)
 	defer e.Stop()
 
+	before := undelivered(t)
 	e.Evaluate(context.Background(), 42, 9, time.Unix(1000, 0), []storage.ResolvedRead{read("EPC1", -50)})
 
 	if d.onCount() != 2 {
 		t.Fatalf("ON drives = %d, want 2", d.onCount())
 	}
+	if got := undelivered(t) - before; got != 0 {
+		t.Errorf("undelivered += %v after a failed row write, want 0", got)
+	}
 }
 
-func TestEvaluate_PresenceRefreshRecordsCauseRefresh(t *testing.T) {
+// A refresh that worked like the ON before it writes no row; the edge ON does.
+func TestEvaluate_PresenceUnchangedRefreshWritesNoRow(t *testing.T) {
 	s := presenceStore()
 	e := presenceEngine(t, &fakeDriver{}, s)
 	t0 := time.Unix(1000, 0)
@@ -124,14 +131,11 @@ func TestEvaluate_PresenceRefreshRecordsCauseRefresh(t *testing.T) {
 	evalAt(e, 2, t0.Add(presenceRefreshEvery))
 
 	drives := s.recordedDrives()
-	if len(drives) != 2 {
-		t.Fatalf("drive rows = %d, want the edge ON and one refresh", len(drives))
+	if len(drives) != 1 {
+		t.Fatalf("drive rows = %d, want only the edge ON", len(drives))
 	}
 	if drives[0].Cause != storage.DriveCauseAlarm || drives[0].AlarmEventID == nil {
 		t.Errorf("first drive = %+v, want the alarm ON naming its fire", drives[0])
-	}
-	if drives[1].Cause != storage.DriveCauseRefresh || drives[1].AlarmEventID != nil || !drives[1].On {
-		t.Errorf("second drive = %+v, want a refresh ON with no alarm id", drives[1])
 	}
 }
 
