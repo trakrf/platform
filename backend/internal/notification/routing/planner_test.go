@@ -82,7 +82,7 @@ func (f *fakeStore) ListSubscribersForAsset(context.Context, int, int) ([]notifi
 	return f.subs, nil
 }
 
-func (f *fakeStore) IsSuppressed(context.Context, int, notificationdelivery.Channel, string) (bool, error) {
+func (f *fakeStore) IsSuppressed(context.Context, int, notificationdelivery.Channel, string, int) (bool, error) {
 	f.storeCalls++
 	return false, nil
 }
@@ -235,7 +235,7 @@ func TestPlan_LocationChangeTriggerUsesOnlyLocationChangeSource(t *testing.T) {
 	assert.Nil(t, e.AlarmEventID)
 }
 
-func planCrossing(t *testing.T, occ notificationevent.Occurrence, locations map[int]string) (*harness, DeliveryMessage) {
+func planMove(t *testing.T, occ notificationevent.Occurrence, locations map[int]string) (*harness, DeliveryMessage) {
 	t.Helper()
 	r, err := NewTemplateRenderer()
 	require.NoError(t, err)
@@ -254,24 +254,31 @@ func planCrossing(t *testing.T, occ notificationevent.Occurrence, locations map[
 
 func intp(v int) *int { return &v }
 
-func TestPlanner_CrossingUsesCrossingTemplate(t *testing.T) {
-	_, msg := planCrossing(t, notificationevent.Occurrence{
-		LocationID: intp(4), FromLocationID: intp(3), Origin: notificationevent.OriginReaderCrossing,
-	}, map[int]string{3: "Dock 3", 4: "Dock 4"})
-	assert.Contains(t, msg.Body, "moved from Dock 3 to Dock 4")
-	assert.Equal(t, notificationevent.SourceLocationChange, msg.Source)
+func TestPlanner_EveryMoveNamesWhereItCameFrom(t *testing.T) {
+	for _, origin := range []notificationevent.Origin{
+		notificationevent.OriginReader, notificationevent.OriginReaderCrossing,
+		notificationevent.OriginManualSave, notificationevent.OriginManualOverride,
+	} {
+		t.Run(string(origin), func(t *testing.T) {
+			_, msg := planMove(t, notificationevent.Occurrence{
+				LocationID: intp(4), FromLocationID: intp(3), Origin: origin,
+			}, map[int]string{3: "Dock 3", 4: "Dock 4"})
+			assert.Contains(t, msg.Body, "moved from Dock 3 to Dock 4")
+			assert.Equal(t, notificationevent.SourceLocationChange, msg.Source)
+		})
+	}
 }
 
-func TestPlanner_ReaderMoveKeepsSeenAt(t *testing.T) {
-	_, msg := planCrossing(t, notificationevent.Occurrence{
-		LocationID: intp(4), FromLocationID: intp(3), Origin: notificationevent.OriginReader,
-	}, map[int]string{3: "Dock 3", 4: "Dock 4"})
-	assert.Contains(t, msg.Body, "was seen at Dock 4")
-	assert.NotContains(t, msg.Body, "moved from")
+func TestPlanner_FirstLocationLeavesOutFrom(t *testing.T) {
+	_, msg := planMove(t, notificationevent.Occurrence{
+		LocationID: intp(4), Origin: notificationevent.OriginManualSave,
+	}, map[int]string{4: "Dock 4"})
+	assert.Contains(t, msg.Body, "is now at Dock 4")
+	assert.NotContains(t, msg.Body, "from")
 }
 
 func TestPlanner_DeletedFromLocationReadsUnknown(t *testing.T) {
-	_, msg := planCrossing(t, notificationevent.Occurrence{
+	_, msg := planMove(t, notificationevent.Occurrence{
 		LocationID: intp(4), FromLocationID: intp(3), Origin: notificationevent.OriginReaderCrossing,
 	}, map[int]string{4: "Dock 4"})
 	assert.Contains(t, msg.Body, "moved from an unknown location to Dock 4")

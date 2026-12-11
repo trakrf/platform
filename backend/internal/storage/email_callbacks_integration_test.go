@@ -4,6 +4,7 @@ package storage_test
 
 import (
 	"context"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -73,6 +74,16 @@ func TestEmailCallbackPersistence(t *testing.T) {
 			require.Equal(t, next.ReasonSubtype, *reasonSubtype)
 		}
 	}
+	// Labels are trimmed before they are measured, and blank ones become NULL.
+	spaced := event
+	spaced.ProviderEventID, spaced.Type = "spaced-detail", email.EventBounced
+	spaced.ReasonType, spaced.ReasonSubtype = " "+strings.Repeat("x", 64)+"\n", "\t"
+	require.NoError(t, consumer.HandleEvent(ctx, spaced))
+	var trimmed string
+	var blank *string
+	require.NoError(t, db.AdminPool.QueryRow(ctx, `SELECT reason_type, reason_subtype FROM trakrf.email_callback_events WHERE provider_event_id = 'spaced-detail'`).Scan(&trimmed, &blank))
+	require.Equal(t, strings.Repeat("x", 64), trimmed)
+	require.Nil(t, blank)
 	var unclassified bool
 	require.NoError(t, db.AdminPool.QueryRow(ctx, `SELECT reason_type IS NULL AND reason_subtype IS NULL FROM trakrf.email_callback_events WHERE provider_event_id = 'event-1'`).Scan(&unclassified))
 	require.True(t, unclassified)
@@ -81,7 +92,7 @@ func TestEmailCallbackPersistence(t *testing.T) {
 	require.NoError(t, consumer.HandleEvent(ctx, otherProvider))
 	var count int
 	require.NoError(t, db.AdminPool.QueryRow(ctx, `SELECT count(*) FROM trakrf.email_callback_events`).Scan(&count))
-	require.Equal(t, 7, count)
+	require.Equal(t, 8, count)
 	// Canceled writes and real database failures must never acknowledge success.
 	canceled, cancel := context.WithCancel(ctx)
 	cancel()
@@ -122,7 +133,7 @@ func TestEmailCallbackReasonsMigrationRoundTrip(t *testing.T) {
 func TestEmailCallbackMigrationRoundTrip(t *testing.T) {
 	db := testutil.SetupTestDBFull(t)
 	ctx := context.Background()
-	// Suppressions (000053) and delivery outcomes (000064) reference this
+	// Suppressions (000053) and delivery outcomes (000065) reference this
 	// table; unwind those first, as
 	// migrating down would.
 	exec := func(name string) {
@@ -132,7 +143,7 @@ func TestEmailCallbackMigrationRoundTrip(t *testing.T) {
 		_, err = db.AdminPool.Exec(ctx, string(sql))
 		require.NoError(t, err)
 	}
-	exec("000064_email_delivery_outcome.down.sql")
+	exec("000065_email_delivery_outcome.down.sql")
 	exec("000063_email_callback_reasons.down.sql")
 	exec("000053_suppression_source_callback_fks.down.sql")
 	exec("000042_email_callback_events.down.sql")
@@ -142,7 +153,7 @@ func TestEmailCallbackMigrationRoundTrip(t *testing.T) {
 	exec("000042_email_callback_events.up.sql")
 	exec("000053_suppression_source_callback_fks.up.sql")
 	exec("000063_email_callback_reasons.up.sql")
-	exec("000064_email_delivery_outcome.up.sql")
+	exec("000065_email_delivery_outcome.up.sql")
 	var count int
 	require.NoError(t, db.AdminPool.QueryRow(ctx, `SELECT count(*) FROM trakrf.email_callback_events`).Scan(&count))
 	require.Zero(t, count)

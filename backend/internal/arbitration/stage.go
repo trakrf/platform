@@ -113,6 +113,7 @@ func (r *Run) Committed() {
 	if r.res == nil {
 		return
 	}
+	held := r.s.arb.Len()
 	r.s.arb.Apply(*r.res)
 	r.done = true
 	for _, a := range r.res.Assignments {
@@ -120,7 +121,9 @@ func (r *Run) Committed() {
 			metricSwitches.Inc()
 		}
 	}
-	metricAssets.Set(float64(r.s.arb.Len()))
+	// Each org's actor has its own arbiter (TRA-1420), so the gauge sums
+	// their changes rather than reporting one arbiter's size.
+	metricAssets.Add(float64(r.s.arb.Len() - held))
 }
 
 // Live is each asset's live room from the committed scan (the strongest

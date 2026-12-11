@@ -324,3 +324,39 @@ func TestDispatch_EndToEnd_OptedOutAfterPlanning(t *testing.T) {
 	require.Empty(t, sender.sent())
 	f.jobStateEventually(t, *d.RiverJobID, "cancelled")
 }
+
+// Someone who unsubscribes from one asset stops getting alerts about it, even
+// one already queued, and keeps getting alerts about their other assets.
+func TestDispatch_EndToEnd_UnsubscribedFromOneAssetAfterPlanning(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		sameAsset bool
+		wantState string
+	}{{"this asset", true, "permanently_failed"}, {"another asset", false, "delivered"}} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			sender := &e2eEmail{sub: email.Submission{ProviderMessageID: "re_one_asset"}}
+			f := newE2EFixture(t, sender)
+			_, err := f.planner.Plan(ctx, f.trigger)
+			require.NoError(t, err)
+
+			var assetID int
+			if tc.sameAsset {
+				require.NoError(t, f.db.AdminPool.QueryRow(ctx,
+					`SELECT asset_id FROM trakrf.notification_deliveries WHERE org_id = $1`, f.orgID).Scan(&assetID))
+			} else {
+				assetID = testutil.CreateTestAsset(t, f.db.AdminPool, f.orgID, "other-asset").ID
+			}
+			require.NoError(t, f.db.Store.SetEmailUnsubscribed(ctx, f.orgID, e2eAddress, &assetID, true))
+
+			f.start(t)
+
+			d := f.waitDelivery(t, func(d deliveryRow) bool { return d.State == "permanently_failed" || d.State == "delivered" })
+			require.Equal(t, tc.wantState, d.State)
+			if tc.sameAsset {
+				require.Equal(t, "opted_out", *d.ErrorKind)
+				require.Empty(t, sender.sent())
+			}
+		})
+	}
+}
