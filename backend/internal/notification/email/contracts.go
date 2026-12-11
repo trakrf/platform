@@ -86,6 +86,8 @@ const (
 )
 
 // MaxReasonLength bounds the provider classification labels kept on an event.
+// It must match email_callback_events_reason_check (migration 000063): raising
+// only this one would make longer labels fail to store.
 const MaxReasonLength = 64
 
 // CallbackEvent is an immutable normalized provider event. Provider together
