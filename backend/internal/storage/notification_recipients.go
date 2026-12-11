@@ -13,6 +13,9 @@ var (
 	ErrNotificationRecipientNotFound = errors.New("notification recipient not found")
 	ErrSubscriptionAssetNotFound     = errors.New("asset not found")
 	ErrChannelContactMismatch        = errors.New("channel requires a matching contact on the recipient")
+	// ErrRecipientUnsubscribed: the contact's email address unsubscribed itself
+	// from the asset or the whole org. An operator can never undo that.
+	ErrRecipientUnsubscribed = errors.New("recipient unsubscribed from these alerts")
 )
 
 const notificationRecipientColumns = `id, org_id, name, email, phone, is_active, created_at, updated_at, deleted_at`
@@ -151,15 +154,32 @@ func (s *Storage) DeleteNotificationRecipient(ctx context.Context, orgID, id int
 	return rowsAffected > 0, nil
 }
 
-const subscriptionColumns = `id, org_id, asset_id, recipient_id, channel, is_active, created_at, updated_at`
+// subscriptionColumns is read from trakrf.asset_notification_recipients,
+// unaliased, in SELECT and RETURNING alike. The unsubscribed column looks up
+// the contact's current address, so an opt-out follows the address, not the
+// contact: changing the address away and back, or deleting and re-creating
+// the contact, does not lose it.
+const subscriptionColumns = `id, org_id, asset_id, recipient_id, channel, is_active,
+	(asset_notification_recipients.channel = 'email' AND EXISTS (
+		SELECT 1
+		  FROM trakrf.notification_recipients nr
+		  JOIN trakrf.notification_suppressions ns
+		    ON ns.org_id = nr.org_id AND ns.channel = 'email' AND lower(ns.address) = lower(nr.email)
+		 WHERE nr.id = asset_notification_recipients.recipient_id
+		   AND nr.org_id = asset_notification_recipients.org_id
+		   AND ns.reason = 'email_unsubscribe' AND ns.cleared_at IS NULL
+		   AND (ns.asset_id IS NULL OR ns.asset_id = asset_notification_recipients.asset_id))),
+	created_at, updated_at`
 
 func scanSubscription(row pgx.Row, sub *notificationrecipient.Subscription) error {
-	return row.Scan(&sub.ID, &sub.OrgID, &sub.AssetID, &sub.RecipientID, &sub.Channel, &sub.IsActive, &sub.CreatedAt, &sub.UpdatedAt)
+	return row.Scan(&sub.ID, &sub.OrgID, &sub.AssetID, &sub.RecipientID, &sub.Channel, &sub.IsActive, &sub.Unsubscribed, &sub.CreatedAt, &sub.UpdatedAt)
 }
 
 // checkSubscriptionTarget is the rule every active subscription must meet: a
 // live asset, a live recipient, and the contact detail its channel needs. The
-// trigger in migration 000047 enforces the same rules as a backstop.
+// trigger in migration 000047 enforces the same rules as a backstop. An email
+// address that unsubscribed itself from the asset or the org is refused too:
+// only that person can turn the alerts back on.
 func checkSubscriptionTarget(ctx context.Context, tx pgx.Tx, orgID, assetID, recipientID int, channel string) error {
 	var exists bool
 	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM trakrf.assets WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL)`, assetID, orgID).Scan(&exists); err != nil {
@@ -180,11 +200,29 @@ func checkSubscriptionTarget(ctx context.Context, tx pgx.Tx, orgID, assetID, rec
 	if (channel == notificationrecipient.ChannelEmail && email == nil) || (channel == notificationrecipient.ChannelSMS && phone == nil) {
 		return ErrChannelContactMismatch
 	}
-	return nil
+	if channel != notificationrecipient.ChannelEmail {
+		return nil
+	}
+	var unsubscribed bool
+	if err := tx.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM trakrf.notification_suppressions
+			 WHERE org_id = $1 AND channel = 'email' AND lower(address) = lower($2)
+			   AND reason = 'email_unsubscribe' AND cleared_at IS NULL
+			   AND (asset_id IS NULL OR asset_id = $3))`,
+		orgID, *email, assetID).Scan(&unsubscribed); err != nil {
+		return err
+	}
+	if unsubscribed {
+		return ErrRecipientUnsubscribed
+	}
+	return checkEmailNotBlocked(ctx, tx, orgID, *email)
 }
 
 func isSubscriptionSentinel(err error) bool {
-	return errors.Is(err, ErrSubscriptionAssetNotFound) || errors.Is(err, ErrNotificationRecipientNotFound) || errors.Is(err, ErrChannelContactMismatch)
+	return errors.Is(err, ErrSubscriptionAssetNotFound) || errors.Is(err, ErrNotificationRecipientNotFound) ||
+		errors.Is(err, ErrChannelContactMismatch) || errors.Is(err, ErrRecipientUnsubscribed) ||
+		isEmailBlockedSentinel(err)
 }
 
 // CreateAssetNotificationSubscription subscribes a recipient to an asset on a
@@ -207,7 +245,7 @@ func (s *Storage) CreateAssetNotificationSubscription(ctx context.Context, orgID
 			DO UPDATE SET is_active = true WHERE NOT trakrf.asset_notification_recipients.is_active
 			RETURNING `+subscriptionColumns+`, (xmax = 0)`,
 			orgID, assetID, recipientID, channel).
-			Scan(&sub.ID, &sub.OrgID, &sub.AssetID, &sub.RecipientID, &sub.Channel, &sub.IsActive, &sub.CreatedAt, &sub.UpdatedAt, &created)
+			Scan(&sub.ID, &sub.OrgID, &sub.AssetID, &sub.RecipientID, &sub.Channel, &sub.IsActive, &sub.Unsubscribed, &sub.CreatedAt, &sub.UpdatedAt, &created)
 		if !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
