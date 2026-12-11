@@ -8,7 +8,7 @@ import {
 } from '@/hooks/notifications';
 import { useOrgMembers } from '@/hooks/orgs/useOrgMembers';
 import { getApiErrorMessage } from '@/lib/api/errorMessage';
-import { blockedReason, contactChoices } from '@/lib/notifications/contactChoices';
+import { blockedReason, contactChoices, type ContactChoice } from '@/lib/notifications/contactChoices';
 import {
   joinPhone,
   validateContactForm,
@@ -17,7 +17,7 @@ import {
 } from '@/lib/notifications/validators';
 import { PaidGate } from '@/components/entitlement';
 import { AlertConsentCheckbox } from './AlertConsentCheckbox';
-import { ContactPicker } from './ContactPicker';
+import { ExistingContactField } from './ExistingContactField';
 import { PhoneInput } from './PhoneInput';
 import type { NotificationChannel } from '@/types/notifications';
 
@@ -63,20 +63,21 @@ function isConflict(error: unknown) {
 
 /**
  * Subscribe a contact to one asset by email, SMS or both. A new contact, or an
- * org member who is not a contact yet, is created first; if a subscribe call then fails the contact is kept and only
- * the failed channels are offered for retry.
+ * org member who is not a contact yet, is created first; if a subscribe call
+ * then fails the contact is kept and only the failed channels can be retried.
  */
 export function AddSubscriberForm({ assetId, assetName, onDone, onCancel }: AddSubscriberFormProps) {
-  const { recipients, isLoading: recipientsLoading } = useNotificationRecipients();
-  const { members, isLoading: membersLoading } = useOrgMembers();
-  const isLoading = recipientsLoading || membersLoading;
+  // Always refetched: a contact someone else added must not be offered as a member.
+  const saved = useNotificationRecipients({ refetchOnMount: 'always' });
+  const { members, isLoading: membersLoading, error: membersError } = useOrgMembers();
   const current = useAssetSubscriptions(assetId);
   const { subscriptions } = current;
   const { create } = useNotificationRecipientMutations();
   const { subscribe } = useAssetSubscriptionMutations(assetId);
 
-  const contacts = useMemo(() => contactChoices(recipients, members), [recipients, members]);
-  const noContacts = !isLoading && contacts.length === 0;
+  const contacts = useMemo(() => contactChoices(saved.recipients, members), [saved.recipients, members]);
+  const isLoading = saved.isLoading || (membersLoading && contacts.length === 0);
+  const noContacts = !isLoading && contacts.every((c) => c.inactive);
 
   const [modeChoice, setModeChoice] = useState<Mode | null>(null);
   const mode: Mode = modeChoice ?? (noContacts ? 'new' : 'existing');
@@ -114,7 +115,10 @@ export function AddSubscriberForm({ assetId, assetName, onDone, onCancel }: AddS
       [r.name, r.email, r.phone].some((v) => v?.toLowerCase().includes(q))
     );
   }, [contacts, search, subscribersUnknown, isLoading]);
-  const selected = filtered.find((r) => r.key === selectedKey);
+  // Once their contact is created a member leaves the list, so the choice made
+  // at submit stands until subscribing is done.
+  const [submittedChoice, setSubmittedChoice] = useState<ContactChoice | null>(null);
+  const selected = submittedChoice ?? filtered.find((r) => r.key === selectedKey);
 
   const subscriptionFor = (recipientId: number | null, channel: NotificationChannel) =>
     subscriptions.find((s) => s.recipient_id === recipientId && s.channel === channel);
@@ -222,8 +226,19 @@ export function AddSubscriberForm({ assetId, assetName, onDone, onCancel }: AddS
               };
         try {
           ({ id, name } = await create(details));
-          if (mode === 'existing') setSelectedKey(String(id));
+          if (mode === 'existing') {
+            setSubmittedChoice(selected ?? null);
+            setSelectedKey(String(id));
+          }
         } catch (err) {
+          if (mode === 'existing' && isConflict(err)) {
+            await saved.refetch();
+            setSelectedKey(null);
+            setConsent(false);
+            setSubmitted(false);
+            setServerError(`${name} is already a contact. Pick them again from the updated list.`);
+            return;
+          }
           const message = getApiErrorMessage(err, 'Failed to create contact');
           setServerError(
             isConflict(err)
@@ -297,43 +312,28 @@ export function AddSubscriberForm({ assetId, assetName, onDone, onCancel }: AddS
       )}
 
       {mode === 'existing' ? (
-        <div>
-          <label htmlFor="add-subscriber-contact-search" className={LABEL}>
-            Contact
-          </label>
-          <input
-            id="add-subscriber-contact-search"
-            data-testid="add-subscriber-contact-search"
-            type="search"
-            placeholder="Search by name, email or phone"
-            value={search}
-            disabled={locked}
-            onChange={(e) => setSearch(e.target.value)}
-            className={inputClass(false)}
-          />
-          {filtered.length > 0 && (
-            <ContactPicker
-              contacts={filtered}
-              selectedKey={selectedKey}
-              disabled={locked}
-              blockedReason={(r) => blockedReason(r, subscriptions)}
-              onSelect={(key) => {
-                setSelectedKey(key);
-                setUnchecked(new Set());
-                setConsent(false);
-              }}
-            />
-          )}
-          {filtered.length === 0 && (
-            <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">
-              {isLoading || current.isLoading
-                ? 'Loading contacts…'
-                : subscribersUnknown
-                  ? 'Could not load who is already subscribed. Close this and try again.'
-                  : 'No contacts match your search.'}
-            </p>
-          )}
-        </div>
+        <ExistingContactField
+          contacts={filtered}
+          search={search}
+          onSearch={setSearch}
+          selectedKey={selectedKey}
+          disabled={locked}
+          blockedReason={(r) => blockedReason(r, subscriptions)}
+          onSelect={(key) => {
+            setSelectedKey(key);
+            setUnchecked(new Set());
+            setConsent(false);
+            setServerError(null);
+          }}
+          emptyText={
+            isLoading || current.isLoading
+              ? 'Loading contacts…'
+              : subscribersUnknown
+                ? 'Could not load who is already subscribed. Close this and try again.'
+                : 'No contacts match your search.'
+          }
+          membersFailed={!!membersError}
+        />
       ) : (
         <div className="space-y-3">
           {noContacts && (
