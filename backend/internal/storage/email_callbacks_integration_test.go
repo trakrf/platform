@@ -4,6 +4,7 @@ package storage_test
 
 import (
 	"context"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -73,6 +74,16 @@ func TestEmailCallbackPersistence(t *testing.T) {
 			require.Equal(t, next.ReasonSubtype, *reasonSubtype)
 		}
 	}
+	// Labels are trimmed before they are measured, and blank ones become NULL.
+	spaced := event
+	spaced.ProviderEventID, spaced.Type = "spaced-detail", email.EventBounced
+	spaced.ReasonType, spaced.ReasonSubtype = " "+strings.Repeat("x", 64)+"\n", "\t"
+	require.NoError(t, consumer.HandleEvent(ctx, spaced))
+	var trimmed string
+	var blank *string
+	require.NoError(t, db.AdminPool.QueryRow(ctx, `SELECT reason_type, reason_subtype FROM trakrf.email_callback_events WHERE provider_event_id = 'spaced-detail'`).Scan(&trimmed, &blank))
+	require.Equal(t, strings.Repeat("x", 64), trimmed)
+	require.Nil(t, blank)
 	var unclassified bool
 	require.NoError(t, db.AdminPool.QueryRow(ctx, `SELECT reason_type IS NULL AND reason_subtype IS NULL FROM trakrf.email_callback_events WHERE provider_event_id = 'event-1'`).Scan(&unclassified))
 	require.True(t, unclassified)
@@ -81,7 +92,7 @@ func TestEmailCallbackPersistence(t *testing.T) {
 	require.NoError(t, consumer.HandleEvent(ctx, otherProvider))
 	var count int
 	require.NoError(t, db.AdminPool.QueryRow(ctx, `SELECT count(*) FROM trakrf.email_callback_events`).Scan(&count))
-	require.Equal(t, 7, count)
+	require.Equal(t, 8, count)
 	// Canceled writes and real database failures must never acknowledge success.
 	canceled, cancel := context.WithCancel(ctx)
 	cancel()

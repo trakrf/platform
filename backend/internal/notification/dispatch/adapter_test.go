@@ -48,7 +48,7 @@ type fakeChecker struct {
 	err        error
 }
 
-func (f *fakeChecker) IsSuppressed(_ context.Context, orgID int, ch notificationdelivery.Channel, address string) (bool, error) {
+func (f *fakeChecker) IsSuppressed(_ context.Context, orgID int, ch notificationdelivery.Channel, address string, assetID int) (bool, error) {
 	f.calls++
 	f.gotOrg, f.gotChannel, f.gotAddr = orgID, ch, address
 	return f.suppressed, f.err
