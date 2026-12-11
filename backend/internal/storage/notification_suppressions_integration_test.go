@@ -53,14 +53,14 @@ func TestIsSuppressed(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := db.Store.IsSuppressed(ctx, orgID, tc.ch, tc.address)
+			got, err := db.Store.IsSuppressed(ctx, orgID, tc.ch, tc.address, 0)
 			require.NoError(t, err)
 			require.Equal(t, tc.want, got)
 		})
 	}
 
 	t.Run("other org sees its own row", func(t *testing.T) {
-		got, err := db.Store.IsSuppressed(ctx, otherOrg, notificationdelivery.ChannelEmail, "elsewhere@x.test")
+		got, err := db.Store.IsSuppressed(ctx, otherOrg, notificationdelivery.ChannelEmail, "elsewhere@x.test", 0)
 		require.NoError(t, err)
 		require.True(t, got)
 	})
@@ -74,9 +74,9 @@ func TestIsSuppressed_LookupErrorIsReturned(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	got, err := db.Store.IsSuppressed(ctx, orgID, notificationdelivery.ChannelEmail, "secret@x.test")
+	got, err := db.Store.IsSuppressed(ctx, orgID, notificationdelivery.ChannelEmail, "secret@x.test", 0)
 	require.Error(t, err)
 	require.False(t, got)
-	require.NotContains(t, err.Error(), "secret@x.test")
+	require.NotContains(t, err.Error(), "secret@x.test", 0)
 	require.ErrorIs(t, err, context.Canceled)
 }
