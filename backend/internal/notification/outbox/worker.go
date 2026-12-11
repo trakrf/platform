@@ -107,6 +107,9 @@ func (w *DeliveryWorker) Work(ctx context.Context, job *river.Job[DeliveryJobArg
 		Channel:    delivery.Channel,
 		Payload:    delivery.Payload,
 	}
+	if delivery.AssetID != nil {
+		cmd.AssetID = *delivery.AssetID
+	}
 
 	result, sendErr := w.adapter.Send(ctx, cmd)
 	outcome := ClassifyOutcome(sendErr)

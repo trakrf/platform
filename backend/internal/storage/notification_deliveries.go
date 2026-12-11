@@ -13,7 +13,7 @@ import (
 
 const notificationDeliveryColumns = `id, org_id, delivery_id, channel, river_job_id, state,
 	attempt_count, last_error_kind, provider_message_id, created_at, last_attempted_at, finalized_at,
-	event_id, recipient_id, asset_id, payload`
+	event_id, recipient_id, asset_id, payload, outcome, outcome_at`
 
 // scanNotificationDelivery scans notificationDeliveryColumns, in order.
 func scanNotificationDelivery(row pgx.Row, d *notificationdelivery.NotificationDelivery) error {
@@ -22,7 +22,7 @@ func scanNotificationDelivery(row pgx.Row, d *notificationdelivery.NotificationD
 		&d.ID, &d.OrgID, &d.DeliveryID, &channel, &d.RiverJobID, &state,
 		&d.AttemptCount, &d.LastErrorKind, &d.ProviderMessageID,
 		&d.CreatedAt, &d.LastAttemptedAt, &d.FinalizedAt,
-		&d.EventID, &d.RecipientID, &d.AssetID, &d.Payload)
+		&d.EventID, &d.RecipientID, &d.AssetID, &d.Payload, &d.Outcome, &d.OutcomeAt)
 	if err != nil {
 		return err
 	}
@@ -159,19 +159,24 @@ func (s *Storage) UpdateNotificationDeliveryState(ctx context.Context, orgID int
 		if err != nil {
 			return err
 		}
-		if tag.RowsAffected() > 0 {
+		if tag.RowsAffected() == 0 {
+			var exists bool
+			if err := tx.QueryRow(ctx,
+				`SELECT EXISTS (SELECT 1 FROM trakrf.notification_deliveries WHERE id = $1 AND org_id = $2)`,
+				id, orgID).Scan(&exists); err != nil {
+				return err
+			}
+			if exists {
+				return notificationdelivery.ErrFinished
+			}
+			return fmt.Errorf("notification delivery %d not found for org %d", id, orgID)
+		}
+		if providerMessageID == nil {
 			return nil
 		}
-		var exists bool
-		if err := tx.QueryRow(ctx,
-			`SELECT EXISTS (SELECT 1 FROM trakrf.notification_deliveries WHERE id = $1 AND org_id = $2)`,
-			id, orgID).Scan(&exists); err != nil {
-			return err
-		}
-		if exists {
-			return notificationdelivery.ErrFinished
-		}
-		return fmt.Errorf("notification delivery %d not found for org %d", id, orgID)
+		// A provider callback can arrive before the message id is stored.
+		_, err = tx.Exec(ctx, `SELECT trakrf.apply_email_delivery_outcome($1)`, *providerMessageID)
+		return err
 	})
 	if err != nil {
 		return fmt.Errorf("failed to update notification delivery state: %w", err)
