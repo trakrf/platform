@@ -1,4 +1,4 @@
-import { useState, useEffect, Suspense } from 'react';
+import { useState, useEffect, useRef, Suspense } from 'react';
 import { useUIStore, useDeviceStore, useAuthStore } from '@/stores';
 import type { TabType } from '@/stores';
 import { ReaderState } from '@/worker/types/reader';
@@ -86,6 +86,21 @@ export default function App() {
   // before the mount effect below sets the tab.
   const onUnsubscribePage =
     activeTab === 'unsubscribe' || window.location.hash.split('?')[0] === '#unsubscribe';
+
+  // The content area is the page's scroller, so the scroll keys (PageDown,
+  // Space, arrows) only work once focus is inside it. Hand it focus whenever
+  // what it shows changes: on load, on navigation from anywhere (sidebar,
+  // header, back button), on sign-in or sign-out, and when the shell comes back
+  // after a forced password change. Focus already in the page stays put, and so
+  // does focus in a dialog or a form field outside it.
+  const contentRef = useRef<HTMLElement>(null);
+  useEffect(() => {
+    const content = contentRef.current;
+    const active = document.activeElement;
+    if (content && !content.contains(active) && !active?.closest('[role="dialog"], input, textarea, select')) {
+      content.focus({ preventScroll: true });
+    }
+  }, [activeTab, isAuthenticated, mustChangePassword]);
 
   useEffect(() => {
     if (onUnsubscribePage) return;
@@ -381,7 +396,11 @@ export default function App() {
   }
 
   return (
-    <div className="min-h-screen bg-gray-50 dark:bg-gray-900 flex relative">
+    <div className="h-screen h-dvh print:h-auto bg-gray-50 dark:bg-gray-900 flex relative">
+      {/* The window never scrolls: the shell is as tall as the window (h-dvh,
+          with h-screen for browsers without dvh) and the content area below
+          the header scrolls, both ways. Printing undoes that, or only the
+          part on screen would print. */}
       <Toaster
         position="top-center"
         toastOptions={{
@@ -416,7 +435,7 @@ export default function App() {
         </>
       )}
 
-      <div className="flex-1 flex flex-col xl:ml-64">
+      <div className="flex-1 min-w-0 min-h-0 flex flex-col xl:ml-64">
         <EnvironmentBanner />
         <ErrorBoundary name="Header">
           <Header onMenuToggle={() => setIsMobileMenuOpen(!isMobileMenuOpen)} isMobileMenuOpen={isMobileMenuOpen} />
@@ -425,11 +444,19 @@ export default function App() {
           <CurrentOrgSubscriptionNotice />
         </ErrorBoundary>
 
-        <div className="flex-1 p-2 md:p-8 bg-gray-50 dark:bg-gray-900">
-          <ErrorBoundary name="Tab Content">
-            {renderTabContent()}
-          </ErrorBoundary>
-        </div>
+        {/* A page wider or taller than the window scrolls here, under the header,
+            so the header and the sidebar never move and the sideways scrollbar
+            sits at the bottom of the window. `grid` sizes the one box inside to
+            the larger of this area and the page's own content, in both
+            directions: cards stay as wide as what is in them, and a screen's
+            `h-full` root still fills the area. */}
+        <main ref={contentRef} tabIndex={-1} aria-label="Page content" className="flex-1 min-h-0 overflow-auto print:overflow-visible grid bg-gray-50 dark:bg-gray-900 focus:outline-none" data-testid="content-scroll">
+          <div className="p-2 md:p-8">
+            <ErrorBoundary name="Tab Content">
+              {renderTabContent()}
+            </ErrorBoundary>
+          </div>
+        </main>
       </div>
     </div>
   );
