@@ -322,7 +322,11 @@ const (
 	complainedDetail = "This address marked an alert email as spam, so alert emails cannot be sent to it."
 )
 
-// respondStorage maps the subscription sentinels to 404/400 and defers
+// unsubscribedDetail is shown to the operator as is. Product decision: an
+// operator can never undo a person's own unsubscribe.
+const unsubscribedDetail = "This person unsubscribed from these alerts. Only they can turn them back on."
+
+// respondStorage maps the subscription sentinels to 404/400/409 and defers
 // everything else, including SQLSTATE 23505 on duplicate contacts, to the
 // shared storage-error mapper (409 conflict), as when a channel change would
 // duplicate another of the recipient's subscriptions on the asset.
@@ -334,6 +338,8 @@ func (h *Handler) respondStorage(w http.ResponseWriter, r *http.Request, err err
 		httputil.Respond404(w, r, "asset not found", reqID)
 	case errors.Is(err, storage.ErrChannelContactMismatch):
 		httputil.WriteJSONError(w, r, http.StatusBadRequest, modelerrors.ErrValidation, err.Error(), reqID)
+	case errors.Is(err, storage.ErrRecipientUnsubscribed):
+		httputil.WriteJSONError(w, r, http.StatusConflict, modelerrors.ErrConflict, unsubscribedDetail, reqID)
 	case errors.Is(err, storage.ErrRecipientEmailBounced):
 		httputil.WriteJSONError(w, r, http.StatusConflict, modelerrors.ErrConflict, bouncedDetail, reqID)
 	case errors.Is(err, storage.ErrRecipientEmailComplained):
