@@ -103,6 +103,7 @@ func (w *DeliveryWorker) Work(ctx context.Context, job *river.Job[DeliveryJobArg
 
 	cmd := Command{
 		DeliveryID: delivery.DeliveryID,
+		PublicID:   delivery.PublicID,
 		OrgID:      job.Args.OrgID,
 		Channel:    delivery.Channel,
 		Payload:    delivery.Payload,
