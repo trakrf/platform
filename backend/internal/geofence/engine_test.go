@@ -27,7 +27,7 @@ type fakeStore struct {
 	driveErr    error
 	onRecord    func(rows []storage.OutputDriveRow) // called on each record, before it is kept
 
-	mu        sync.Mutex // drives are recorded from the presence timer goroutine too
+	mu        sync.Mutex // drives are recorded from the presence timer goroutine too; rows from concurrent orgs
 	drives    []storage.OutputDriveRow
 	driveOrgs []int
 }
@@ -65,6 +65,8 @@ func (s *fakeStore) InsertAlarmEvent(_ context.Context, _ int, ev storage.AlarmE
 	if s.insertErr != nil {
 		return 0, s.insertErr
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.rows = append(s.rows, ev)
 	return int64(len(s.rows)), nil
 }
