@@ -96,3 +96,54 @@ func TestEmailUnsubscribe_ErrorsOmitAddress(t *testing.T) {
 	require.ErrorIs(t, err, context.Canceled)
 	require.NotContains(t, err.Error(), "secret@x.test")
 }
+
+func TestGetAlertEmail(t *testing.T) {
+	db := testutil.SetupTestDBFull(t)
+	ctx := context.Background()
+	f := newAlertFixture(t, db)
+	var otherOrg int
+	require.NoError(t, db.AdminPool.QueryRow(ctx,
+		`INSERT INTO trakrf.organizations (name, identifier, is_active) VALUES ('Other Co', 'other-co', true) RETURNING id`,
+	).Scan(&otherOrg))
+	var address, assetName, orgName string
+	require.NoError(t, db.AdminPool.QueryRow(ctx, `
+		SELECT d.payload->>'to', a.name, o.name
+		FROM trakrf.notification_deliveries d
+		JOIN trakrf.assets a ON a.id = d.asset_id
+		JOIN trakrf.organizations o ON o.id = d.org_id
+		WHERE d.public_id = $1`, f.alarmEmail).Scan(&address, &assetName, &orgName))
+	require.NotEmpty(t, address)
+
+	got, err := db.Store.GetAlertEmail(ctx, f.orgID, f.alarmEmail)
+	require.NoError(t, err)
+	require.Equal(t, &storage.AlertEmail{
+		Address: address, AssetID: f.assetA, AssetName: assetName, OrgName: orgName,
+	}, got)
+
+	t.Run("still works after the contact's address is changed", func(t *testing.T) {
+		_, err := db.AdminPool.Exec(ctx,
+			`UPDATE trakrf.notification_recipients SET email = 'new@x.test' WHERE id = $1`, f.alice)
+		require.NoError(t, err)
+		got, err := db.Store.GetAlertEmail(ctx, f.orgID, f.alarmEmail)
+		require.NoError(t, err)
+		require.Equal(t, address, got.Address, "the link belongs to the address the email went to")
+	})
+
+	var internalID int64
+	require.NoError(t, db.AdminPool.QueryRow(ctx,
+		`SELECT id FROM trakrf.notification_deliveries WHERE public_id = $1`, f.alarmEmail).Scan(&internalID))
+	for name, c := range map[string]struct {
+		org int
+		id  int64
+	}{
+		"another org":     {otherOrg, f.alarmEmail},
+		"a text message":  {f.orgID, f.alarmSMS},
+		"the internal id": {f.orgID, internalID},
+	} {
+		t.Run("finds nothing for "+name, func(t *testing.T) {
+			got, err := db.Store.GetAlertEmail(ctx, c.org, c.id)
+			require.NoError(t, err)
+			require.Nil(t, got)
+		})
+	}
+}

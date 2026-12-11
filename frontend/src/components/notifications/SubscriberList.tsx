@@ -10,6 +10,7 @@ import { getApiErrorMessage } from '@/lib/api/errorMessage';
 import { ConfirmModal } from '@/components/shared';
 import { EmailBlockedNote } from '@/components/notifications/EmailBlockedNote';
 import { PaidGate } from '@/components/entitlement';
+import { AlertConsentCheckbox } from './AlertConsentCheckbox';
 import type {
   NotificationChannel,
   NotificationRecipient,
@@ -31,6 +32,13 @@ interface Row {
   recipient: NotificationRecipient | undefined;
 }
 
+/** A channel change waiting for the operator to confirm consent. */
+interface ChannelSwitch {
+  subscription: NotificationSubscription;
+  channel: NotificationChannel;
+  consent: boolean;
+}
+
 function detailFor(recipient: NotificationRecipient, channel: NotificationChannel) {
   return channel === 'email' ? recipient.email : recipient.phone;
 }
@@ -48,20 +56,22 @@ export function SubscriberList({ assetId, assetName }: SubscriberListProps) {
   } = useNotificationRecipients();
   const { update, isUpdating } = useAssetSubscriptionMutations(assetId);
   const [confirming, setConfirming] = useState<Row | null>(null);
+  const [switching, setSwitching] = useState<ChannelSwitch | null>(null);
 
-  // Escape should dismiss only the confirm dialog, not the notifications modal
+  // Escape should dismiss only the open confirmation, not the notifications modal
   // under it: catch it on window in the capture phase, before the modal's
   // document-level listener sees it.
   useEffect(() => {
-    if (!confirming) return;
+    if (!confirming && !switching) return;
     const handler = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
       e.stopPropagation();
-      setConfirming(null);
+      if (confirming) setConfirming(null);
+      else setSwitching(null);
     };
     window.addEventListener('keydown', handler, true);
     return () => window.removeEventListener('keydown', handler, true);
-  }, [confirming]);
+  }, [confirming, switching]);
 
   const rows = useMemo<Row[]>(() => {
     const byId = new Map(recipients.map((r) => [r.id, r]));
@@ -78,8 +88,22 @@ export function SubscriberList({ assetId, assetName }: SubscriberListProps) {
       });
   }, [subscriptions, recipients]);
 
-  const changeChannel = async (subscription: NotificationSubscription, channel: NotificationChannel) => {
-    if (channel === subscription.channel) return;
+  const isTaken = (recipientId: number, channel: NotificationChannel, exceptId: number) =>
+    subscriptions.some(
+      (s) => s.recipient_id === recipientId && s.channel === channel && s.id !== exceptId
+    );
+
+  // Agreeing to one channel is not agreeing to the other, so a change is only
+  // sent once the operator confirms consent for the new one.
+  const requestChannel = (subscription: NotificationSubscription, channel: NotificationChannel) =>
+    setSwitching(
+      channel === subscription.channel ? null : { subscription, channel, consent: false }
+    );
+
+  const confirmChannel = async () => {
+    if (!switching?.consent) return;
+    const { subscription, channel } = switching;
+    setSwitching(null);
     try {
       await update({ id: subscription.id, channel });
       toast.success(`Now sending ${CHANNEL_LABELS[channel]} alerts`);
@@ -141,7 +165,7 @@ export function SubscriberList({ assetId, assetName }: SubscriberListProps) {
           <li
             key={sub.id}
             data-testid={`subscriber-row-${sub.id}`}
-            className={`flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-3 px-3 py-2.5 ${
+            className={`flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2 sm:gap-3 px-3 py-2.5 ${
               sub.is_active ? '' : 'opacity-60'
             }`}
           >
@@ -181,10 +205,10 @@ export function SubscriberList({ assetId, assetName }: SubscriberListProps) {
                       <select
                         data-testid={`subscriber-channel-${sub.id}`}
                         aria-label={`Channel for ${recipient.name}`}
-                        value={sub.channel}
+                        value={switching?.subscription.id === sub.id ? switching.channel : sub.channel}
                         disabled={isUpdating}
                         onChange={(e) =>
-                          changeChannel(sub, e.target.value as NotificationChannel)
+                          requestChannel(sub, e.target.value as NotificationChannel)
                         }
                         className="px-2 py-1 text-sm border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 disabled:opacity-50"
                       >
@@ -192,7 +216,9 @@ export function SubscriberList({ assetId, assetName }: SubscriberListProps) {
                           <option
                             key={channel}
                             value={channel}
-                            disabled={!detailFor(recipient, channel)}
+                            disabled={
+                              !detailFor(recipient, channel) || isTaken(recipient.id, channel, sub.id)
+                            }
                           >
                             {CHANNEL_LABELS[channel]}
                           </option>
@@ -221,6 +247,42 @@ export function SubscriberList({ assetId, assetName }: SubscriberListProps) {
                   )}
                 </div>
               </PaidGate>
+            )}
+
+            {recipient && switching?.subscription.id === sub.id && (
+              <div data-testid={`subscriber-switch-${sub.id}`} className="w-full space-y-2">
+                <AlertConsentCheckbox
+                  id={`subscriber-consent-${sub.id}`}
+                  channels={[switching.channel]}
+                  contactName={recipient.name}
+                  email={recipient.email ?? ''}
+                  phone={recipient.phone ?? ''}
+                  assetName={assetName}
+                  checked={switching.consent}
+                  showError={false}
+                  disabled={isUpdating}
+                  onChange={(consent) => setSwitching({ ...switching, consent })}
+                />
+                <div className="flex justify-end gap-2">
+                  <button
+                    type="button"
+                    data-testid={`subscriber-switch-cancel-${sub.id}`}
+                    onClick={() => setSwitching(null)}
+                    className={`${BUTTON_BASE} text-gray-700 bg-white hover:bg-gray-50 border-gray-300 dark:text-gray-300 dark:bg-gray-800 dark:hover:bg-gray-700 dark:border-gray-600`}
+                  >
+                    Keep {CHANNEL_LABELS[sub.channel]}
+                  </button>
+                  <button
+                    type="button"
+                    data-testid={`subscriber-switch-confirm-${sub.id}`}
+                    disabled={!switching.consent || isUpdating}
+                    onClick={confirmChannel}
+                    className={`${BUTTON_BASE} text-white bg-blue-600 hover:bg-blue-700 border-blue-600 dark:bg-blue-500 dark:hover:bg-blue-600 dark:border-blue-500`}
+                  >
+                    Switch to {CHANNEL_LABELS[switching.channel]}
+                  </button>
+                </div>
+              </div>
             )}
           </li>
         ))}

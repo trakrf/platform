@@ -64,6 +64,13 @@ const subscription = (
   ...overrides,
 });
 
+/** Picks the other channel, ticks consent and confirms. */
+const switchChannel = (id: number, channel: string) => {
+  fireEvent.change(screen.getByTestId(`subscriber-channel-${id}`), { target: { value: channel } });
+  fireEvent.click(screen.getByTestId(`subscriber-consent-${id}-checkbox`));
+  fireEvent.click(screen.getByTestId(`subscriber-switch-confirm-${id}`));
+};
+
 const renderList = () => render(<SubscriberList assetId={5} assetName="Forklift" />);
 
 describe('SubscriberList', () => {
@@ -156,11 +163,53 @@ describe('SubscriberList', () => {
     expect(within(select).getByRole('option', { name: 'SMS' })).toBeDisabled();
   });
 
-  it('changes the channel', async () => {
+  it('disables a channel the contact already has another subscription on', () => {
+    hookState.subscriptions = [subscription(11, 1), subscription(14, 1, { channel: 'sms', is_active: false })];
+    renderList();
+
+    const select = screen.getByTestId('subscriber-channel-11');
+    expect(within(select).getByRole('option', { name: 'SMS' })).toBeDisabled();
+  });
+
+  it('asks for consent to the new channel before changing it', () => {
     hookState.subscriptions = [subscription(11, 1)];
     renderList();
 
     fireEvent.change(screen.getByTestId('subscriber-channel-11'), { target: { value: 'sms' } });
+
+    expect(screen.getByTestId('subscriber-consent-11')).toHaveTextContent(
+      'I confirm Zoe has agreed to receive recurring automated SMS alerts from TrakRF about Forklift at +15550001.'
+    );
+    expect(screen.getByTestId('subscriber-consent-11-checkbox')).not.toBeChecked();
+    expect(screen.getByTestId('subscriber-switch-confirm-11')).toBeDisabled();
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  it('keeps the channel when the change is cancelled or Escape is pressed', () => {
+    hookState.subscriptions = [subscription(11, 1)];
+    renderList();
+    const outer = vi.fn();
+    document.addEventListener('keydown', outer);
+    const select = screen.getByTestId('subscriber-channel-11');
+
+    fireEvent.change(select, { target: { value: 'sms' } });
+    fireEvent.click(screen.getByTestId('subscriber-switch-cancel-11'));
+    expect(select).toHaveValue('email');
+
+    fireEvent.change(select, { target: { value: 'sms' } });
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(screen.queryByTestId('subscriber-switch-11')).not.toBeInTheDocument();
+    expect(select).toHaveValue('email');
+    expect(outer).not.toHaveBeenCalled();
+    expect(update).not.toHaveBeenCalled();
+    document.removeEventListener('keydown', outer);
+  });
+
+  it('changes the channel', async () => {
+    hookState.subscriptions = [subscription(11, 1)];
+    renderList();
+
+    switchChannel(11, 'sms');
 
     await waitFor(() => expect(update).toHaveBeenCalledWith({ id: 11, channel: 'sms' }));
   });
@@ -170,7 +219,7 @@ describe('SubscriberList', () => {
     update.mockRejectedValue({ response: { status: 409 } });
     renderList();
 
-    fireEvent.change(screen.getByTestId('subscriber-channel-11'), { target: { value: 'sms' } });
+    switchChannel(11, 'sms');
 
     await waitFor(() =>
       expect(toast.error).toHaveBeenCalledWith(
@@ -186,7 +235,7 @@ describe('SubscriberList', () => {
     });
     renderList();
 
-    fireEvent.change(screen.getByTestId('subscriber-channel-11'), { target: { value: 'sms' } });
+    switchChannel(11, 'sms');
 
     await waitFor(() => expect(toast.error).toHaveBeenCalledWith('phone required'));
   });

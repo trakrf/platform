@@ -24,6 +24,8 @@ const (
 	DeliveryDelivered        DeliveryOutcome = "delivered"
 	DeliveryRetryableFailure DeliveryOutcome = "retryable_failure"
 	DeliveryPermanentFailure DeliveryOutcome = "permanent_failure"
+	// DeliveryHeld: the provider refused our account, so the delivery waits.
+	DeliveryHeld DeliveryOutcome = "held"
 )
 
 // Metrics records bounded outbox outcomes. Owns no global registration;
