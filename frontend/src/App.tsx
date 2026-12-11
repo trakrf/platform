@@ -42,6 +42,7 @@ const ReportsScreen = lazyWithRetry(() => import('@/components/ReportsScreen'));
 const ReportsHistoryScreen = lazyWithRetry(() => import('@/components/ReportsHistoryScreen'));
 const SuperadminOrgsScreen = lazyWithRetry(() => import('@/components/SuperadminOrgsScreen'));
 const NotificationsScreen = lazyWithRetry(() => import('@/components/notifications/NotificationsScreen'));
+const UnsubscribeScreen = lazyWithRetry(() => import('@/components/notifications/UnsubscribeScreen'));
 const ContactsScreen = lazyWithRetry(() => import('@/components/notifications/ContactsScreen'));
 const MusteringScreen = lazyWithRetry(() => import('@/components/mustering/MusteringScreen'));
 const KitsScreen = lazyWithRetry(() => import('@/components/kits/KitsScreen'));
@@ -55,7 +56,7 @@ const ForcedPasswordChangeScreen = lazyWithRetry(() => import('@/components/auth
 // valid hash targets here; whether they *resolve* is decided by the capability
 // registry at render time, not by this list. Resolving them here would bounce a
 // granted user's bookmark on every cold load, before the profile lands.
-const VALID_TABS: TabType[] = ['scan', 'locate', 'kits', 'assets', 'locations', 'scan-devices', 'output-devices', 'live-reads', 'reports', 'reports-history', 'notifications', 'notification-contacts', 'mustering', 'settings', 'help', 'login', 'signup', 'forgot-password', 'reset-password', 'create-org', 'org-members', 'org-settings', 'org-geofence-defaults', 'accept-invite', 'api-keys', 'webhooks', 'admin-orgs', 'profile'];
+const VALID_TABS: TabType[] = ['scan', 'locate', 'kits', 'assets', 'locations', 'scan-devices', 'output-devices', 'live-reads', 'reports', 'reports-history', 'notifications', 'notification-contacts', 'mustering', 'settings', 'help', 'login', 'signup', 'forgot-password', 'reset-password', 'create-org', 'org-members', 'org-settings', 'org-geofence-defaults', 'accept-invite', 'api-keys', 'webhooks', 'admin-orgs', 'profile', 'unsubscribe'];
 
 export default function App() {
   const activeTab = useUIStore((state) => state.activeTab);
@@ -79,18 +80,27 @@ export default function App() {
     (state) => state.profile?.must_change_password ?? state.user?.must_change_password ?? false
   );
 
-  useEffect(() => {
-    initOpenReplay();
-  }, []);
+  // The unsubscribe page needs no login, and its address holds a token. Starting
+  // a session could send a visitor with an expired login to the login page, and a
+  // session recording would keep the token. The hash covers the first render,
+  // before the mount effect below sets the tab.
+  const onUnsubscribePage =
+    activeTab === 'unsubscribe' || window.location.hash.split('?')[0] === '#unsubscribe';
 
   useEffect(() => {
+    if (onUnsubscribePage) return;
+    initOpenReplay();
+  }, [onUnsubscribePage]);
+
+  useEffect(() => {
+    if (onUnsubscribePage) return;
     // Initialize auth state from persisted storage
     useAuthStore.getState().initialize();
     // If already authenticated, fetch profile to get org data
     if (useAuthStore.getState().isAuthenticated) {
       useAuthStore.getState().fetchProfile();
     }
-  }, []);
+  }, [onUnsubscribePage]);
 
   const parseHash = (hash: string = window.location.hash.slice(1)) => {
     const queryIndex = hash.indexOf('?');
@@ -329,6 +339,18 @@ export default function App() {
       </Suspense>
     );
   };
+
+  // Opened from an alert email, usually by someone with no account, so it shows
+  // none of the app around it and comes before the password gate.
+  if (activeTab === 'unsubscribe') {
+    return (
+      <ErrorBoundary name="Unsubscribe">
+        <Suspense fallback={<LoadingScreen />}>
+          <UnsubscribeScreen />
+        </Suspense>
+      </ErrorBoundary>
+    );
+  }
 
   // TRA-1135: a user still on the password an operator typed for them gets the
   // change-password screen instead of the app — not instead of the tab content.

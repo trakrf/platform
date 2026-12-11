@@ -39,6 +39,7 @@ const ALL_TABS_MAP: Record<TabType, true> = {
   'api-keys': true,
   webhooks: true,
   'admin-orgs': true,
+  unsubscribe: true,
 };
 
 const ALL_TABS: TabType[] = Object.keys(ALL_TABS_MAP) as TabType[];
