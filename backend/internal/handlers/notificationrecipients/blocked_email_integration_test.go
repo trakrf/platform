@@ -94,3 +94,55 @@ func TestNotificationSubscriptions_TurningBackOnABouncedAddressIsRefused(t *test
 	require.NoError(t, err)
 	require.Equal(t, http.StatusOK, do(t, r, orgID, http.MethodPatch, subPath, map[string]any{"is_active": true}).Code)
 }
+
+// TestNotificationRecipients_ShowBlockedEmail: the contact list and a single
+// contact say when their email address bounced or complained, so the screen
+// can ask for the address to be checked. It follows the address.
+func TestNotificationRecipients_ShowBlockedEmail(t *testing.T) {
+	r, db, orgID := newRouter(t)
+	bounced := createRecipient(t, r, orgID, map[string]any{"name": "B", "email": "bounced@acme.test"})
+	spam := createRecipient(t, r, orgID, map[string]any{"name": "S", "email": "spam@acme.test"})
+	fine := createRecipient(t, r, orgID, map[string]any{"name": "F", "email": "fine@acme.test"})
+	smsOnly := createRecipient(t, r, orgID, map[string]any{"name": "P", "phone": "+15551234567"})
+	blockAddress(t, db, orgID, "BOUNCED@acme.test", "email_bounce")
+	blockAddress(t, db, orgID, "spam@acme.test", "email_complaint")
+	blockAddress(t, db, orgID, "fine@acme.test", "manual")
+
+	type contact struct {
+		ID           int     `json:"id"`
+		EmailBlocked *string `json:"email_blocked"`
+	}
+	rec := do(t, r, orgID, http.MethodGet, "/api/v1/notification-recipients", nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	var list struct {
+		Data []contact `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &list))
+	got := map[int]*string{}
+	for _, c := range list.Data {
+		got[c.ID] = c.EmailBlocked
+	}
+	require.Len(t, got, 4)
+	require.NotNil(t, got[bounced])
+	require.Equal(t, "bounced", *got[bounced])
+	require.NotNil(t, got[spam])
+	require.Equal(t, "complained", *got[spam])
+	require.Nil(t, got[fine], "only bounces and complaints count")
+	require.Nil(t, got[smsOnly])
+
+	rec = do(t, r, orgID, http.MethodGet, "/api/v1/notification-recipients/"+strconv.Itoa(bounced), nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	var one struct {
+		Data contact `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &one))
+	require.NotNil(t, one.Data.EmailBlocked)
+	require.Equal(t, "bounced", *one.Data.EmailBlocked)
+
+	// Correcting the address clears it.
+	rec = do(t, r, orgID, http.MethodPatch, "/api/v1/notification-recipients/"+strconv.Itoa(bounced), map[string]any{"email": "fixed@acme.test"})
+	require.Equal(t, http.StatusOK, rec.Code)
+	rec = do(t, r, orgID, http.MethodGet, "/api/v1/notification-recipients/"+strconv.Itoa(bounced), nil)
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &one))
+	require.Nil(t, one.Data.EmailBlocked)
+}
