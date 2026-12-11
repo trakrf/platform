@@ -79,12 +79,17 @@ func classifyError(err error, submitted bool) *email.ProviderError {
 		case failure.status == http.StatusConflict:
 			// A concurrent or unrecognized conflict can refer to a submission
 			// still in flight. Only the explicit payload mismatch is known.
-			result.OutcomeUnknown = failure.conflict != "invalid_idempotent_request"
-			if failure.conflict == "concurrent_idempotent_requests" {
+			result.OutcomeUnknown = failure.name != "invalid_idempotent_request"
+			if failure.name == "concurrent_idempotent_requests" {
 				result.Kind = email.ErrorTransient
 			}
+		case failure.status == http.StatusUnauthorized || failure.status == http.StatusForbidden:
+			result.Kind = email.ErrorAccount
 		case failure.status == http.StatusTooManyRequests:
 			result.Kind = email.ErrorTransient
+			if failure.name == "daily_quota_exceeded" || failure.name == "monthly_quota_exceeded" {
+				result.Kind = email.ErrorAccount
+			}
 		case failure.status == http.StatusRequestTimeout || failure.status >= 500:
 			result.Kind = email.ErrorTransient
 			result.OutcomeUnknown = true
