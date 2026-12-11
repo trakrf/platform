@@ -41,6 +41,7 @@ vi.mock('@/components/shared/pagination', () => ({
 }));
 
 const mockAlerts = vi.mocked(useNotificationAlerts);
+const refetch = vi.fn();
 
 const alert = { id: '1', asset_name: 'Blue Wind RV' } as NotificationAlert;
 
@@ -52,6 +53,27 @@ function returnAlerts(alerts: NotificationAlert[], total = alerts.length) {
     perPage: filters.per_page ?? 20,
     isLoading: false,
     error: null,
+    isFetching: false,
+    refetch,
+  }));
+}
+
+/** What axios throws: it always carries a message of its own. */
+const httpError = (status: number, detail?: string) =>
+  Object.assign(new Error(`Request failed with status code ${status}`), {
+    response: { status, data: detail ? { error: { detail } } : '' },
+  });
+
+function failAlerts(error: unknown, alerts: NotificationAlert[] = [], total = alerts.length) {
+  mockAlerts.mockImplementation((filters = {}) => ({
+    alerts,
+    total,
+    page: filters.page ?? 1,
+    perPage: filters.per_page ?? 20,
+    isLoading: false,
+    error,
+    isFetching: false,
+    refetch,
   }));
 }
 
@@ -60,6 +82,7 @@ const lastCall = () => mockAlerts.mock.calls[mockAlerts.mock.calls.length - 1][0
 describe('NotificationsScreen', () => {
   beforeEach(() => {
     mockAlerts.mockReset();
+    refetch.mockReset();
   });
 
   it('renders the alert list with filters above it', () => {
@@ -80,35 +103,48 @@ describe('NotificationsScreen', () => {
   });
 
   it('shows the server detail when the load error carries one', () => {
-    mockAlerts.mockReturnValue({
-      alerts: [],
-      total: 0,
-      page: 1,
-      perPage: 20,
-      isLoading: false,
-      error: Object.assign(new Error('Request failed with status code 400'), {
-        response: { data: { error: { detail: 'to must not be earlier than from' } } },
-      }),
-    });
+    failAlerts(httpError(400, 'to must not be earlier than from'));
     render(<NotificationsScreen />);
 
     expect(screen.getByRole('alert')).toHaveTextContent('to must not be earlier than from');
   });
 
-  it('shows a load error instead of the empty state', () => {
-    mockAlerts.mockReturnValue({
-      alerts: [],
-      total: 0,
-      page: 1,
-      perPage: 20,
-      isLoading: false,
-      error: new Error(),
-    });
+  it.each([
+    ['a server error with no detail', httpError(503)],
+    ['a dropped connection', new Error('Network Error')],
+  ])('says the alerts failed to load, not that there are none, after %s', (_, error) => {
+    failAlerts(error);
     render(<NotificationsScreen />);
 
     expect(screen.getByRole('alert')).toHaveTextContent('Failed to load alerts');
+    expect(screen.getByRole('alert')).not.toHaveTextContent(error.message);
     expect(screen.queryByText('No alerts yet')).not.toBeInTheDocument();
-    expect(screen.getByTestId('alert-filter-from')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(refetch).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('button', { name: 'Back to page 1' })).not.toBeInTheDocument();
+  });
+
+  it('offers a way back when a later page fails to load', () => {
+    returnAlerts([alert], 45);
+    render(<NotificationsScreen />);
+    fireEvent.click(screen.getByRole('button', { name: 'Next page' }));
+    expect(lastCall()).toMatchObject({ page: 2 });
+
+    failAlerts(httpError(500));
+    fireEvent.click(screen.getByRole('button', { name: 'Next page' }));
+    expect(lastCall()).toMatchObject({ page: 3 });
+    returnAlerts([alert], 45);
+    fireEvent.click(screen.getByRole('button', { name: 'Back to page 1' }));
+    expect(lastCall()).toMatchObject({ page: 1 });
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('keeps alerts already loaded when a refresh fails', () => {
+    failAlerts(httpError(502), [alert]);
+    render(<NotificationsScreen />);
+
+    expect(screen.getByTestId('alert-list')).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 
   it('shows a no-match state with a clear action when filters exclude everything', () => {
