@@ -11,7 +11,7 @@ import (
 	"github.com/trakrf/platform/backend/internal/models/notificationdelivery"
 )
 
-const notificationDeliveryColumns = `id, org_id, delivery_id, channel, river_job_id, state,
+const notificationDeliveryColumns = `id, public_id, org_id, delivery_id, channel, river_job_id, state,
 	attempt_count, last_error_kind, provider_message_id, created_at, last_attempted_at, finalized_at,
 	event_id, recipient_id, asset_id, payload`
 
@@ -19,7 +19,7 @@ const notificationDeliveryColumns = `id, org_id, delivery_id, channel, river_job
 func scanNotificationDelivery(row pgx.Row, d *notificationdelivery.NotificationDelivery) error {
 	var channel, state string
 	err := row.Scan(
-		&d.ID, &d.OrgID, &d.DeliveryID, &channel, &d.RiverJobID, &state,
+		&d.ID, &d.PublicID, &d.OrgID, &d.DeliveryID, &channel, &d.RiverJobID, &state,
 		&d.AttemptCount, &d.LastErrorKind, &d.ProviderMessageID,
 		&d.CreatedAt, &d.LastAttemptedAt, &d.FinalizedAt,
 		&d.EventID, &d.RecipientID, &d.AssetID, &d.Payload)

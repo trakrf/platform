@@ -47,7 +47,7 @@ func NewSenderWithHTTPClient(config Config, original *http.Client) (*Sender, err
 func (s *Sender) SendEmail(ctx context.Context, cmd email.Command) (email.Submission, error) {
 	if strings.TrimSpace(cmd.DeliveryID) == "" || !validAddress(cmd.To, false) ||
 		strings.TrimSpace(cmd.Subject) == "" || strings.ContainsAny(cmd.Subject, "\r\n") ||
-		(strings.TrimSpace(cmd.Text) == "" && strings.TrimSpace(cmd.HTML) == "") {
+		(strings.TrimSpace(cmd.Text) == "" && strings.TrimSpace(cmd.HTML) == "") || !validHeaders(cmd.Headers) {
 		return email.Submission{}, &email.ProviderError{Kind: email.ErrorInvalid}
 	}
 	if err := ctx.Err(); err != nil {
@@ -61,6 +61,7 @@ func (s *Sender) SendEmail(ctx context.Context, cmd email.Command) (email.Submis
 		Subject: cmd.Subject,
 		Text:    cmd.Text,
 		Html:    cmd.HTML,
+		Headers: cmd.Headers,
 	}, &sdk.SendEmailOptions{IdempotencyKey: deliveryKey(cmd.DeliveryID)})
 	if err != nil {
 		return email.Submission{}, classifyError(err, true)
@@ -71,6 +72,19 @@ func (s *Sender) SendEmail(ctx context.Context, cmd email.Command) (email.Submis
 	return email.Submission{ProviderMessageID: sent.Id}, nil
 }
 
+// allowedHeaders are the only extra headers an alert email may carry, so a
+// header can never add a recipient or change the sender.
+var allowedHeaders = map[string]bool{"List-Unsubscribe": true, "List-Unsubscribe-Post": true}
+
+func validHeaders(headers map[string]string) bool {
+	for name, value := range headers {
+		if !allowedHeaders[name] || strings.TrimSpace(value) == "" || strings.ContainsAny(value, "\r\n") {
+			return false
+		}
+	}
+	return true
+}
+
 func classifyError(err error, submitted bool) *email.ProviderError {
 	var failure *httpFailure
 	if errors.As(err, &failure) {
@@ -79,12 +93,17 @@ func classifyError(err error, submitted bool) *email.ProviderError {
 		case failure.status == http.StatusConflict:
 			// A concurrent or unrecognized conflict can refer to a submission
 			// still in flight. Only the explicit payload mismatch is known.
-			result.OutcomeUnknown = failure.conflict != "invalid_idempotent_request"
-			if failure.conflict == "concurrent_idempotent_requests" {
+			result.OutcomeUnknown = failure.name != "invalid_idempotent_request"
+			if failure.name == "concurrent_idempotent_requests" {
 				result.Kind = email.ErrorTransient
 			}
+		case failure.status == http.StatusUnauthorized || failure.status == http.StatusForbidden:
+			result.Kind = email.ErrorAccount
 		case failure.status == http.StatusTooManyRequests:
 			result.Kind = email.ErrorTransient
+			if failure.name == "daily_quota_exceeded" || failure.name == "monthly_quota_exceeded" {
+				result.Kind = email.ErrorAccount
+			}
 		case failure.status == http.StatusRequestTimeout || failure.status >= 500:
 			result.Kind = email.ErrorTransient
 			result.OutcomeUnknown = true

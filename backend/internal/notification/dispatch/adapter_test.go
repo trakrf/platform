@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -48,7 +49,7 @@ type fakeChecker struct {
 	err        error
 }
 
-func (f *fakeChecker) IsSuppressed(_ context.Context, orgID int, ch notificationdelivery.Channel, address string) (bool, error) {
+func (f *fakeChecker) IsSuppressed(_ context.Context, orgID int, ch notificationdelivery.Channel, address string, assetID int) (bool, error) {
 	f.calls++
 	f.gotOrg, f.gotChannel, f.gotAddr = orgID, ch, address
 	return f.suppressed, f.err
@@ -108,7 +109,7 @@ func TestAdapter_EmailMapsPlainTextAndStripsSubjectCRLF(t *testing.T) {
 		t.Fatalf("id = %q", res.ProviderMessageID)
 	}
 	want := email.Command{DeliveryID: "d-1", To: addrEmail, Subject: "Gate exit: Pallet 7", Text: "line1\nline2", HTML: ""}
-	if len(fe.calls) != 1 || fe.calls[0] != want {
+	if len(fe.calls) != 1 || !reflect.DeepEqual(fe.calls[0], want) {
 		t.Fatalf("calls = %+v, want %+v", fe.calls, want)
 	}
 }
