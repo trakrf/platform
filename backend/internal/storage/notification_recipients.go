@@ -30,11 +30,16 @@ const selectRecipientWithCount = `SELECT ` + notificationRecipientColumns + `,
 		(SELECT count(DISTINCT sub.asset_id)
 		   FROM trakrf.asset_notification_recipients sub
 		   JOIN trakrf.assets a ON a.id = sub.asset_id AND a.deleted_at IS NULL
-		  WHERE sub.org_id = r.org_id AND sub.recipient_id = r.id AND sub.is_active)
+		  WHERE sub.org_id = r.org_id AND sub.recipient_id = r.id AND sub.is_active),
+		(SELECT CASE WHEN bool_or(ns.reason = 'email_complaint') THEN 'complained' ELSE 'bounced' END
+		   FROM trakrf.notification_suppressions ns
+		  WHERE ns.org_id = r.org_id AND ns.channel = 'email' AND lower(ns.address) = lower(r.email)
+		    AND ns.reason IN ('email_bounce', 'email_complaint') AND ns.cleared_at IS NULL
+		 HAVING count(*) > 0)
 		FROM trakrf.notification_recipients r`
 
 func scanRecipientWithCount(row pgx.Row, r *notificationrecipient.RecipientWithCount) error {
-	return row.Scan(&r.ID, &r.OrgID, &r.Name, &r.Email, &r.Phone, &r.IsActive, &r.CreatedAt, &r.UpdatedAt, &r.DeletedAt, &r.SubscribedAssetCount)
+	return row.Scan(&r.ID, &r.OrgID, &r.Name, &r.Email, &r.Phone, &r.IsActive, &r.CreatedAt, &r.UpdatedAt, &r.DeletedAt, &r.SubscribedAssetCount, &r.EmailBlocked)
 }
 
 func (s *Storage) CreateNotificationRecipient(ctx context.Context, orgID int, req notificationrecipient.CreateRecipientRequest) (*notificationrecipient.Recipient, error) {
@@ -216,12 +221,13 @@ func checkSubscriptionTarget(ctx context.Context, tx pgx.Tx, orgID, assetID, rec
 	if unsubscribed {
 		return ErrRecipientUnsubscribed
 	}
-	return nil
+	return checkEmailNotBlocked(ctx, tx, orgID, *email)
 }
 
 func isSubscriptionSentinel(err error) bool {
 	return errors.Is(err, ErrSubscriptionAssetNotFound) || errors.Is(err, ErrNotificationRecipientNotFound) ||
-		errors.Is(err, ErrChannelContactMismatch) || errors.Is(err, ErrRecipientUnsubscribed)
+		errors.Is(err, ErrChannelContactMismatch) || errors.Is(err, ErrRecipientUnsubscribed) ||
+		isEmailBlockedSentinel(err)
 }
 
 // CreateAssetNotificationSubscription subscribes a recipient to an asset on a
