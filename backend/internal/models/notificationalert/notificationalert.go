@@ -36,6 +36,9 @@ type Alert struct {
 	Status             Status                        `json:"status"`
 	NotDeliveredReason *notificationdelivery.Outcome `json:"not_delivered_reason"`
 	NotDeliveredAt     *time.Time                    `json:"not_delivered_at"`
+	// MarkedAsSpamAt is when the recipient marked the email as spam. They
+	// received it, so Status stays sent.
+	MarkedAsSpamAt *time.Time `json:"marked_as_spam_at"`
 }
 
 // Status is whether a sent alert arrived, as far as the provider reported.

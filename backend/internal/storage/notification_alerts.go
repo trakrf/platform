@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -16,8 +17,9 @@ import (
 // and the total matching f before paging. Only delivered rows that carry their
 // routing context count as sent: pending, in-flight and failed deliveries, and
 // rows written before routing was recorded, are left out. A sent email the
-// provider later reported as bounced, complained or suppressed stays listed,
-// with status not_delivered and the reason.
+// provider later reported as bounced, suppressed or failed stays listed, with
+// status not_delivered and the reason. One marked as spam did arrive: it is
+// sent, with the time of the complaint.
 //
 // The count and the page both run on the deliveries alone (plus the event for
 // a type filter); names, places and the message are read only for the page's
@@ -67,11 +69,13 @@ func (s *Storage) ListNotificationAlerts(ctx context.Context, orgID int, f notif
 				publicID                             int64
 				source, channel                      string
 				alarmLocation, toLocation, fromPlace *string
+				outcome                              *notificationdelivery.Outcome
+				outcomeAt                            *time.Time
 			)
 			if err := rows.Scan(&publicID, &a.AssetID, &a.AssetName, &a.AssetExternalKey, &source, &a.OccurredAt,
 				&a.SentAt, &a.RecipientID, &a.RecipientName, &channel,
 				&a.Subject, &a.Body, &alarmLocation, &toLocation, &fromPlace,
-				&a.NotDeliveredReason, &a.NotDeliveredAt); err != nil {
+				&outcome, &outcomeAt); err != nil {
 				return err
 			}
 			a.Type = notificationevent.Source(source)
@@ -79,8 +83,13 @@ func (s *Storage) ListNotificationAlerts(ctx context.Context, orgID int, f notif
 			a.Channel = notificationdelivery.Channel(channel)
 			a.Details = alertDetails(a.Type, alarmLocation, toLocation, fromPlace)
 			a.Status = notificationalert.StatusSent
-			if a.NotDeliveredReason != nil {
+			switch {
+			case outcome == nil:
+			case *outcome == notificationdelivery.OutcomeComplained:
+				a.MarkedAsSpamAt = outcomeAt
+			default:
 				a.Status = notificationalert.StatusNotDelivered
+				a.NotDeliveredReason, a.NotDeliveredAt = outcome, outcomeAt
 			}
 			out = append(out, a)
 		}
@@ -127,9 +136,9 @@ func notificationAlertsFilter(orgID int, f notificationalert.ListFilter) (string
 	}
 	if f.Status != nil {
 		if *f.Status == notificationalert.StatusNotDelivered {
-			conds = append(conds, "d.outcome IS NOT NULL")
+			conds = append(conds, "d.outcome <> 'complained'")
 		} else {
-			conds = append(conds, "d.outcome IS NULL")
+			conds = append(conds, "(d.outcome IS NULL OR d.outcome = 'complained')")
 		}
 	}
 	if f.From != nil {

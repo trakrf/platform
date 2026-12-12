@@ -24,7 +24,8 @@ const (
 )
 
 // Outcome is what the provider reported after accepting an email. State keeps
-// meaning "accepted by the provider"; Outcome says it did not arrive.
+// meaning "accepted by the provider"; Outcome says it did not arrive, or, for
+// complained, that it arrived and the recipient marked it as spam.
 type Outcome string
 
 const (
@@ -59,7 +60,7 @@ type NotificationDelivery struct {
 	// Payload is the rendered message as raw JSON; nil means NULL. It holds
 	// the recipient's address and message text, so never log it.
 	Payload []byte
-	// Outcome is nil until a provider callback says the email did not arrive.
+	// Outcome is nil until a provider callback reports a problem with the email.
 	Outcome   *Outcome
 	OutcomeAt *time.Time
 }

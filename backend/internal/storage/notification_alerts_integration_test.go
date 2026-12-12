@@ -248,6 +248,30 @@ func TestListNotificationAlerts_NotDelivered(t *testing.T) {
 	require.Equal(t, []int64{f.alarmSMS, f.moveEmail}, alertIDs(t, alerts))
 }
 
+// An email marked as spam did arrive: it stays sent, with the complaint's time.
+func TestListNotificationAlerts_MarkedAsSpamIsSent(t *testing.T) {
+	db := testutil.SetupTestDBFull(t)
+	f := newAlertFixture(t, db)
+	markedAt := f.baseNow.Add(-50 * time.Minute)
+	_, err := db.AdminPool.Exec(context.Background(),
+		`UPDATE trakrf.notification_deliveries SET outcome = 'complained', outcome_at = $1 WHERE public_id = $2`, markedAt, f.alarmEmail)
+	require.NoError(t, err)
+
+	notDelivered, sent := notificationalert.StatusNotDelivered, notificationalert.StatusSent
+	alerts, total := listAlerts(t, db, f.orgID, notificationalert.ListFilter{Status: &notDelivered})
+	require.Zero(t, total)
+	require.Empty(t, alerts)
+	alerts, total = listAlerts(t, db, f.orgID, notificationalert.ListFilter{Status: &sent})
+	require.Equal(t, 3, total)
+	require.Equal(t, []int64{f.alarmEmail, f.alarmSMS, f.moveEmail}, alertIDs(t, alerts))
+	require.Equal(t, notificationalert.StatusSent, alerts[0].Status)
+	require.Nil(t, alerts[0].NotDeliveredReason)
+	require.Nil(t, alerts[0].NotDeliveredAt)
+	require.NotNil(t, alerts[0].MarkedAsSpamAt)
+	require.True(t, markedAt.Equal(*alerts[0].MarkedAsSpamAt))
+	require.Nil(t, alerts[1].MarkedAsSpamAt)
+}
+
 func TestListNotificationAlerts_PagesKeepTheTotal(t *testing.T) {
 	db := testutil.SetupTestDBFull(t)
 	f := newAlertFixture(t, db)

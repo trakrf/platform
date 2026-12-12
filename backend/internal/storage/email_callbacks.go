@@ -45,6 +45,7 @@ func (c *emailCallbackConsumer) HandleEvent(ctx context.Context, event email.Cal
 	// first receipt or discard distinct events for the same message. The
 	// delivery outcome is recomputed in the same transaction, so a failure
 	// leaves a retryable webhook and a replay re-applies it.
+	// Delivered counts too: it cancels a soft bounce.
 	err := pgx.BeginFunc(ctx, c.store.pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `INSERT INTO trakrf.email_callback_events
   (provider, provider_event_id, provider_message_id, event_type, occurred_at, received_at, reason_type, reason_subtype)
@@ -53,9 +54,6 @@ func (c *emailCallbackConsumer) HandleEvent(ctx context.Context, event email.Cal
 			event.Provider, event.ProviderEventID, event.ProviderMessageID, event.Type, event.OccurredAt.UTC(), event.ReceivedAt.UTC(),
 			reasonType, reasonSubtype); err != nil {
 			return err
-		}
-		if event.Type == email.EventDelivered {
-			return nil // never changes an outcome
 		}
 		_, err := tx.Exec(ctx, `SELECT trakrf.apply_email_delivery_outcome($1)`, event.ProviderMessageID)
 		return err
