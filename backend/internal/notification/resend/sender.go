@@ -131,8 +131,13 @@ func classifyError(err error, submitted bool) *email.ProviderError {
 // Resend retains keys for 24 hours; this is not a permanent exactly-once promise.
 // Keep the payload (including From) unchanged on retries. A payload mismatch is
 // permanent: never evade it by generating a fresh key for the same delivery.
+//
+// Raise the version only when a release changes what every email contains (v2
+// added the unsubscribe link). Otherwise an email first tried by the old
+// release is rejected on retry and the alert is lost. The cost is a possible
+// duplicate when that first try did go out.
 // https://resend.com/docs/dashboard/emails/idempotency-keys
 func deliveryKey(deliveryID string) string {
 	digest := sha256.Sum256([]byte(deliveryID))
-	return "notification-email/v1/" + hex.EncodeToString(digest[:])
+	return "notification-email/v2/" + hex.EncodeToString(digest[:])
 }

@@ -33,7 +33,7 @@ func TestEmailIntegration_SubmissionAndDurableCallbacks(t *testing.T) {
 		require.Equal(t, "https://api.resend.com/emails", r.URL.String())
 		require.Equal(t, http.MethodPost, r.Method)
 		require.Equal(t, "Bearer re_fixture", r.Header.Get("Authorization"))
-		require.Equal(t, fmt.Sprintf("notification-email/v1/%x", sha256.Sum256([]byte("delivery-test"))), r.Header.Get("Idempotency-Key"))
+		require.Equal(t, fmt.Sprintf("notification-email/v2/%x", sha256.Sum256([]byte("delivery-test"))), r.Header.Get("Idempotency-Key"))
 		var payload map[string]any
 		require.NoError(t, json.NewDecoder(r.Body).Decode(&payload))
 		require.Equal(t, map[string]any{"from": "notify@example.com", "to": []any{"private@example.com"}, "subject": "test subject", "text": "test body", "html": "<p>test body</p>"}, payload)
