@@ -18,6 +18,8 @@ already configured for transactional email. Settings are server-side only.
 | `NOTIFICATION_EMAIL_FROM` | Required single mailbox, optionally with display name, on a verified sending domain. |
 | `RESEND_WEBHOOK_SECRET` | Required endpoint signing secret: `whsec_` followed by base64. Separate from the API key. |
 | `NOTIFICATION_EMAIL_TIMEOUT` | Positive Go duration (for example `10s`); default `10s`. Bounds submission with the caller's earlier deadline taking precedence. |
+| `NOTIFICATION_PUBLIC_URL` | Required when enabled. The app's public address, such as `https://app.trakrf.id`, with no path. Unsubscribe links in alert emails point here. |
+| `NOTIFICATION_UNSUBSCRIBE_SECRET` | Required when enabled. At least 32 characters; signs unsubscribe links. Changing it breaks every link already sent, so set it once per environment. |
 
 The safe local shape is in [`.env.local.example`](../../.env.local.example).
 Disabled mode ignores inactive provider settings. Enabled missing or malformed

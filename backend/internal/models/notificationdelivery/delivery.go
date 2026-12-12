@@ -25,7 +25,11 @@ const (
 
 // NotificationDelivery is a notification_deliveries row.
 type NotificationDelivery struct {
-	ID                int64
+	ID int64
+	// PublicID is the row's non-sequential public identifier. ID is a
+	// sequence shared by all orgs, so only PublicID may leave the system
+	// (e.g. in an email's unsubscribe link).
+	PublicID          int64
 	OrgID             int
 	DeliveryID        string
 	Channel           Channel

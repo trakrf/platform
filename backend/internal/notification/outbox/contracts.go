@@ -16,8 +16,12 @@ import (
 // TRA-1271, unique within OrgID.
 type Command struct {
 	DeliveryID string
-	OrgID      int
-	Channel    notificationdelivery.Channel
+	// PublicID is the delivery row's public id, the only row identifier
+	// that may appear in a message (e.g. an unsubscribe link). Never the
+	// internal row id, which is a sequence shared by all orgs.
+	PublicID int64
+	OrgID    int
+	Channel  notificationdelivery.Channel
 	// Routing context recorded on the delivery row. A zero value is stored
 	// as NULL.
 	EventID     int

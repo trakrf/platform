@@ -47,7 +47,7 @@ func NewSenderWithHTTPClient(config Config, original *http.Client) (*Sender, err
 func (s *Sender) SendEmail(ctx context.Context, cmd email.Command) (email.Submission, error) {
 	if strings.TrimSpace(cmd.DeliveryID) == "" || !validAddress(cmd.To, false) ||
 		strings.TrimSpace(cmd.Subject) == "" || strings.ContainsAny(cmd.Subject, "\r\n") ||
-		(strings.TrimSpace(cmd.Text) == "" && strings.TrimSpace(cmd.HTML) == "") {
+		(strings.TrimSpace(cmd.Text) == "" && strings.TrimSpace(cmd.HTML) == "") || !validHeaders(cmd.Headers) {
 		return email.Submission{}, &email.ProviderError{Kind: email.ErrorInvalid}
 	}
 	if err := ctx.Err(); err != nil {
@@ -61,6 +61,7 @@ func (s *Sender) SendEmail(ctx context.Context, cmd email.Command) (email.Submis
 		Subject: cmd.Subject,
 		Text:    cmd.Text,
 		Html:    cmd.HTML,
+		Headers: cmd.Headers,
 	}, &sdk.SendEmailOptions{IdempotencyKey: deliveryKey(cmd.DeliveryID)})
 	if err != nil {
 		return email.Submission{}, classifyError(err, true)
@@ -69,6 +70,19 @@ func (s *Sender) SendEmail(ctx context.Context, cmd email.Command) (email.Submis
 		return email.Submission{}, &email.ProviderError{Kind: email.ErrorUnknown, OutcomeUnknown: true}
 	}
 	return email.Submission{ProviderMessageID: sent.Id}, nil
+}
+
+// allowedHeaders are the only extra headers an alert email may carry, so a
+// header can never add a recipient or change the sender.
+var allowedHeaders = map[string]bool{"List-Unsubscribe": true, "List-Unsubscribe-Post": true}
+
+func validHeaders(headers map[string]string) bool {
+	for name, value := range headers {
+		if !allowedHeaders[name] || strings.TrimSpace(value) == "" || strings.ContainsAny(value, "\r\n") {
+			return false
+		}
+	}
+	return true
 }
 
 func classifyError(err error, submitted bool) *email.ProviderError {
