@@ -128,8 +128,19 @@ describe('AlertList', () => {
     );
   });
 
+  it('shows an alert marked as spam as delivered, on the row and the card', () => {
+    render(<AlertList alerts={[{ ...alarm, status: 'sent', marked_as_spam_at: '2026-10-20T16:13:00Z' }]} />);
+    for (const id of ['alert-row-1', 'alert-card-1']) {
+      expect(within(screen.getByTestId(id)).getByText('Marked as spam')).toBeInTheDocument();
+      expect(within(screen.getByTestId(id)).queryByText('Not delivered')).not.toBeInTheDocument();
+    }
+    fireEvent.click(screen.getByTestId('alert-row-1'));
+    expect(screen.getByTestId('alert-expanded-1')).toHaveTextContent(
+      'Delivered, but the recipient marked it as spam'
+    );
+  });
+
   it.each([
-    ['complained', 'the recipient marked it as spam'],
     ['suppressed', 'the email provider is blocking this address'],
     ['failed', 'the email provider could not send it'],
   ] as const)('explains %s', (reason, text) => {

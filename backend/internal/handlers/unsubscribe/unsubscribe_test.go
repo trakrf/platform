@@ -17,6 +17,7 @@ import (
 
 const (
 	path     = "/api/v1/notifications/unsubscribe"
+	readPath = path + "/state"
 	oneClick = path + "/one-click"
 	owner    = "olive@x.test"
 	boat     = 7
@@ -116,11 +117,21 @@ func state(asset, org string) string {
 
 func TestOpeningTheLinkShowsTheStateAndChangesNothing(t *testing.T) {
 	store, do := newServer(t, 20)
-	w := do(http.MethodGet, path+"?token=good", "", "")
+	w := do(http.MethodPost, readPath, "application/json", `{"token":"good"}`)
 	require.Equal(t, http.StatusOK, w.Code)
 	require.JSONEq(t, state("false", "false"), w.Body.String())
 	require.Equal(t, "no-store", w.Header().Get("Cache-Control"))
 	require.Zero(t, store.writes)
+}
+
+// Access logs keep query strings, and a token in one could be replayed.
+func TestThePageNeverSendsItsTokenInTheAddress(t *testing.T) {
+	store, do := newServer(t, 20)
+	require.Equal(t, http.StatusMethodNotAllowed, do(http.MethodGet, path+"?token=good", "", "").Code)
+	require.Equal(t, http.StatusNotFound, do(http.MethodPost, readPath+"?token=good", "application/json", `{}`).Code)
+	require.Equal(t, http.StatusBadRequest, do(http.MethodPost, readPath, "application/json", "token=good").Code)
+	require.Equal(t, http.StatusUnsupportedMediaType, do(http.MethodPost, readPath, "text/plain", `{"token":"good"}`).Code)
+	require.Zero(t, store.calls)
 }
 
 func TestChoosingWhatToStop(t *testing.T) {
@@ -183,7 +194,7 @@ func TestOpeningTheMailProviderAddressGoesToThePage(t *testing.T) {
 func TestAForgedLinkAndAMissingEmailLookTheSame(t *testing.T) {
 	send := map[string]func(do func(string, string, string, string) *httptest.ResponseRecorder, token string) *httptest.ResponseRecorder{
 		"open": func(do func(string, string, string, string) *httptest.ResponseRecorder, token string) *httptest.ResponseRecorder {
-			return do(http.MethodGet, path+"?token="+token, "", "")
+			return do(http.MethodPost, readPath, "application/json", `{"token":"`+token+`"}`)
 		},
 		"choose": func(do func(string, string, string, string) *httptest.ResponseRecorder, token string) *httptest.ResponseRecorder {
 			return do(http.MethodPost, path, "application/json", `{"token":"`+token+`","scope":"asset","unsubscribed":true}`)
@@ -210,14 +221,14 @@ func TestAForgedLinkAndAMissingEmailLookTheSame(t *testing.T) {
 // one-click requests from the same few addresses.
 func TestOneEmailsLinkIsRateLimited(t *testing.T) {
 	store, do := newServer(t, 2)
-	require.Equal(t, http.StatusOK, do(http.MethodGet, path+"?token=good", "", "").Code)
+	require.Equal(t, http.StatusOK, do(http.MethodPost, readPath, "application/json", `{"token":"good"}`).Code)
 	require.Equal(t, http.StatusOK, do(http.MethodPost, oneClick+"?token=good", "", "").Code)
 	before := store.calls
-	w := do(http.MethodGet, path+"?token=good", "", "")
+	w := do(http.MethodPost, readPath, "application/json", `{"token":"good"}`)
 	require.Equal(t, http.StatusTooManyRequests, w.Code)
 	require.NotEmpty(t, w.Header().Get("Retry-After"))
 	require.Equal(t, before, store.calls)
-	require.Equal(t, http.StatusNotFound, do(http.MethodGet, path+"?token=gone", "", "").Code, "another email has its own limit")
+	require.Equal(t, http.StatusNotFound, do(http.MethodPost, readPath, "application/json", `{"token":"gone"}`).Code, "another email has its own limit")
 }
 
 func TestAFailureIsReportedWithoutTheAddress(t *testing.T) {

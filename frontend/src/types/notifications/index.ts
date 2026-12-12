@@ -50,6 +50,12 @@ export interface NotificationSubscription {
   recipient_id: number;
   channel: NotificationChannel;
   is_active: boolean;
+  /**
+   * The email address opted out of this asset's alerts, or all of the org's.
+   * Only that person can undo it, so the API refuses to turn email back on.
+   * Always false for SMS.
+   */
+  unsubscribed: boolean;
   created_at: string;
   updated_at: string;
 }
@@ -99,7 +105,7 @@ export type NotificationAlertType = 'alarm' | 'location_change';
 export type NotificationAlertStatus = 'sent' | 'not_delivered';
 
 /** Why an accepted email did not arrive. */
-export type NotDeliveredReason = 'bounced' | 'complained' | 'suppressed' | 'failed';
+export type NotDeliveredReason = 'bounced' | 'suppressed' | 'failed';
 
 /** One notification sent to one recipient about one asset event. */
 export interface NotificationAlert {
@@ -129,6 +135,8 @@ export interface NotificationAlert {
   status?: NotificationAlertStatus;
   not_delivered_reason?: NotDeliveredReason | null;
   not_delivered_at?: string | null;
+  /** When the recipient marked the email as spam. It did arrive, so status stays sent. */
+  marked_as_spam_at?: string | null;
 }
 
 export interface NotificationAlertFilters {

@@ -12,6 +12,8 @@ export interface UseNotificationAlertsResult {
   perPage: number;
   isLoading: boolean;
   error: unknown;
+  isFetching: boolean;
+  refetch: () => void;
 }
 
 const BARE_DATE = /^\d{4}-\d{2}-\d{2}$/;
@@ -92,5 +94,7 @@ export function useNotificationAlerts(
     perPage,
     isLoading: result.isLoading,
     error: result.error,
+    isFetching: result.isFetching,
+    refetch: result.refetch,
   };
 }

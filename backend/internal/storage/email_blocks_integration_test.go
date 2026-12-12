@@ -157,3 +157,50 @@ func TestEmailBlock_SingleAssetUnsubscribeDoesNotHideBounce(t *testing.T) {
 	report(t, db, "e-unsub", "m-unsub", email.EventBounced, "Permanent", "General")
 	require.True(t, blocked(t, db, orgID, address))
 }
+
+// A failing block must not undo what is already recorded: the send (or the job
+// sends it again) and the callback (or it is refused for good).
+func TestEmailBlock_FailureKeepsTheSendAndTheCallback(t *testing.T) {
+	db := testutil.SetupTestDBFull(t)
+	ctx := context.Background()
+	orgID := testutil.CreateTestAccount(t, db.AdminPool)
+	exec := func(sql string) {
+		t.Helper()
+		_, err := db.AdminPool.Exec(ctx, sql)
+		require.NoError(t, err)
+	}
+	exec(`CREATE FUNCTION trakrf.test_refuse_block() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'boom'; END $$`)
+	exec(`CREATE TRIGGER test_refuse_block BEFORE INSERT ON trakrf.notification_suppressions FOR EACH ROW EXECUTE FUNCTION trakrf.test_refuse_block()`)
+	requireBounced := func(deliveryID, messageID string) {
+		t.Helper()
+		got, err := db.Store.GetNotificationDeliveryByDeliveryID(ctx, orgID, deliveryID)
+		require.NoError(t, err)
+		require.Equal(t, notificationdelivery.StateDelivered, got.State)
+		require.Equal(t, messageID, *got.ProviderMessageID)
+		require.NotNil(t, got.Outcome)
+		require.Equal(t, notificationdelivery.OutcomeBounced, *got.Outcome)
+	}
+	bounced := func(messageID string) email.CallbackEvent {
+		return email.CallbackEvent{
+			Provider: "resend", ProviderEventID: "e-" + messageID, ProviderMessageID: messageID, Type: email.EventBounced,
+			OccurredAt: time.Now().UTC(), ReceivedAt: time.Now().UTC(), ReasonType: "Permanent",
+		}
+	}
+
+	// The callback came first, so storing the message id is what blocks.
+	early := queueEmail(t, db, orgID, "d-early", "early@example.com")
+	require.NoError(t, db.Store.EmailCallbackConsumer().HandleEvent(ctx, bounced("m-early")))
+	accept(t, db, orgID, early, "m-early") // requires no error
+	requireBounced("d-early", "m-early")
+
+	// The callback came after: it is kept, and the error asks for a retry.
+	late := queueEmail(t, db, orgID, "d-late", "late@example.com")
+	accept(t, db, orgID, late, "m-late")
+	require.Error(t, db.Store.EmailCallbackConsumer().HandleEvent(ctx, bounced("m-late")))
+	requireBounced("d-late", "m-late")
+	require.False(t, blocked(t, db, orgID, "late@example.com"))
+
+	exec(`DROP TRIGGER test_refuse_block ON trakrf.notification_suppressions`)
+	require.NoError(t, db.Store.EmailCallbackConsumer().HandleEvent(ctx, bounced("m-late")))
+	require.True(t, blocked(t, db, orgID, "late@example.com"), "the retried callback blocks the address")
+}

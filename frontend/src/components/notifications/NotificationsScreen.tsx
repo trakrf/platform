@@ -5,6 +5,7 @@ import { EmptyState } from '@/components/shared';
 import { PaginationControls } from '@/components/shared/pagination';
 import { NotificationsGate } from '@/components/notifications/NotificationsGate';
 import { AlertList } from '@/components/notifications/AlertList';
+import { AlertsLoadError } from '@/components/notifications/AlertsLoadError';
 import {
   AlertFilters,
   countActiveFilters,
@@ -18,7 +19,7 @@ function AlertHistory() {
   const [filters, setFilters] = useState<AlertFilterValues>({});
   const [page, setPage] = useState(1);
   const [perPage, setPerPage] = useState(20);
-  const { alerts, total, isLoading } = useNotificationAlerts({
+  const { alerts, total, isLoading, error, isFetching, refetch } = useNotificationAlerts({
     ...filters,
     page,
     per_page: perPage,
@@ -32,7 +33,7 @@ function AlertHistory() {
     setPage(1);
   };
 
-  if (!isLoading && total === 0 && !hasFilters) {
+  if (!isLoading && !error && total === 0 && !hasFilters) {
     return (
       <EmptyState
         icon={Bell}
@@ -46,6 +47,18 @@ function AlertHistory() {
   let body;
   if (isLoading) {
     body = <p className="p-4 text-sm text-gray-500 dark:text-gray-400">Loading alerts…</p>;
+  } else if (error && alerts.length === 0) {
+    // Only with nothing to show: a failed refresh keeps the alerts it had.
+    body = (
+      <div className="p-4">
+        <AlertsLoadError
+          error={error}
+          retrying={isFetching}
+          onRetry={refetch}
+          onFirstPage={page > 1 ? () => setPage(1) : undefined}
+        />
+      </div>
+    );
   } else if (total === 0) {
     body = (
       <div data-testid="alerts-no-match">

@@ -45,6 +45,8 @@ func (c *emailCallbackConsumer) HandleEvent(ctx context.Context, event email.Cal
 	// first receipt or discard distinct events for the same message. The
 	// delivery outcome is recomputed in the same transaction, so a failure
 	// leaves a retryable webhook and a replay re-applies it.
+	// Delivered counts too: it cancels a soft bounce.
+	var deliveries []outcomeDelivery
 	err := pgx.BeginFunc(ctx, c.store.pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `INSERT INTO trakrf.email_callback_events
   (provider, provider_event_id, provider_message_id, event_type, occurred_at, received_at, reason_type, reason_subtype)
@@ -54,11 +56,16 @@ func (c *emailCallbackConsumer) HandleEvent(ctx context.Context, event email.Cal
 			reasonType, reasonSubtype); err != nil {
 			return err
 		}
-		if event.Type == email.EventDelivered {
-			return nil // never changes an outcome
-		}
-		return applyEmailOutcomeTx(ctx, tx, event.ProviderMessageID)
+		var err error
+		deliveries, err = applyEmailOutcomeTx(ctx, tx, event.ProviderMessageID)
+		return err
 	})
+	if err == nil {
+		// Blocked after the commit, so a failure here keeps the event and the
+		// outcome. It is still reported: the provider sends the event again and
+		// the replay retries the block.
+		err = c.store.blockEmailAddresses(ctx, deliveries)
+	}
 	if err != nil {
 		// Database errors can contain event identities. Never expose the cause.
 		return errors.New("email callback persistence failed")

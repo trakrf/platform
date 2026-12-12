@@ -2,8 +2,8 @@ package storage
 
 import (
 	"context"
+	"errors"
 	"fmt"
-	"strconv"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -49,32 +49,33 @@ SELECT d.org_id, 'email', btrim(d.payload->>'to'), b.reason, b.provider, b.provi
                               AND c.provider_message_id = d.provider_message_id)))
 ON CONFLICT DO NOTHING`
 
+// outcomeDelivery is an email delivery that has an outcome, and its org:
+// callbacks carry no org of their own.
+type outcomeDelivery struct{ OrgID, ID int64 }
+
 // applyEmailOutcomeTx records the provider's outcome on every delivery of
-// messageID and blocks the address where the outcome calls for it. Callbacks
-// carry no org, so each delivery's org is set for its insert; the caller's
-// org context, if any, is restored afterwards.
-func applyEmailOutcomeTx(ctx context.Context, tx pgx.Tx, messageID string) error {
+// messageID and returns those that have one, for blockEmailAddresses.
+func applyEmailOutcomeTx(ctx context.Context, tx pgx.Tx, messageID string) ([]outcomeDelivery, error) {
 	rows, err := tx.Query(ctx, `SELECT delivery_org_id, delivery_row_id FROM trakrf.apply_email_delivery_outcome($1)`, messageID)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	type delivery struct{ OrgID, ID int64 }
-	deliveries, err := pgx.CollectRows(rows, pgx.RowToStructByPos[delivery])
-	if err != nil || len(deliveries) == 0 {
-		return err
-	}
-	var callerOrg string
-	if err = tx.QueryRow(ctx, `SELECT COALESCE(current_setting('app.current_org_id', true), '')`).Scan(&callerOrg); err != nil {
-		return err
-	}
+	return pgx.CollectRows(rows, pgx.RowToStructByPos[outcomeDelivery])
+}
+
+// blockEmailAddresses blocks the address of each delivery whose outcome calls
+// for it. Call it after the outcome is committed: each block has its own
+// transaction, so a failure never undoes what is already recorded. Safe to
+// repeat.
+func (s *Storage) blockEmailAddresses(ctx context.Context, deliveries []outcomeDelivery) error {
+	var errs []error
 	for _, d := range deliveries {
-		if _, err = tx.Exec(ctx, `SELECT set_config('app.current_org_id', $1, true)`, strconv.FormatInt(d.OrgID, 10)); err != nil {
+		if err := s.WithOrgTx(ctx, int(d.OrgID), func(tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, blockEmailAddressSQL, d.ID, d.OrgID)
 			return err
-		}
-		if _, err = tx.Exec(ctx, blockEmailAddressSQL, d.ID, d.OrgID); err != nil {
-			return fmt.Errorf("block email address: %w", err)
+		}); err != nil {
+			errs = append(errs, fmt.Errorf("block email address: %w", err))
 		}
 	}
-	_, err = tx.Exec(ctx, `SELECT set_config('app.current_org_id', $1, true)`, callerOrg)
-	return err
+	return errors.Join(errs...)
 }

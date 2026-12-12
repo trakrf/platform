@@ -21,6 +21,10 @@ vi.mock('@/hooks/entitlement/useEntitlement', () => ({
   useEntitlement: () => useEntitlement(),
 }));
 
+vi.mock('@/hooks/orgs/useOrgMembers', () => ({
+  useOrgMembers: () => ({ members: [], isLoading: false, error: null }),
+}));
+
 vi.mock('@/hooks/notifications', () => ({
   useAssetSubscriptions: () => ({ subscriptions: [], isLoading: false, error: null }),
   useAssetSubscriptionMutations: () => ({
@@ -37,6 +41,7 @@ vi.mock('@/hooks/notifications/useNotificationAlerts', () => ({
 }));
 
 const mockAlerts = vi.mocked(useNotificationAlerts);
+const refetch = vi.fn();
 
 function entitlement(state: Entitlement['state']): Entitlement {
   const isEntitled = state === 'entitled';
@@ -67,6 +72,27 @@ function returnAlerts(alerts: NotificationAlert[], total = alerts.length, isLoad
     perPage: filters.per_page ?? 20,
     isLoading,
     error: null,
+    isFetching: false,
+    refetch,
+  }));
+}
+
+/** What axios throws: it always carries a message of its own. */
+const httpError = (status: number, detail?: string) =>
+  Object.assign(new Error(`Request failed with status code ${status}`), {
+    response: { status, data: detail ? { error: { detail } } : '' },
+  });
+
+function failAlerts(error: unknown, alerts: NotificationAlert[] = [], total = alerts.length) {
+  mockAlerts.mockImplementation((filters = {}) => ({
+    alerts,
+    total,
+    page: filters.page ?? 1,
+    perPage: filters.per_page ?? 20,
+    isLoading: false,
+    error,
+    isFetching: false,
+    refetch,
   }));
 }
 
@@ -89,6 +115,7 @@ function renderModal(isOpen = true) {
 describe('AssetNotificationsModal', () => {
   beforeEach(() => {
     mockAlerts.mockReset();
+    refetch.mockReset();
     onClose.mockReset();
     useEntitlement.mockReturnValue(entitlement('entitled'));
     returnAlerts([]);
@@ -145,6 +172,51 @@ describe('AssetNotificationsModal', () => {
 
     expect(screen.getByText('No alerts for this asset yet.')).toBeInTheDocument();
     expect(screen.queryByTestId('alert-row-1')).not.toBeInTheDocument();
+  });
+
+  it('shows the server detail when the load error carries one', () => {
+    failAlerts(httpError(400, 'to must not be earlier than from'));
+    renderModal();
+
+    expect(screen.getByRole('alert')).toHaveTextContent('to must not be earlier than from');
+  });
+
+  it.each([
+    ['a server error with no detail', httpError(503)],
+    ['a dropped connection', new Error('Network Error')],
+  ])('says the alerts failed to load, not that there are none, after %s', (_, error) => {
+    failAlerts(error);
+    renderModal();
+
+    expect(screen.getByRole('alert')).toHaveTextContent('Failed to load alerts');
+    expect(screen.getByRole('alert')).not.toHaveTextContent(error.message);
+    expect(screen.queryByText('No alerts for this asset yet.')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(refetch).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('button', { name: 'Back to page 1' })).not.toBeInTheDocument();
+  });
+
+  it('offers a way back when a later page fails to load', () => {
+    returnAlerts([alert(1)], 45);
+    renderModal();
+    fireEvent.click(screen.getByTestId('asset-alerts-next'));
+    expect(lastCall()).toMatchObject({ page: 2 });
+
+    failAlerts(httpError(500));
+    fireEvent.click(screen.getByTestId('asset-alerts-next'));
+    expect(lastCall()).toMatchObject({ page: 3 });
+    returnAlerts([alert(1)], 45);
+    fireEvent.click(screen.getByRole('button', { name: 'Back to page 1' }));
+    expect(lastCall()).toMatchObject({ page: 1 });
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('keeps alerts already loaded when a refresh fails', () => {
+    failAlerts(httpError(502), [alert(1)]);
+    renderModal();
+
+    expect(screen.getByTestId('alert-row-1')).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 
   it('pages forward and back', () => {

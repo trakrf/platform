@@ -26,7 +26,7 @@ import (
 	"github.com/trakrf/platform/backend/internal/notification/resend"
 )
 
-var emailEnvironmentKeys = []string{"NOTIFICATION_EMAIL_ENABLED", "NOTIFICATION_EMAIL_FROM", "NOTIFICATION_EMAIL_TIMEOUT", "RESEND_API_KEY", "RESEND_WEBHOOK_SECRET"}
+var emailEnvironmentKeys = []string{"NOTIFICATION_EMAIL_ENABLED", "NOTIFICATION_EMAIL_FROM", "NOTIFICATION_EMAIL_TIMEOUT", "RESEND_API_KEY", "RESEND_WEBHOOK_SECRET", "NOTIFICATION_PUBLIC_URL", "NOTIFICATION_UNSUBSCRIBE_SECRET"}
 
 func TestRun_EmailConfigurationBeforeStorage(t *testing.T) {
 	t.Setenv("APP_ENV", "test")
@@ -45,6 +45,8 @@ func TestRun_EmailConfigurationBeforeStorage(t *testing.T) {
 		{"invalid sender", "NOTIFICATION_EMAIL_FROM", "private-address", "sender must be"},
 		{"invalid secret", "RESEND_WEBHOOK_SECRET", "private-secret", "webhook signing key"},
 		{"invalid timeout", "NOTIFICATION_EMAIL_TIMEOUT", "-1s", "timeout must be positive"},
+		{"no public address for unsubscribe links", "NOTIFICATION_PUBLIC_URL", "", "NOTIFICATION_PUBLIC_URL is required"},
+		{"short unsubscribe secret", "NOTIFICATION_UNSUBSCRIBE_SECRET", "private-short", "at least 32"},
 		{"valid configuration", "NOTIFICATION_EMAIL_TIMEOUT", "1s", "PG_URL environment variable not set"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -56,6 +58,8 @@ func TestRun_EmailConfigurationBeforeStorage(t *testing.T) {
 				t.Setenv("RESEND_API_KEY", "private-key")
 				t.Setenv("NOTIFICATION_EMAIL_FROM", "notify@example.com")
 				t.Setenv("RESEND_WEBHOOK_SECRET", "whsec_c2VjcmV0")
+				t.Setenv("NOTIFICATION_PUBLIC_URL", "https://app.example.com")
+				t.Setenv("NOTIFICATION_UNSUBSCRIBE_SECRET", strings.Repeat("s", 32))
 			}
 			t.Setenv(tc.key, tc.value)
 			err := Run(context.Background(), buildinfo.Info{}, fstest.MapFS{})

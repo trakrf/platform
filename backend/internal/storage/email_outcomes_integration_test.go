@@ -134,6 +134,8 @@ func TestEmailOutcome_MigrationBackfillsAndRoundTrips(t *testing.T) {
 		_, err = db.AdminPool.Exec(ctx, string(sql))
 		require.NoError(t, err)
 	}
+	exec("000067_email_outcome_review_fixes.down.sql")
+	exec("000066_email_outcome_soft_bounce.down.sql")
 	exec("000065_email_delivery_outcome.down.sql")
 	// Rows written before this migration: a sent email and its bounce.
 	_, err := db.AdminPool.Exec(ctx, `INSERT INTO trakrf.notification_deliveries (org_id, delivery_id, channel, state, provider_message_id)
