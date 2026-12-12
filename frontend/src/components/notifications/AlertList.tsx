@@ -38,17 +38,17 @@ function ChannelLabel({ channel }: { channel: NotificationAlert['channel'] }) {
 
 const NOT_DELIVERED_TEXT: Record<NotDeliveredReason, string> = {
   bounced: 'the email bounced',
-  complained: 'the recipient marked it as spam',
   suppressed: 'the email provider is blocking this address',
   failed: 'the email provider could not send it',
 };
 
 const notDelivered = (alert: NotificationAlert) => alert.status === 'not_delivered';
 
-function NotDeliveredBadge() {
+function DeliveryBadge({ alert }: { alert: NotificationAlert }) {
+  if (!notDelivered(alert) && !alert.marked_as_spam_at) return null;
   return (
     <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-amber-100 text-amber-800 dark:bg-amber-900/30 dark:text-amber-300 whitespace-nowrap">
-      Not delivered
+      {notDelivered(alert) ? 'Not delivered' : 'Marked as spam'}
     </span>
   );
 }
@@ -62,6 +62,11 @@ function AlertMessage({ alert }: { alert: NotificationAlert }) {
         <p className="text-amber-800 dark:text-amber-300">
           Not delivered: {reason ? NOT_DELIVERED_TEXT[reason] : 'the email provider reported it'}
           {alert.not_delivered_at && ` (${formatSent(alert.not_delivered_at)})`}.
+        </p>
+      )}
+      {alert.marked_as_spam_at && (
+        <p className="text-amber-800 dark:text-amber-300">
+          Delivered, but the recipient marked it as spam ({formatSent(alert.marked_as_spam_at)}).
         </p>
       )}
       {alert.subject && (
@@ -150,7 +155,7 @@ export function AlertList({ alerts, compact = false }: AlertListProps) {
                   <td className="px-3">
                     <span className="inline-flex items-center gap-2">
                       <ChannelLabel channel={alert.channel} />
-                      {notDelivered(alert) && <NotDeliveredBadge />}
+                      <DeliveryBadge alert={alert} />
                     </span>
                   </td>
                 </tr>
@@ -199,7 +204,7 @@ export function AlertList({ alerts, compact = false }: AlertListProps) {
                 </span>
                 <span className="inline-flex items-center gap-2">
                   <ChannelLabel channel={alert.channel} />
-                  {notDelivered(alert) && <NotDeliveredBadge />}
+                  <DeliveryBadge alert={alert} />
                 </span>
               </div>
               <button

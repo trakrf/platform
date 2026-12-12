@@ -48,7 +48,7 @@ func newSendWorkerWithRegistry(t *testing.T, state notificationdelivery.State, p
 	metrics, err := outbox.NewMetrics(registry)
 	require.NoError(t, err)
 	store := &fakeDeliveryWorkerStore{delivery: &notificationdelivery.NotificationDelivery{
-		ID: 7, DeliveryID: "d-1", Channel: notificationdelivery.ChannelEmail, State: state, Payload: payload,
+		ID: 7, PublicID: 918273645, DeliveryID: "d-1", Channel: notificationdelivery.ChannelEmail, State: state, Payload: payload,
 	}}
 	return outbox.NewDeliveryWorker(store, adapter, metrics), store, registry
 }
@@ -77,6 +77,15 @@ func TestDeliveryWorker_CommandCarriesSavedPayload(t *testing.T) {
 	require.Equal(t, `{"to":"a@b.test"}`, string(adapter.got.Payload))
 	require.Equal(t, "d-1", adapter.got.DeliveryID)
 	require.Equal(t, 42, adapter.got.OrgID)
+}
+
+func TestDeliveryWorker_CommandCarriesPublicID(t *testing.T) {
+	adapter := &recordingAdapter{}
+	worker, _ := newSendWorker(t, notificationdelivery.StatePending, []byte(`{}`), adapter)
+
+	require.NoError(t, worker.Work(context.Background(), newTestJob(1, 6)))
+	require.Equal(t, int64(918273645), adapter.got.PublicID,
+		"the send step needs the public id, never the internal row id")
 }
 
 func TestDeliveryWorker_SkipsFinishedRows(t *testing.T) {
@@ -218,7 +227,7 @@ func TestDeliveryWorker_SavesDeliveredStateWhenCancelledAfterSend(t *testing.T) 
 	metrics, err := outbox.NewMetrics(registry)
 	require.NoError(t, err)
 	store := &fakeDeliveryWorkerStore{delivery: &notificationdelivery.NotificationDelivery{
-		ID: 7, DeliveryID: "d-1", Channel: notificationdelivery.ChannelEmail, State: notificationdelivery.StatePending,
+		ID: 7, PublicID: 918273645, DeliveryID: "d-1", Channel: notificationdelivery.ChannelEmail, State: notificationdelivery.StatePending,
 	}}
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)

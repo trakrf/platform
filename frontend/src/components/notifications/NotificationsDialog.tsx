@@ -6,6 +6,8 @@ interface NotificationsDialogProps {
   /** Omit when there is nothing behind the dialog to go back to. */
   onClose?: () => void;
   testId: string;
+  /** Another dialog is open on top, so assistive tech must be able to leave this one. */
+  covered?: boolean;
   children: ReactNode;
 }
 
@@ -13,7 +15,13 @@ interface NotificationsDialogProps {
  * The frame around notification settings. z-[60] so it can stack above
  * AssetDetailsModal (z-50). Full-screen below `sm`.
  */
-export function NotificationsDialog({ subtitle, onClose, testId, children }: NotificationsDialogProps) {
+export function NotificationsDialog({
+  subtitle,
+  onClose,
+  testId,
+  covered = false,
+  children,
+}: NotificationsDialogProps) {
   return (
     <>
       <div
@@ -24,7 +32,7 @@ export function NotificationsDialog({ subtitle, onClose, testId, children }: Not
       <div className="fixed inset-0 z-[60] flex items-center justify-center p-0 sm:p-4">
         <div
           role="dialog"
-          aria-modal="true"
+          aria-modal={covered ? undefined : true}
           aria-labelledby="notifications-dialog-title"
           data-testid={testId}
           className="bg-white dark:bg-gray-800 shadow-2xl w-full h-full rounded-none sm:h-auto sm:max-w-2xl sm:max-h-[90vh] sm:rounded-lg overflow-hidden flex flex-col animate-slideUp"

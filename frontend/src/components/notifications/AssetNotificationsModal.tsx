@@ -5,6 +5,7 @@ import { PaidGate } from '@/components/entitlement';
 import { useNotificationAlerts } from '@/hooks/notifications/useNotificationAlerts';
 import { AddSubscriberForm } from './AddSubscriberForm';
 import { AlertList } from './AlertList';
+import { AlertsLoadError } from './AlertsLoadError';
 import { NotificationsDialog } from './NotificationsDialog';
 import { NotificationsGate } from './NotificationsGate';
 import { SubscriberList } from './SubscriberList';
@@ -20,7 +21,7 @@ const PAGE_BUTTON =
  */
 function AssetAlertHistory({ assetId }: { assetId: number }) {
   const [page, setPage] = useState(1);
-  const { alerts, total, isLoading } = useNotificationAlerts({
+  const { alerts, total, isLoading, error, isFetching, refetch } = useNotificationAlerts({
     asset_id: assetId,
     page,
     per_page: ALERTS_PER_PAGE,
@@ -30,6 +31,18 @@ function AssetAlertHistory({ assetId }: { assetId: number }) {
   let body;
   if (isLoading) {
     body = <p className="py-2 text-sm text-gray-500 dark:text-gray-400">Loading alerts…</p>;
+  } else if (error && alerts.length === 0) {
+    // Only with nothing to show: a failed refresh keeps the alerts it had.
+    body = (
+      <div className="py-2">
+        <AlertsLoadError
+          error={error}
+          retrying={isFetching}
+          onRetry={refetch}
+          onFirstPage={page > 1 ? () => setPage(1) : undefined}
+        />
+      </div>
+    );
   } else if (total === 0) {
     body = (
       <p className="py-2 text-sm text-gray-500 dark:text-gray-400">
