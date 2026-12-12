@@ -29,7 +29,7 @@ type sighting struct {
 // read. Returns 422 when a target location has no live scan point or an asset has
 // no badge tag.
 //
-// Pipeline per distinct location (mirrors ingest.Subscriber.handleMessage):
+// Pipeline per distinct location (mirrors ingest.Subscriber.derive):
 //  1. InsertRawTagScan(ctx, "simulated/{slug}", payload)  — audit provenance
 //  2. feed.Publish(orgID, device.publish_topic, reads)    — Live Reads (RSSI)
 //  3. PersistReads(...)                                    — derive asset_scans

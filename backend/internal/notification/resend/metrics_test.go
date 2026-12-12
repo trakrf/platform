@@ -22,7 +22,7 @@ func TestMetricsBoundedAndRedacted(t *testing.T) {
 	registry := prometheus.NewRegistry()
 	metrics, err := NewMetrics(registry)
 	require.NoError(t, err)
-	for _, failure := range []error{nil, errors.New("private raw failure"), &email.ProviderError{Kind: "private kind", OutcomeUnknown: true}, &email.ProviderError{Kind: email.ErrorTimeout, OutcomeUnknown: true}} {
+	for _, failure := range []error{nil, errors.New("private raw failure"), &email.ProviderError{Kind: "private kind", OutcomeUnknown: true}, &email.ProviderError{Kind: email.ErrorTimeout, OutcomeUnknown: true}, &email.ProviderError{Kind: email.ErrorAccount}} {
 		metrics.RecordSubmission(failure, time.Millisecond)
 	}
 	for _, result := range []string{"persisted", "ignored", "invalid_signature", "malformed", "too_large", "method_not_allowed", "consumer_failure", "private callback"} {
@@ -31,6 +31,7 @@ func TestMetricsBoundedAndRedacted(t *testing.T) {
 	require.Equal(t, float64(1), counterValue(t, metrics.submissions.WithLabelValues("accepted", "false")))
 	require.Equal(t, float64(2), counterValue(t, metrics.submissions.WithLabelValues("unknown", "true")))
 	require.Equal(t, float64(1), counterValue(t, metrics.submissions.WithLabelValues("timeout", "true")))
+	require.Equal(t, float64(1), counterValue(t, metrics.submissions.WithLabelValues("account", "false")))
 	require.Equal(t, float64(1), counterValue(t, metrics.callbacks.WithLabelValues("unknown")))
 	families, err := registry.Gather()
 	require.NoError(t, err)

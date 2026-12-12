@@ -141,6 +141,8 @@ func submissionResult(err error) SubmissionResult {
 		return SubmissionPermanentError
 	case sms.ErrorRejected:
 		return SubmissionRejected
+	case sms.ErrorAccount:
+		return SubmissionAccountError
 	default:
 		return metricSubmissionResultUnknown
 	}

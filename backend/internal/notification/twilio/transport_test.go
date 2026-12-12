@@ -32,7 +32,8 @@ func TestSendSMS_PreservesHTTPFailureStatus(t *testing.T) {
 		{"conflicting JSON status", 503, `{"status":400,"code":20500}`, sms.ErrorTransient, "20500"},
 		{"conflicting permanent code", 503, `{"status":400,"code":21610}`, sms.ErrorTransient, "21610"},
 		{"plain 429", 429, "Too many requests", sms.ErrorTransient, ""},
-		{"plain 403", 403, "Forbidden", sms.ErrorPermanent, ""},
+		{"plain 401", 401, "Unauthorized", sms.ErrorAccount, ""},
+		{"plain 403", 403, "Forbidden", sms.ErrorAccount, ""},
 		{"opted out", 400, `{"code":21610}`, sms.ErrorPermanent, "21610"},
 		{"filtered", 400, `{"code":30007}`, sms.ErrorRejected, "30007"},
 	} {
@@ -121,4 +122,32 @@ func (b *trackedResponseBody) Read(p []byte) (int, error) {
 func (b *trackedResponseBody) Close() error {
 	b.closed = true
 	return nil
+}
+
+// Bad credentials must be countable on their own, not hidden under "unknown"
+// or mixed with bad destinations.
+func TestSendSMS_CountsAccountFailuresSeparately(t *testing.T) {
+	registry := prometheus.NewRegistry()
+	metrics, err := NewMetrics(registry)
+	require.NoError(t, err)
+	sender := newSender(completeSenderConfig(), &http.Client{
+		Transport: roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+			return httpJSONResponse(r, 401, `{"code":20003}`), nil
+		}),
+	}, metrics)
+
+	_, err = sender.SendSMS(context.Background(), sms.Command{ToE164: "+15555550123", Body: "test"})
+
+	require.Error(t, err)
+	families, err := registry.Gather()
+	require.NoError(t, err)
+	results := map[string]float64{}
+	for _, family := range families {
+		if family.GetName() == "trakrf_twilio_submissions_total" {
+			for _, metric := range family.GetMetric() {
+				results[metric.GetLabel()[0].GetValue()] = metric.GetCounter().GetValue()
+			}
+		}
+	}
+	require.Equal(t, map[string]float64{"account": 1}, results)
 }

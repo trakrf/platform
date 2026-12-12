@@ -44,7 +44,7 @@ func TestRouter_UnsubscribeNeedsNoLogin(t *testing.T) {
 	require.Equal(t, links.PageURL(token), w.Header().Get("Location"))
 
 	// Reached the handler, not a login check: the email is simply not found.
-	require.Equal(t, http.StatusNotFound, do(http.MethodGet, "/api/v1/notifications/unsubscribe?token="+token, "", "").Code)
+	require.Equal(t, http.StatusNotFound, do(http.MethodPost, "/api/v1/notifications/unsubscribe/state", "application/json", `{"token":"`+token+`"}`).Code)
 	require.Equal(t, http.StatusNotFound,
 		do(http.MethodPost, unsubscribe.OneClickPath+"?token="+token, "application/x-www-form-urlencoded", "List-Unsubscribe=One-Click").Code)
 	require.Equal(t, http.StatusUnsupportedMediaType,

@@ -9,6 +9,8 @@ import (
 	"reflect"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	sdk "github.com/resend/resend-go/v2"
 	"github.com/trakrf/platform/backend/internal/notification/email"
@@ -104,6 +106,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	var data struct {
 		EmailID string `json:"email_id"`
+		// Kept raw: a detail of an unexpected shape must not reject the event.
+		Bounce     json.RawMessage `json:"bounce"`
+		Suppressed json.RawMessage `json:"suppressed"`
 	}
 	occurredAt, err := time.Parse(time.RFC3339Nano, envelope.CreatedAt)
 	if err != nil || occurredAt.IsZero() || json.Unmarshal(envelope.Data, &data) != nil ||
@@ -111,10 +116,17 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid callback", http.StatusBadRequest)
 		return
 	}
-	if err = h.consumer.HandleEvent(r.Context(), email.CallbackEvent{
+	event := email.CallbackEvent{
 		Provider: "resend", ProviderEventID: eventID, ProviderMessageID: data.EmailID,
 		Type: kind, OccurredAt: occurredAt.UTC(), ReceivedAt: receivedAt,
-	}); err != nil {
+	}
+	switch kind {
+	case email.EventBounced:
+		event.ReasonType, event.ReasonSubtype = reason(data.Bounce)
+	case email.EventSuppressed:
+		event.ReasonType, _ = reason(data.Suppressed)
+	}
+	if err = h.consumer.HandleEvent(r.Context(), event); err != nil {
 		result = "consumer_failure"
 		http.Error(w, "callback persistence failed", http.StatusServiceUnavailable)
 		return
@@ -133,9 +145,44 @@ func eventType(providerType string) (email.EventType, bool) {
 		return email.EventBounced, true
 	case "email.complained":
 		return email.EventComplained, true
+	case "email.suppressed":
+		return email.EventSuppressed, true
 	default:
 		return "", false
 	}
+}
+
+// reason reads the provider's classification labels from data.bounce
+// ({"type":"Permanent","subType":"General"}) or data.suppressed
+// ({"type":"OnAccountSuppressionList"}). Field names follow Resend's webhook
+// docs; if real payloads differ, change the tags here. Anything missing or of
+// another shape yields empty labels, never an error. The message field is
+// deliberately not read: it can quote the recipient's address.
+func reason(raw json.RawMessage) (kind, subtype string) {
+	var detail struct {
+		Type    any `json:"type"`
+		SubType any `json:"subType"`
+	}
+	if json.Unmarshal(raw, &detail) != nil {
+		return "", ""
+	}
+	return label(detail.Type), label(detail.SubType)
+}
+
+func label(v any) string {
+	s, _ := v.(string)
+	// Postgres text rejects NUL, which would fail the event on every retry.
+	s = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, s)
+	s = strings.TrimSpace(s)
+	if utf8.RuneCountInString(s) > email.MaxReasonLength {
+		s = string([]rune(s)[:email.MaxReasonLength])
+	}
+	return s
 }
 
 func nilConsumer(consumer email.CallbackConsumer) bool {

@@ -28,6 +28,9 @@ const (
 	ErrorTransient ErrorKind = "transient"
 	ErrorPermanent ErrorKind = "permanent"
 	ErrorRejected  ErrorKind = "rejected"
+	// ErrorAccount means the provider refused our account, not this message,
+	// such as bad credentials. The same message can succeed once that is fixed.
+	ErrorAccount ErrorKind = "account"
 )
 
 // ProviderError contains normalized provider failure details.

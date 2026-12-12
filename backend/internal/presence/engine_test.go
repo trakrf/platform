@@ -153,7 +153,7 @@ func TestEngine_OverflowDropsTheOldestObservations(t *testing.T) {
 	before := droppedCount(t)
 
 	e.Observe(fixedObs(1, 100, 5, 0)) // taken by the actor, which blocks on it
-	require.Eventually(t, func() bool { return e.actor(1).queued() == 0 }, time.Second, time.Millisecond)
+	require.Eventually(t, func() bool { return e.actor(1).Queued() == 0 }, time.Second, time.Millisecond)
 	for asset := 101; asset <= 104; asset++ {
 		e.Observe(fixedObs(1, asset, 5, 0))
 	}
@@ -168,7 +168,7 @@ func TestEngine_SnapshotIsNeverDroppedByAFullMailbox(t *testing.T) {
 	release := make(chan struct{})
 	e, _, _ := newTestEngine(t, &stubTuner{block: map[int]chan struct{}{1: release}}, stubStored{}, 1)
 	e.Observe(fixedObs(1, 100, 5, 0)) // taken by the actor, which blocks on it
-	require.Eventually(t, func() bool { return e.actor(1).queued() == 0 }, time.Second, time.Millisecond)
+	require.Eventually(t, func() bool { return e.actor(1).Queued() == 0 }, time.Second, time.Millisecond)
 	for asset := 101; asset < 105; asset++ {
 		e.Observe(fixedObs(1, asset, 5, 0)) // the mailbox is full from here on
 	}

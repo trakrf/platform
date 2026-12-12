@@ -21,6 +21,7 @@ const (
 	SubmissionTransientError SubmissionResult = "transient"
 	SubmissionPermanentError SubmissionResult = "permanent"
 	SubmissionRejected       SubmissionResult = "rejected"
+	SubmissionAccountError   SubmissionResult = "account"
 )
 
 // CallbackType identifies the bounded Twilio callback endpoint that produced
@@ -114,7 +115,7 @@ func (metrics *Metrics) ObserveRequestDuration(duration time.Duration) {
 
 func normalizeSubmissionResult(result SubmissionResult) string {
 	switch result {
-	case SubmissionAccepted, SubmissionTransientError, SubmissionPermanentError, SubmissionRejected:
+	case SubmissionAccepted, SubmissionTransientError, SubmissionPermanentError, SubmissionRejected, SubmissionAccountError:
 		return string(result)
 	default:
 		return metricSubmissionResultUnknown

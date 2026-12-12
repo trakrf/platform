@@ -53,7 +53,7 @@ func (m *Metrics) RecordSubmission(err error, duration time.Duration) {
 		if errors.As(err, &failure) && failure != nil {
 			unknown = failure.OutcomeUnknown
 			switch failure.Kind {
-			case email.ErrorInvalid, email.ErrorDisabled, email.ErrorPermanent, email.ErrorTransient, email.ErrorCanceled, email.ErrorTimeout:
+			case email.ErrorAccount, email.ErrorInvalid, email.ErrorDisabled, email.ErrorPermanent, email.ErrorTransient, email.ErrorCanceled, email.ErrorTimeout:
 				result = string(failure.Kind)
 			}
 		}

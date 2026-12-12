@@ -32,7 +32,7 @@ export default function LocationsScreen() {
 
   // Fetch locations data
   useLocations();
-  const { delete: deleteLocation, update: updateLocation } = useLocationMutations();
+  const { delete: deleteLocation, update: updateLocation, isDeleting } = useLocationMutations();
   const { setActiveTab } = useUIStore();
   const getLocationById = useLocationStore((state) => state.getLocationById);
   const cache = useLocationStore((state) => state.cache);
@@ -208,6 +208,8 @@ export default function LocationsScreen() {
         message={`Are you sure you want to delete "${deletingLocation?.external_key}"? This action cannot be undone.`}
         onConfirm={confirmDelete}
         onCancel={() => setDeletingLocation(null)}
+        pending={isDeleting}
+        pendingText="Deleting…"
       />
     </div>
   );

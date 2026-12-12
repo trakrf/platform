@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/rs/zerolog"
+
+	"github.com/trakrf/platform/backend/internal/actor"
 )
 
 // ErrStopped is returned by Snapshot once the engine has stopped.
@@ -74,7 +76,7 @@ func (e *Engine) Feed() *Feed { return e.feed }
 
 // orgActor is an org's actor and the state only it touches.
 type orgActor struct {
-	*actor
+	*actor.Actor[Observation]
 	st *orgState
 }
 
@@ -91,12 +93,12 @@ func (e *Engine) actor(org int) *orgActor {
 	oa := &orgActor{}
 	oa.st = newOrgState(org, func(d time.Duration, asset, loc int, gen uint64) {
 		e.cfg.Clock.AfterFunc(d, func() {
-			oa.control(func() {
+			oa.Control(func() {
 				e.publish(oa.st.expire(asset, loc, gen, e.cfg.Clock.Now()))
 			})
 		})
 	})
-	oa.actor = newActor(e.cfg.Mailbox, func(o Observation) { e.process(oa.st, o) })
+	oa.Actor = actor.New(e.cfg.Mailbox, metricMailboxDropped.Inc, func(o Observation) { e.process(oa.st, o) })
 	e.actors[org] = oa
 	metricActors.Set(float64(len(e.actors)))
 	return oa
@@ -105,7 +107,7 @@ func (e *Engine) actor(org int) *orgActor {
 // Observe hands a committed scan to its org's actor. It never blocks.
 func (e *Engine) Observe(o Observation) {
 	if a := e.actor(o.OrgID); a != nil {
-		a.submit(o)
+		a.Submit(o)
 	}
 }
 
@@ -139,13 +141,13 @@ func (e *Engine) Snapshot(ctx context.Context, org int) ([]Record, error) {
 		return nil, ErrStopped
 	}
 	reply := make(chan []Record, 1)
-	if !a.control(func() { reply <- a.st.snapshot() }) {
+	if !a.Control(func() { reply <- a.st.snapshot() }) {
 		return nil, ErrStopped
 	}
 	var live []Record
 	select {
 	case live = <-reply:
-	case <-a.done:
+	case <-a.Done():
 		return nil, ErrStopped
 	case <-ctx.Done():
 		return nil, ctx.Err()
@@ -189,6 +191,6 @@ func (e *Engine) Stop() {
 	defer e.mu.Unlock()
 	e.stopped = true
 	for _, a := range e.actors {
-		a.stop()
+		a.Stop()
 	}
 }

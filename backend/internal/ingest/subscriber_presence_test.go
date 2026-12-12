@@ -35,11 +35,11 @@ func TestHandleMessage_CommittedFixedReaderScanReachesTheLiveTier(t *testing.T) 
 	store, events := &fakeScanStore{}, &eventLog{}
 	log := zerolog.Nop()
 	s := newDetectSubscriber(store, events)
-	s.SetDetector(detection.NewPipeline(&log, events))
+	setStages(s, detection.NewPipeline(&log, events), nil)
 	live := &observed{events: events}
 	s.SetPresence(live)
 
-	s.handleMessage(nil, fakeMessage{})
+	handleNow(s, fakeMessage{})
 
 	require.Len(t, live.obs, 1)
 	o := live.obs[0]
@@ -55,11 +55,11 @@ func TestHandleMessage_CommittedFixedReaderScanReachesTheLiveTier(t *testing.T) 
 
 func TestHandleMessage_CommittedGatewayScanCarriesTheArbitersLiveRoom(t *testing.T) {
 	store, events := &fakeScanStore{deviceType: scandevice.DeviceTypeGLS10}, &eventLog{}
-	s, _ := newArbitratedSubscriber(store, events)
+	s, _ := newArbitratedSubscriber(store, events, nil)
 	live := &observed{}
 	s.SetPresence(live)
 
-	s.handleMessage(nil, glMessage{})
+	handleNow(s, glMessage{})
 
 	require.Len(t, live.obs, 1)
 	o := live.obs[0]
@@ -73,15 +73,15 @@ func TestHandleMessage_RolledBackScanNeverReachesTheLiveTier(t *testing.T) {
 		store := &fakeScanStore{deviceType: dt, persistErr: errors.New("commit failed")}
 		events := &eventLog{}
 		log := zerolog.Nop()
-		s, _ := newArbitratedSubscriber(store, events)
-		s.SetDetector(detection.NewPipeline(&log, events))
+		s, _ := newArbitratedSubscriber(store, events, nil)
+		setStages(s, detection.NewPipeline(&log, events), nil)
 		live := &observed{}
 		s.SetPresence(live)
 
 		if dt == scandevice.DeviceTypeGLS10 {
-			s.handleMessage(nil, glMessage{})
+			handleNow(s, glMessage{})
 		} else {
-			s.handleMessage(nil, fakeMessage{})
+			handleNow(s, fakeMessage{})
 		}
 		assert.Empty(t, live.obs, dt)
 	}

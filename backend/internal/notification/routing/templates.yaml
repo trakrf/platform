@@ -1,24 +1,41 @@
 generic:
   email:
     subject: "Asset activity: {{.AssetName}}"
-    body: "{{.AssetName}} ({{.AssetKey}}): activity at {{.LocationName}} at {{.OccurredAt}} UTC."
+    body: |-
+      There was activity for {{.AssetName}}.
+
+      Where: {{.LocationName}}
+      When: {{.OccurredAt}} UTC
+      Asset ID: {{.AssetKey}}
+
+      You're receiving this because you're subscribed to alerts for this asset in TrakRF.
   sms:
-    body: "TrakRF: {{.AssetName}}: activity at {{.LocationName}} at {{.OccurredAt}} UTC."
+    body: "TrakRF: {{.AssetName}}: activity at {{.LocationName}} on {{.OccurredAt}} UTC."
 alarm:
   email:
     subject: "Alarm: {{.AssetName}}"
-    body: "{{.AssetName}} ({{.AssetKey}}) triggered an alarm at {{.LocationName}} at {{.OccurredAt}} UTC."
+    body: |-
+      {{.AssetName}} triggered an alarm.
+
+      Where: {{.LocationName}}
+      When: {{.OccurredAt}} UTC
+      Asset ID: {{.AssetKey}}
+
+      You're receiving this because you're subscribed to alerts for this asset in TrakRF.
   sms:
-    body: "TrakRF: {{.AssetName}} triggered an alarm at {{.LocationName}} at {{.OccurredAt}} UTC."
+    body: "TrakRF: {{.AssetName}} triggered an alarm at {{.LocationName}} on {{.OccurredAt}} UTC."
+# FromLocationName is empty when the asset had no location before.
 location_change:
   email:
-    subject: "Location update: {{.AssetName}}"
-    body: "{{.AssetName}} ({{.AssetKey}}) was seen at {{.LocationName}} at {{.OccurredAt}} UTC."
+    subject: "Location changed: {{.AssetName}} is now at {{.LocationName}}"
+    body: |-
+      {{.AssetName}} {{if .FromLocationName}}has changed location{{else}}now has a location{{end}}.
+
+      {{if .FromLocationName}}From: {{.FromLocationName}}
+      {{end}}To: {{.LocationName}}
+      When: {{.OccurredAt}} UTC
+      Asset ID: {{.AssetKey}}
+
+      You're receiving this because you're subscribed to alerts for this asset in TrakRF.
   sms:
-    body: "TrakRF: {{.AssetName}} was seen at {{.LocationName}} at {{.OccurredAt}} UTC."
-location_crossing:
-  email:
-    subject: "Moved: {{.AssetName}}"
-    body: "{{.AssetName}} ({{.AssetKey}}) moved from {{.FromLocationName}} to {{.LocationName}} at {{.OccurredAt}} UTC."
-  sms:
-    body: "TrakRF: {{.AssetName}} moved from {{.FromLocationName}} to {{.LocationName}} at {{.OccurredAt}} UTC."
+    body: "TrakRF: {{.AssetName}} {{if .FromLocationName}}moved from {{.FromLocationName}} to{{else}}is now at{{end}} {{.LocationName}} on {{.OccurredAt}} UTC."

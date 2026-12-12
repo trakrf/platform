@@ -36,6 +36,21 @@ func TestClassifyError(t *testing.T) {
 			want: sms.ProviderError{Kind: sms.ErrorPermanent, Code: "21408", HTTPStatus: 403},
 		},
 		{
+			name: "account bad credentials",
+			err:  twilioRESTError(20003, 401),
+			want: sms.ProviderError{Kind: sms.ErrorAccount, Code: "20003", HTTPStatus: 401},
+		},
+		{
+			name: "account not allowed to send",
+			err:  twilioRESTError(20005, 403),
+			want: sms.ProviderError{Kind: sms.ErrorAccount, Code: "20005", HTTPStatus: 403},
+		},
+		{
+			name: "permanent opted out destination despite 403",
+			err:  twilioRESTError(21610, 403),
+			want: sms.ProviderError{Kind: sms.ErrorPermanent, Code: "21610", HTTPStatus: 403},
+		},
+		{
 			name: "permanent unverified destination",
 			err:  twilioRESTError(21610, 400),
 			want: sms.ProviderError{Kind: sms.ErrorPermanent, Code: "21610", HTTPStatus: 400},

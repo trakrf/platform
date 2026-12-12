@@ -12,7 +12,7 @@ import (
 	"github.com/trakrf/platform/backend/internal/storage"
 )
 
-var sampleData = TemplateData{"Forklift 7", "ASSET-0007", "Dock 3", "Dock 4", "2026-10-20 14:05"}
+var sampleData = TemplateData{AssetName: "Forklift 7", AssetKey: "ASSET-0007", LocationName: "Dock 4", FromLocationName: "Dock 3", OccurredAt: "20 Oct 2026, 14:05"}
 
 const genericOnly = `
 generic:
@@ -29,11 +29,18 @@ func TestRender_PerSource(t *testing.T) {
 
 	got, err := r.Render(notificationevent.SourceAlarm, notificationdelivery.ChannelSMS, sampleData)
 	require.NoError(t, err)
-	assert.Equal(t, "TrakRF: Forklift 7 triggered an alarm at Dock 3 at 2026-10-20 14:05 UTC.", got.Body)
+	assert.Equal(t, "TrakRF: Forklift 7 triggered an alarm at Dock 4 on 20 Oct 2026, 14:05 UTC.", got.Body)
 
-	got, err = r.Render(notificationevent.SourceLocationChange, notificationdelivery.ChannelEmail, sampleData)
+	got, err = r.Render(notificationevent.SourceAlarm, notificationdelivery.ChannelEmail, sampleData)
 	require.NoError(t, err)
-	assert.Equal(t, "Location update: Forklift 7", got.Subject)
+	assert.Equal(t, "Alarm: Forklift 7", got.Subject)
+	assert.Equal(t, `Forklift 7 triggered an alarm.
+
+Where: Dock 4
+When: 20 Oct 2026, 14:05 UTC
+Asset ID: ASSET-0007
+
+You're receiving this because you're subscribed to alerts for this asset in TrakRF.`, got.Body)
 }
 
 func TestRender_GenericFallback(t *testing.T) {
@@ -50,7 +57,8 @@ func TestNewTemplateData(t *testing.T) {
 
 	d := newTemplateData(asset, "", time.Date(2026, 10, 20, 16, 5, 0, 0, time.FixedZone("EAT", 3*3600)))
 	assert.Equal(t, "an unknown location", d.LocationName)
-	assert.Equal(t, "2026-10-20 13:05", d.OccurredAt)
+	assert.Equal(t, "20 Oct 2026, 13:05", d.OccurredAt)
+	assert.Empty(t, d.FromLocationName)
 	assert.Equal(t, "N1", d.AssetName)
 	assert.Equal(t, "K1", d.AssetKey)
 }
@@ -121,25 +129,39 @@ func TestNewTemplateRenderer_EmbeddedIsValid(t *testing.T) {
 	assert.NoError(t, err)
 }
 
-func TestRender_Crossing(t *testing.T) {
+func TestRender_LocationChange(t *testing.T) {
 	r, err := NewTemplateRenderer()
 	require.NoError(t, err)
-	d := TemplateData{AssetName: "Forklift 7", AssetKey: "ASSET-0007", FromLocationName: "Dock 3", LocationName: "Dock 4", OccurredAt: "2026-10-20 14:05"}
 
-	got, err := r.Render(crossingSource, notificationdelivery.ChannelSMS, d)
+	got, err := r.Render(notificationevent.SourceLocationChange, notificationdelivery.ChannelEmail, sampleData)
 	require.NoError(t, err)
-	assert.Equal(t, "TrakRF: Forklift 7 moved from Dock 3 to Dock 4 at 2026-10-20 14:05 UTC.", got.Body)
+	assert.Equal(t, "Location changed: Forklift 7 is now at Dock 4", got.Subject)
+	assert.Equal(t, `Forklift 7 has changed location.
 
-	got, err = r.Render(crossingSource, notificationdelivery.ChannelEmail, d)
+From: Dock 3
+To: Dock 4
+When: 20 Oct 2026, 14:05 UTC
+Asset ID: ASSET-0007
+
+You're receiving this because you're subscribed to alerts for this asset in TrakRF.`, got.Body)
+
+	got, err = r.Render(notificationevent.SourceLocationChange, notificationdelivery.ChannelSMS, sampleData)
 	require.NoError(t, err)
-	assert.Equal(t, "Moved: Forklift 7", got.Subject)
+	assert.Equal(t, "TrakRF: Forklift 7 moved from Dock 3 to Dock 4 on 20 Oct 2026, 14:05 UTC.", got.Body)
 }
 
-func TestParseTemplates_AcceptsCrossingKey(t *testing.T) {
-	_, err := parseTemplates([]byte(genericOnly + `
-location_crossing:
-  sms:
-    body: "{{.FromLocationName}} to {{.LocationName}}"
-`))
+func TestRender_FirstLocationHasNoFrom(t *testing.T) {
+	r, err := NewTemplateRenderer()
 	require.NoError(t, err)
+	d := sampleData
+	d.FromLocationName = ""
+
+	got, err := r.Render(notificationevent.SourceLocationChange, notificationdelivery.ChannelEmail, d)
+	require.NoError(t, err)
+	assert.Contains(t, got.Body, "Forklift 7 now has a location.\n\nTo: Dock 4\n")
+	assert.NotContains(t, got.Body, "From:")
+
+	got, err = r.Render(notificationevent.SourceLocationChange, notificationdelivery.ChannelSMS, d)
+	require.NoError(t, err)
+	assert.Equal(t, "TrakRF: Forklift 7 is now at Dock 4 on 20 Oct 2026, 14:05 UTC.", got.Body)
 }

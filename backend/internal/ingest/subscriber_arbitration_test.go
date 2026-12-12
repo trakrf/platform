@@ -51,21 +51,21 @@ func (c *countingSeeds) PreviousAssetLocationsTx(context.Context, pgx.Tx, int, [
 	return nil, nil
 }
 
-func newArbitratedSubscriber(store *fakeScanStore, events *eventLog) (*Subscriber, *countingSeeds) {
+// newArbitratedSubscriber arbitrates with det, which may be nil, as the detector.
+func newArbitratedSubscriber(store *fakeScanStore, events *eventLog, det *detection.Pipeline) (*Subscriber, *countingSeeds) {
 	s := newDetectSubscriber(store, events)
 	seeds := &countingSeeds{}
-	s.SetArbiter(arbitration.NewStage(arbitration.New(arbitration.DefaultConfig()), seeds), arbitration.DefaultConfig())
+	setStages(s, det, arbitration.NewStage(arbitration.New(arbitration.DefaultConfig()), seeds))
 	return s, seeds
 }
 
 func TestHandleMessage_BLEGatewayIsArbitrated(t *testing.T) {
 	store, events := &fakeScanStore{deviceType: scandevice.DeviceTypeGLS10}, &eventLog{}
 	log := zerolog.Nop()
-	s, seeds := newArbitratedSubscriber(store, events)
-	s.SetDetector(detection.NewPipeline(&log, events))
+	s, seeds := newArbitratedSubscriber(store, events, detection.NewPipeline(&log, events))
 
-	s.handleMessage(nil, glMessage{})
-	s.handleMessage(nil, glMessage{})
+	handleNow(s, glMessage{})
+	handleNow(s, glMessage{})
 
 	assert.Equal(t, 2, store.arbitrated)
 	assert.Zero(t, store.withHook+store.plain)
@@ -76,10 +76,9 @@ func TestHandleMessage_BLEGatewayIsArbitrated(t *testing.T) {
 func TestHandleMessage_CS463IsNeverArbitrated(t *testing.T) {
 	store, events := &fakeScanStore{}, &eventLog{}
 	log := zerolog.Nop()
-	s, seeds := newArbitratedSubscriber(store, events)
-	s.SetDetector(detection.NewPipeline(&log, events))
+	s, seeds := newArbitratedSubscriber(store, events, detection.NewPipeline(&log, events))
 
-	s.handleMessage(nil, fakeMessage{})
+	handleNow(s, fakeMessage{})
 
 	assert.Zero(t, store.arbitrated)
 	assert.Equal(t, 1, store.withHook)
@@ -89,22 +88,21 @@ func TestHandleMessage_CS463IsNeverArbitrated(t *testing.T) {
 func TestHandleMessage_ArbitratedRollbackDoesNotCommitArbiter(t *testing.T) {
 	store, events := &fakeScanStore{deviceType: scandevice.DeviceTypeGLS10, persistErr: errors.New("commit failed")}, &eventLog{}
 	log := zerolog.Nop()
-	s, seeds := newArbitratedSubscriber(store, events)
-	s.SetDetector(detection.NewPipeline(&log, events))
+	s, seeds := newArbitratedSubscriber(store, events, detection.NewPipeline(&log, events))
 
-	s.handleMessage(nil, glMessage{})
+	handleNow(s, glMessage{})
 	assert.Equal(t, []string{"detect", "rolled_back"}, events.events)
 
 	store.persistErr = nil
-	s.handleMessage(nil, glMessage{})
+	handleNow(s, glMessage{})
 	assert.Equal(t, 2, seeds.calls, "the rolled-back decision was dropped, so the asset seeds again")
 }
 
 func TestHandleMessage_ArbitratedWithoutDetector(t *testing.T) {
 	store, events := &fakeScanStore{deviceType: scandevice.DeviceTypeGLS10}, &eventLog{}
-	s, _ := newArbitratedSubscriber(store, events)
+	s, _ := newArbitratedSubscriber(store, events, nil)
 
-	s.handleMessage(nil, glMessage{})
+	handleNow(s, glMessage{})
 
 	assert.Equal(t, 1, store.arbitrated)
 	assert.Equal(t, []string{"evaluate"}, events.events)

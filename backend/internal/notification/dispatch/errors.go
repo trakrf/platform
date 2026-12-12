@@ -74,6 +74,8 @@ func mapEmailError(err error) *Error {
 	switch pe.Kind {
 	case email.ErrorInvalid, email.ErrorDisabled, email.ErrorPermanent:
 		return permanent(string(pe.Kind))
+	case email.ErrorAccount:
+		return &Error{Kind: outbox.ErrorAccount}
 	default:
 		return transient()
 	}
@@ -88,6 +90,8 @@ func mapSMSError(err error) *Error {
 	switch pe.Kind {
 	case sms.ErrorPermanent, sms.ErrorRejected:
 		return permanent(string(pe.Kind))
+	case sms.ErrorAccount:
+		return &Error{Kind: outbox.ErrorAccount}
 	default:
 		return transient()
 	}
