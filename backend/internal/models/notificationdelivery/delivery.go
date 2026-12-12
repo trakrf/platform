@@ -5,7 +5,10 @@
 // cleanup.
 package notificationdelivery
 
-import "time"
+import (
+	"errors"
+	"time"
+)
 
 type Channel string
 
@@ -22,6 +25,39 @@ const (
 	StateDelivered         State = "delivered"
 	StatePermanentlyFailed State = "permanently_failed"
 )
+
+// Outcome is what the provider reported after accepting an email. State keeps
+// meaning "accepted by the provider"; Outcome says it did not arrive.
+type Outcome string
+
+const (
+	OutcomeBounced    Outcome = "bounced"
+	OutcomeComplained Outcome = "complained"
+	OutcomeSuppressed Outcome = "suppressed"
+	OutcomeFailed     Outcome = "failed"
+)
+
+const (
+	// ErrorKindAccount marks a delivery waiting because a provider refused our
+	// own account. Such a row stays in_flight until it is sent or gives up.
+	ErrorKindAccount = "account"
+	// ErrorKindCanceledByAdmin marks a waiting delivery a TrakRF superadmin
+	// stopped. The row is kept as permanently_failed.
+	ErrorKindCanceledByAdmin = "canceled_by_admin"
+)
+
+// ErrFinished means a failed attempt was not recorded because the row had
+// already finished, for example because an admin stopped it meanwhile.
+var ErrFinished = errors.New("notification delivery already finished")
+
+// OrgWaiting is how many of an org's deliveries are waiting on our provider
+// account, for the superadmin view.
+type OrgWaiting struct {
+	OrgID              int       `json:"org_id"`
+	OrgName            string    `json:"org_name"`
+	Count              int       `json:"count"`
+	OldestWaitingSince time.Time `json:"oldest_waiting_since"`
+}
 
 // NotificationDelivery is a notification_deliveries row.
 type NotificationDelivery struct {
@@ -48,4 +84,7 @@ type NotificationDelivery struct {
 	// Payload is the rendered message as raw JSON; nil means NULL. It holds
 	// the recipient's address and message text, so never log it.
 	Payload []byte
+	// Outcome is nil until a provider callback says the email did not arrive.
+	Outcome   *Outcome
+	OutcomeAt *time.Time
 }

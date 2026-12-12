@@ -12,7 +12,7 @@ interface AlertFiltersProps {
   recipients: Pick<NotificationRecipient, 'id' | 'name'>[];
 }
 
-const FILTER_KEYS = ['asset_id', 'type', 'recipient_id', 'channel', 'from', 'to'] as const;
+const FILTER_KEYS = ['asset_id', 'type', 'recipient_id', 'channel', 'status', 'from', 'to'] as const;
 
 export function countActiveFilters(value: AlertFilterValues): number {
   return FILTER_KEYS.filter((key) => value[key] !== undefined && value[key] !== '').length;
@@ -96,7 +96,7 @@ export function AlertFilters({ value, onChange, assets, recipients }: AlertFilte
       <div
         id={`${id}-panel`}
         data-testid="alert-filters-panel"
-        className={`${open ? 'flex' : 'hidden'} md:flex flex-col md:flex-row md:flex-wrap md:items-start xl:grid xl:grid-cols-6 gap-3 mt-3 md:mt-0`}
+        className={`${open ? 'flex' : 'hidden'} md:flex flex-col md:flex-row md:flex-wrap md:items-start xl:grid xl:grid-cols-7 gap-3 mt-3 md:mt-0`}
       >
         <div className="flex flex-col gap-1">
           <label htmlFor={`${id}-asset`} className={LABEL_CLASS}>
@@ -179,6 +179,25 @@ export function AlertFilters({ value, onChange, assets, recipients }: AlertFilte
         </div>
 
         <div className="flex flex-col gap-1">
+          <label htmlFor={`${id}-status`} className={LABEL_CLASS}>
+            Delivery
+          </label>
+          <select
+            id={`${id}-status`}
+            data-testid="alert-filter-status"
+            value={value.status ?? ''}
+            onChange={(e) =>
+              onChange(set('status', (e.target.value || undefined) as AlertFilterValues['status']))
+            }
+            className={SELECT_CLASS}
+          >
+            <option value="">All</option>
+            <option value="sent">Sent</option>
+            <option value="not_delivered">Not delivered</option>
+          </select>
+        </div>
+
+        <div className="flex flex-col gap-1">
           <label htmlFor={`${id}-from`} className={LABEL_CLASS}>
             From
           </label>
@@ -223,7 +242,7 @@ export function AlertFilters({ value, onChange, assets, recipients }: AlertFilte
             type="button"
             onClick={handleClear}
             data-testid="alert-filters-clear"
-            className="self-start justify-self-start md:mt-6 xl:mt-0 xl:col-span-6 py-2.5 xl:py-0 text-sm text-blue-600 dark:text-blue-400 hover:text-blue-800 dark:hover:text-blue-300 font-medium"
+            className="self-start justify-self-start md:mt-6 xl:mt-0 xl:col-span-7 py-2.5 xl:py-0 text-sm text-blue-600 dark:text-blue-400 hover:text-blue-800 dark:hover:text-blue-300 font-medium"
           >
             Clear filters
           </button>

@@ -121,6 +121,9 @@ const (
 	// TRA-1027 superadmin capability grant management.
 	OrgCapabilitiesFailed       = "Failed to read organization capabilities"
 	OrgCapabilitiesUpdateFailed = "Failed to update organization capabilities"
+	WaitingAlertsListFailed     = "Failed to list waiting alerts"
+	WaitingAlertsStopFailed     = "Failed to stop waiting alerts"
+	WaitingAlertsUnavailable    = "Waiting alerts are not available"
 )
 
 // Member management error messages

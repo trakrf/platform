@@ -44,6 +44,7 @@ import (
 	"github.com/trakrf/platform/backend/internal/logger"
 	"github.com/trakrf/platform/backend/internal/mustering"
 	"github.com/trakrf/platform/backend/internal/notification"
+	"github.com/trakrf/platform/backend/internal/notification/outbox"
 	"github.com/trakrf/platform/backend/internal/notification/resend"
 	"github.com/trakrf/platform/backend/internal/notification/routing"
 	"github.com/trakrf/platform/backend/internal/notification/twilio"
@@ -361,7 +362,9 @@ func Run(ctx context.Context, info buildinfo.Info, frontendFS fs.FS) error {
 	log.Info().Msg("Services initialized")
 
 	authHandler := authhandler.NewHandler(authSvc, store)
-	orgsHandler := orgshandler.NewHandler(store, orgsSvc, authSvc)
+	// The delivery runtime's client cancels the jobs of alerts a superadmin stops.
+	orgsHandler := orgshandler.NewHandler(store, orgsSvc, authSvc).
+		WithWaitingAlerts(outbox.NewWaitingDeliveries(store, deliveryRuntime.Client))
 	usersHandler := usershandler.NewHandler(store)
 	assetsHandler := assetshandler.NewHandler(store)
 	locationsHandler := locationshandler.NewHandler(store)
