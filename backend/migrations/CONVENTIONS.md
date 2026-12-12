@@ -31,6 +31,18 @@ a database that already had it from the PR's earlier number. That was `42P07`
 and a dirty ledger that wedged every deploy for days, where `IF NOT EXISTS`
 would have been a no-op.
 
+## Limit the wait for a lock on a busy table
+
+A migration that waits for a lock makes every later query on that table wait
+behind it. When one alters a table the ingest path writes to, start it with
+`SET LOCAL lock_timeout = '5s';` and lock every table it needs in one
+`LOCK TABLE`, in the order the application locks them.
+
+On a lock timeout or a deadlock the migrator puts the ledger back to the
+previous version, so the next run tries the file again. Any other error still
+leaves the ledger dirty. This relies on the file being one transaction, so do
+not set `lock_timeout` in a file that commits partway or uses `CONCURRENTLY`.
+
 ## An open PR keeps its migration numbers
 
 Preview composes main with every open, non-draft PR based on main, and its

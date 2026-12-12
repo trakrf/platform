@@ -13,9 +13,11 @@ import (
 	"strings"
 
 	"github.com/golang-migrate/migrate/v4"
+	"github.com/golang-migrate/migrate/v4/database"
 	"github.com/golang-migrate/migrate/v4/database/postgres"
 	"github.com/golang-migrate/migrate/v4/source/iofs"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jackc/pgx/v5/stdlib"
 
@@ -340,6 +342,11 @@ func runURL(ctx context.Context, pgURL string, info buildinfo.Info, fsys fs.FS) 
 	log.Info().Str("version", info.Version).Str("commit", info.Commit).Msg("Starting migrations")
 
 	err = m.Up()
+	if isLockFailure(err) {
+		if ferr := forceToPrevious(m, image); ferr != nil {
+			return fmt.Errorf("migration failed: %w (and restoring the ledger failed: %v)", err, ferr)
+		}
+	}
 
 	// Record what this run applied, including the clean part of a run that then
 	// failed, so the next run compares those versions too.
@@ -367,4 +374,39 @@ func runURL(ctx context.Context, pgURL string, info buildinfo.Info, fsys fs.FS) 
 	default:
 		return fmt.Errorf("migration failed: %w", err)
 	}
+}
+
+// isLockFailure reports whether a migration failed only because it could not
+// get a lock: lock_not_available (a file's own lock_timeout) or
+// deadlock_detected. The same file can succeed on the next run.
+func isLockFailure(err error) bool {
+	var dbErr database.Error // has no Unwrap
+	if !errors.As(err, &dbErr) {
+		return false
+	}
+	var pgErr *pgconn.PgError
+	return errors.As(dbErr.OrigErr, &pgErr) && (pgErr.Code == "55P03" || pgErr.Code == "40P01")
+}
+
+// forceToPrevious marks the ledger clean at the version before the one that
+// just failed, so the next run tries it again. golang-migrate marks a version
+// dirty before running its file and leaves it so on any error, and every later
+// run then refuses to start.
+//
+// It is right only because a migration file is sent as one query, which Postgres
+// runs as one transaction: a failed file leaves nothing behind. A file that
+// commits partway or uses CONCURRENTLY must not set lock_timeout
+// (CONVENTIONS.md).
+func forceToPrevious(m *migrate.Migrate, image map[uint]migrations.File) error {
+	failed, dirty, err := m.Version()
+	if err != nil || !dirty {
+		return err
+	}
+	previous := database.NilVersion
+	for v := range image {
+		if v < failed && int(v) > previous {
+			previous = int(v)
+		}
+	}
+	return m.Force(previous)
 }
