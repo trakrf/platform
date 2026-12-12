@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"math"
 	"os"
 	"strings"
 
@@ -404,7 +405,7 @@ func forceToPrevious(m *migrate.Migrate, image map[uint]migrations.File) error {
 	}
 	previous := database.NilVersion
 	for v := range image {
-		if v < failed && int(v) > previous {
+		if v < failed && v <= math.MaxInt32 && int(v) > previous {
 			previous = int(v)
 		}
 	}
