@@ -57,8 +57,7 @@ func (c *emailCallbackConsumer) HandleEvent(ctx context.Context, event email.Cal
 		if event.Type == email.EventDelivered {
 			return nil // never changes an outcome
 		}
-		_, err := tx.Exec(ctx, `SELECT trakrf.apply_email_delivery_outcome($1)`, event.ProviderMessageID)
-		return err
+		return applyEmailOutcomeTx(ctx, tx, event.ProviderMessageID)
 	})
 	if err != nil {
 		// Database errors can contain event identities. Never expose the cause.
