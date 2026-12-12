@@ -5,9 +5,12 @@ package storage_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -15,27 +18,74 @@ import (
 	"github.com/trakrf/platform/backend/internal/testutil"
 )
 
-// output_drives is a hypertable with 7-day chunks and a 30-day retention
-// policy, and is never compressed: Timescale does not enforce RLS on
-// compressed chunks.
-func TestOutputDrives_IsA30DayHypertableWithoutCompression(t *testing.T) {
+// output_drives is a hypertable with 7-day chunks, and is never compressed:
+// Timescale does not enforce RLS on compressed chunks.
+func TestOutputDrives_IsAHypertableWithoutCompression(t *testing.T) {
 	db := testutil.SetupTestDBFull(t)
 	ctx := context.Background()
 
-	var chunk, dropAfter string
+	var chunk string
 	var compressed bool
 	require.NoError(t, db.AdminPool.QueryRow(ctx, `
 		SELECT d.time_interval::text, h.compression_enabled
 		  FROM timescaledb_information.dimensions d
 		  JOIN timescaledb_information.hypertables h USING (hypertable_schema, hypertable_name)
 		 WHERE d.hypertable_name = 'output_drives' AND d.column_name = 'driven_at'`).Scan(&chunk, &compressed))
-	require.NoError(t, db.AdminPool.QueryRow(ctx, `
-		SELECT config->>'drop_after' FROM timescaledb_information.jobs
-		 WHERE hypertable_name = 'output_drives' AND proc_name = 'policy_retention'`).Scan(&dropAfter))
 
 	assert.Equal(t, "7 days", chunk)
-	assert.Equal(t, "30 days", dropAfter)
 	assert.False(t, compressed)
+}
+
+// The retention job drops chunks past 30 days. Dropping one needs an exclusive
+// lock on alarm_events, so while a transaction is using that table the job
+// gives up after about 1 s, keeps the rows, and is scheduled to run again. With
+// nothing to drop it takes no lock.
+func TestOutputDrives_RetentionGivesUpOnABusyAlarmTable(t *testing.T) {
+	db := testutil.SetupTestDBFull(t)
+	ctx := context.Background()
+	orgID := testutil.CreateTestAccount(t, db.AdminPool)
+	horn := createOutput(t, db, orgID, "horn")
+	record := func(at time.Time) {
+		require.NoError(t, db.Store.RecordOutputDrives(ctx, orgID,
+			storage.OutputDriveRow{OutputDeviceID: horn, On: true, Cause: storage.DriveCauseTest, DrivenAt: at}))
+	}
+	record(time.Now())
+	var jobID, maxRetries int
+	var retryPeriod string
+	require.NoError(t, db.AdminPool.QueryRow(ctx, `
+		SELECT job_id, max_retries, retry_period::text FROM timescaledb_information.jobs
+		 WHERE proc_schema = 'trakrf' AND proc_name = 'drop_old_output_drives'`).Scan(&jobID, &maxRetries, &retryPeriod))
+	assert.Equal(t, -1, maxRetries, "retries without limit")
+	assert.Equal(t, "00:05:00", retryPeriod)
+	runJob := func() error {
+		_, err := db.AdminPool.Exec(ctx, fmt.Sprintf("CALL run_job(%d)", jobID), pgx.QueryExecModeSimpleProtocol)
+		return err
+	}
+
+	busy, err := db.AdminPool.Begin(ctx)
+	require.NoError(t, err)
+	defer busy.Rollback(ctx) //nolint:errcheck // released below
+	_, err = busy.Exec(ctx, `SELECT count(*) FROM trakrf.alarm_events`)
+	require.NoError(t, err)
+
+	require.NoError(t, runJob(), "nothing to drop, so nothing to wait for")
+
+	record(time.Now().AddDate(0, 0, -60))
+	start := time.Now()
+	err = runJob()
+	var pgErr *pgconn.PgError
+	require.ErrorAs(t, err, &pgErr)
+	assert.Equal(t, "55P03", pgErr.Code, "lock_not_available")
+	assert.Less(t, time.Since(start), 3*time.Second)
+	got, err := db.Store.ListOutputDrives(ctx, orgID, horn, 10)
+	require.NoError(t, err)
+	assert.Len(t, got, 2)
+
+	require.NoError(t, busy.Rollback(ctx))
+	require.NoError(t, runJob())
+	got, err = db.Store.ListOutputDrives(ctx, orgID, horn, 10)
+	require.NoError(t, err)
+	assert.Len(t, got, 1, "only the 60-day-old row is dropped")
 }
 
 // Deleting an alarm keeps its drive rows: only alarm_event_id goes NULL, never

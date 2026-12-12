@@ -28,6 +28,10 @@ SELECT id, org_id, output_device_id, alarm_event_id, edge,
        result, error, latency_ms, driven_at, created_at
   FROM output_drives;
 
+SELECT delete_job(job_id) FROM timescaledb_information.jobs
+ WHERE proc_schema = 'trakrf' AND proc_name = 'drop_old_output_drives';
+DROP PROCEDURE IF EXISTS trakrf.drop_old_output_drives(INT, JSONB);
+
 DROP TABLE output_drives;
 ALTER TABLE output_drives_v58 RENAME TO output_drives;
 ALTER SEQUENCE output_drives_v58_id_seq RENAME TO output_drives_id_seq;
