@@ -182,30 +182,40 @@ func scanSubscription(row pgx.Row, sub *notificationrecipient.Subscription) erro
 
 // checkSubscriptionTarget is the rule every active subscription must meet: a
 // live asset, a live recipient, and the contact detail its channel needs. The
-// trigger in migration 000047 enforces the same rules as a backstop. An email
-// address that unsubscribed itself from the asset or the org is refused too:
-// only that person can turn the alerts back on.
-func checkSubscriptionTarget(ctx context.Context, tx pgx.Tx, orgID, assetID, recipientID int, channel string) error {
+// trigger in migration 000047 enforces the same rules as a backstop. It returns
+// the recipient's email address, nil for other channels.
+func checkSubscriptionTarget(ctx context.Context, tx pgx.Tx, orgID, assetID, recipientID int, channel string) (*string, error) {
 	var exists bool
 	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM trakrf.assets WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL)`, assetID, orgID).Scan(&exists); err != nil {
-		return err
+		return nil, err
 	}
 	if !exists {
-		return ErrSubscriptionAssetNotFound
+		return nil, ErrSubscriptionAssetNotFound
 	}
 
 	var email, phone *string
 	err := tx.QueryRow(ctx, `SELECT email, phone FROM trakrf.notification_recipients WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL`, recipientID, orgID).Scan(&email, &phone)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return ErrNotificationRecipientNotFound
+		return nil, ErrNotificationRecipientNotFound
 	}
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if (channel == notificationrecipient.ChannelEmail && email == nil) || (channel == notificationrecipient.ChannelSMS && phone == nil) {
-		return ErrChannelContactMismatch
+		return nil, ErrChannelContactMismatch
 	}
 	if channel != notificationrecipient.ChannelEmail {
+		return nil, nil
+	}
+	return email, nil
+}
+
+// checkEmailAllowed refuses to turn email alerts on for an address that
+// unsubscribed itself from the asset or the org, bounced, or complained. Only
+// that person can undo an unsubscribe. A nil email (another channel) is
+// allowed.
+func checkEmailAllowed(ctx context.Context, tx pgx.Tx, orgID, assetID int, email *string) error {
+	if email == nil {
 		return nil
 	}
 	var unsubscribed bool
@@ -231,19 +241,37 @@ func isSubscriptionSentinel(err error) bool {
 }
 
 // CreateAssetNotificationSubscription subscribes a recipient to an asset on a
-// channel. It is idempotent: if that subscription already exists it is switched
-// back on and returned, with created false.
+// channel. It is idempotent: one that is already on is returned unchanged, even
+// if its address has since unsubscribed, bounced or complained, because those
+// leave it on. One that is off is switched back on. Both report created false.
+// Opt-outs and blocks refuse only creating or switching back on.
 func (s *Storage) CreateAssetNotificationSubscription(ctx context.Context, orgID, assetID, recipientID int, channel string) (*notificationrecipient.Subscription, bool, error) {
 	var sub notificationrecipient.Subscription
 	created := false
 	err := s.WithOrgTx(ctx, orgID, func(tx pgx.Tx) error {
-		if err := checkSubscriptionTarget(ctx, tx, orgID, assetID, recipientID, channel); err != nil {
+		email, err := checkSubscriptionTarget(ctx, tx, orgID, assetID, recipientID, channel)
+		if err != nil {
+			return err
+		}
+		readExisting := func() error {
+			return scanSubscription(tx.QueryRow(ctx, `
+				SELECT `+subscriptionColumns+`
+				  FROM trakrf.asset_notification_recipients
+				 WHERE org_id = $1 AND asset_id = $2 AND recipient_id = $3 AND channel = $4`,
+				orgID, assetID, recipientID, channel), &sub)
+		}
+		if err := readExisting(); err == nil && sub.IsActive {
+			return nil
+		} else if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		if err := checkEmailAllowed(ctx, tx, orgID, assetID, email); err != nil {
 			return err
 		}
 
-		// The WHERE leaves an already-active row untouched, so a repeat call does
-		// not bump updated_at; that case returns no row and is read below.
-		err := tx.QueryRow(ctx, `
+		// The WHERE leaves a row that a concurrent call just switched on
+		// untouched; that case returns no row and is read again.
+		err = tx.QueryRow(ctx, `
 			INSERT INTO trakrf.asset_notification_recipients (org_id, asset_id, recipient_id, channel)
 			VALUES ($1, $2, $3, $4)
 			ON CONFLICT ON CONSTRAINT asset_notification_recipients_unique
@@ -254,11 +282,7 @@ func (s *Storage) CreateAssetNotificationSubscription(ctx context.Context, orgID
 		if !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
-		return scanSubscription(tx.QueryRow(ctx, `
-			SELECT `+subscriptionColumns+`
-			  FROM trakrf.asset_notification_recipients
-			 WHERE org_id = $1 AND asset_id = $2 AND recipient_id = $3 AND channel = $4`,
-			orgID, assetID, recipientID, channel), &sub)
+		return readExisting()
 	})
 	if err != nil {
 		if isSubscriptionSentinel(err) {
@@ -300,8 +324,8 @@ func (s *Storage) ListAssetNotificationSubscriptions(ctx context.Context, orgID,
 
 // UpdateAssetNotificationSubscription changes the channel or switches the
 // subscription on or off, and returns (nil, nil) if it does not exist. A result
-// that is active must still meet checkSubscriptionTarget; switching off always
-// succeeds. Subscriptions are never deleted.
+// that is active must still meet checkSubscriptionTarget and checkEmailAllowed;
+// switching off always succeeds. Subscriptions are never deleted.
 func (s *Storage) UpdateAssetNotificationSubscription(ctx context.Context, orgID, assetID, id int, req notificationrecipient.UpdateSubscriptionRequest) (*notificationrecipient.Subscription, error) {
 	var sub notificationrecipient.Subscription
 	found := true
@@ -330,7 +354,11 @@ func (s *Storage) UpdateAssetNotificationSubscription(ctx context.Context, orgID
 			return nil
 		}
 		if isActive {
-			if err := checkSubscriptionTarget(ctx, tx, orgID, assetID, sub.RecipientID, channel); err != nil {
+			email, err := checkSubscriptionTarget(ctx, tx, orgID, assetID, sub.RecipientID, channel)
+			if err != nil {
+				return err
+			}
+			if err := checkEmailAllowed(ctx, tx, orgID, assetID, email); err != nil {
 				return err
 			}
 		}
