@@ -358,8 +358,8 @@ func (e *Engine) driveFire(ctx context.Context, orgID int, f fire) (delivered in
 			delivered++
 		}
 		if d.presence {
-			// A failed ON leaves the output due, so it is retried after
-			// presenceRetryEvery, as alarm_retry naming this fire.
+			// A failed ON leaves the output due: it is retried on the next
+			// read, then every presenceRetryEvery, as alarm_retry naming this fire.
 			e.presence.driven(orgID, d.dev.ID, f.receivedAt, ok, f.alarmID)
 			continue
 		}
@@ -374,9 +374,10 @@ func (e *Engine) driveFire(ctx context.Context, orgID int, f fire) (delivered in
 
 // refreshPresence re-sends the ON of each held presence output decide found
 // due: a refresh, or the retry of an alarm this output has not delivered. Each
-// is recorded only when its result differs from the output's previous ON (the
-// first failure, the recovery), so a held output that keeps working costs no
-// rows; geofence_output_drives_total still counts every one. Best-effort like
+// is recorded only when its result differs from the last one saved (the first
+// failure, the recovery) or a failure has lasted another
+// presenceFailureRowEvery, so a held output that keeps working costs no rows;
+// geofence_output_drives_total still counts every one. Best-effort like
 // driveFire.
 func (e *Engine) refreshPresence(ctx context.Context, orgID int, receivedAt time.Time, devs []outputdevice.OutputDevice) {
 	var rows []storage.OutputDriveRow

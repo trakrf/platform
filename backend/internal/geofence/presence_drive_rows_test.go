@@ -2,6 +2,7 @@ package geofence
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -12,7 +13,7 @@ import (
 )
 
 // What a presence output's re-ONs write to output_drives: a row only when the
-// result changes, and an alarm delivered on a retry names its fire.
+// result changes or a failure lasts, and an alarm delivered on a retry names its fire.
 
 func onDrives(t *testing.T, result string) float64 {
 	t.Helper()
@@ -151,5 +152,56 @@ func TestEvaluate_AlarmRetryIsPerOutput(t *testing.T) {
 	if retry.OutputDeviceID != 12 || retry.Cause != storage.DriveCauseAlarmRetry || retry.Err != nil ||
 		retry.AlarmEventID == nil || *retry.AlarmEventID != *drives[0].AlarmEventID {
 		t.Errorf("row 2 = %+v, want the strobe's delivering alarm_retry naming the fire", retry)
+	}
+}
+
+// A lost write is tried again on the next re-ON, so the last row never keeps
+// saying error for an output that has recovered.
+func TestEvaluate_ALostRecoveryRowIsWrittenOnTheNextRefresh(t *testing.T) {
+	s := presenceStore()
+	e := presenceEngine(t, &flakyDriver{fail: map[int]bool{1: true}}, s)
+	base := time.Unix(1000, 0)
+	evalAt(e, 1, base)                             // edge ON, ok
+	evalAt(e, 2, base.Add(presenceRefreshEvery))   // refresh fails
+	recovery := base.Add(2 * presenceRefreshEvery) // recovers, but the write fails
+	s.driveErr = errors.New("database unavailable")
+	evalAt(e, 3, recovery)
+	s.driveErr = nil
+	evalAt(e, 4, recovery.Add(presenceRefreshEvery))   // the row is tried again
+	evalAt(e, 5, recovery.Add(2*presenceRefreshEvery)) // saved: no change
+
+	drives := s.recordedDrives()
+	if len(drives) != 3 {
+		t.Fatalf("drive rows = %+v, want 3: the edge, the failure, the late recovery", drives)
+	}
+	if drives[2].Err != nil {
+		t.Errorf("last row = %+v, want ok", drives[2])
+	}
+}
+
+// An output that stays broken is recorded again every presenceFailureRowEvery,
+// so the rows show how long it was down; its other retries write nothing.
+func TestEvaluate_ALastingFailureIsRecordedEveryFewMinutes(t *testing.T) {
+	s := presenceStore()
+	d := &flakyDriver{fail: map[int]bool{}}
+	for i := 1; i < 1000; i++ {
+		d.fail[i] = true
+	}
+	e := presenceEngine(t, d, s)
+	base := time.Unix(1000, 0)
+	evalAt(e, 1, base)
+	down := base.Add(presenceRefreshEvery)
+	for i := 0; down.Add(time.Duration(i)*presenceRetryEvery).Sub(down) <= 2*presenceFailureRowEvery; i++ {
+		evalAt(e, int64(i+2), down.Add(time.Duration(i)*presenceRetryEvery))
+	}
+
+	drives := s.recordedDrives()
+	if len(drives) != 4 {
+		t.Fatalf("drive rows = %d, want 4: the edge, the first failure, two repeats", len(drives))
+	}
+	for i, at := range []time.Time{down, down.Add(presenceFailureRowEvery), down.Add(2 * presenceFailureRowEvery)} {
+		if row := drives[i+1]; row.Err == nil || !row.DrivenAt.Equal(at) {
+			t.Errorf("row %d = %+v, want a failure at %v", i+1, row, at)
+		}
 	}
 }

@@ -55,9 +55,9 @@ type presenceOutput struct {
 	gen uint64
 	// wanted is set once the engine has tried to drive this output on (not for
 	// a startup-grace baseline). attemptAt is the read time of the last ON sent,
-	// whatever its result. lastOK is that ON's result: a re-ON is recorded only
-	// when it differs. fails counts failed ONs in a row: the first is retried on
-	// the next read, later ones after presenceRetryEvery. delivered is set once any of this output's ONs has
+	// whatever its result, and lastOK is that result. fails counts failed ONs in
+	// a row: the first is retried on the next read, later ones after
+	// presenceRetryEvery. delivered is set once any of this output's ONs has
 	// worked; until then alarmID, the edge's fire, rides each retry.
 	wanted    bool
 	attemptAt time.Time
@@ -65,6 +65,11 @@ type presenceOutput struct {
 	fails     int
 	delivered bool
 	alarmID   *int64
+	// savedAt and savedOK are the last ON whose row was written, zero if none
+	// was. A re-ON is compared with these, not with lastOK, so a row that failed
+	// to write is tried again on the next re-ON.
+	savedAt time.Time
+	savedOK bool
 }
 
 // presenceRefreshEvery is how often a held presence output's ON is re-sent
@@ -82,20 +87,23 @@ const presenceRefreshEvery = 10 * time.Second
 // not driven at the read rate.
 const presenceRetryEvery = 2 * time.Second
 
+// presenceFailureRowEvery is how often an output that keeps failing is recorded
+// again, so output_drives shows how long it was down.
+const presenceFailureRowEvery = 5 * time.Minute
+
 // driven records the result of an ON the engine sent for an output: the edge,
 // a refresh or a retry. alarmID is the fire an edge ON delivers; a re-ON
-// passes nil and keeps the one it has. It reports whether the result differs
-// from the previous ON's, which is when a re-ON is worth a row. The edge has
-// no previous ON, and an output aged out meanwhile has no state, so both
-// report a change.
-func (p *presence) driven(orgID, outputID int, at time.Time, ok bool, alarmID *int64) (changed bool) {
+// passes nil and keeps the one it has. It reports whether a re-ON is worth a
+// row: its result differs from the last one saved, or it is a failure and the
+// last saved one is presenceFailureRowEvery old. An output with nothing saved,
+// or aged out meanwhile, is always worth one.
+func (p *presence) driven(orgID, outputID int, at time.Time, ok bool, alarmID *int64) (worthRow bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	po := p.outputs[presenceKey(orgID, outputID)]
 	if po == nil {
 		return true // aged out meanwhile; the OFF already went
 	}
-	changed = !po.wanted || po.lastOK != ok
 	po.wanted = true
 	po.attemptAt = at
 	po.lastOK = ok
@@ -109,7 +117,17 @@ func (p *presence) driven(orgID, outputID int, at time.Time, ok bool, alarmID *i
 	if ok {
 		po.delivered = true
 	}
-	return changed
+	return po.savedAt.IsZero() || po.savedOK != ok ||
+		(!ok && at.Sub(po.savedAt) >= presenceFailureRowEvery)
+}
+
+// saved notes that the row for an output's ON at at was written.
+func (p *presence) saved(orgID, outputID int, at time.Time, ok bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if po := p.outputs[presenceKey(orgID, outputID)]; po != nil {
+		po.savedAt, po.savedOK = at, ok
+	}
 }
 
 // reOn says how a re-ON of a held output is recorded: as alarm_retry naming

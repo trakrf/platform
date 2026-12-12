@@ -56,8 +56,10 @@ func (e *Engine) send(ctx context.Context, orgID int, dev outputdevice.OutputDev
 	}, err == nil
 }
 
-// record writes drive rows in one call. A record error is logged and metriced
-// and never changes what the drives did.
+// record writes drive rows in one call and tells presence which ONs were
+// saved. A record error is logged and metriced and never changes what the
+// drives did. On an error none count as saved, though some may be: a repeated
+// row is better than a last row that is wrong.
 func (e *Engine) record(ctx context.Context, orgID int, rows []storage.OutputDriveRow) {
 	if len(rows) == 0 {
 		return
@@ -65,5 +67,11 @@ func (e *Engine) record(ctx context.Context, orgID int, rows []storage.OutputDri
 	if err := e.store.RecordOutputDrives(ctx, orgID, rows...); err != nil {
 		e.log.Error().Err(err).Int("org_id", orgID).Int("rows", len(rows)).Msg("output_drives write failed")
 		metricDriveWriteErrors.Inc()
+		return
+	}
+	for _, row := range rows {
+		if row.On {
+			e.presence.saved(orgID, row.OutputDeviceID, row.DrivenAt, row.Err == nil)
+		}
 	}
 }
