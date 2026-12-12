@@ -1,7 +1,7 @@
 import { useState, Fragment } from 'react';
 import { ChevronRight, ChevronDown, Mail, MessageSquare } from 'lucide-react';
 import { formatDate, formatTime } from '@/lib/reports/utils';
-import type { NotificationAlert } from '@/types/notifications';
+import type { NotDeliveredReason, NotificationAlert } from '@/types/notifications';
 
 interface AlertListProps {
   alerts: NotificationAlert[];
@@ -36,10 +36,34 @@ function ChannelLabel({ channel }: { channel: NotificationAlert['channel'] }) {
   );
 }
 
+const NOT_DELIVERED_TEXT: Record<NotDeliveredReason, string> = {
+  bounced: 'the email bounced',
+  complained: 'the recipient marked it as spam',
+  suppressed: 'the email provider is blocking this address',
+  failed: 'the email provider could not send it',
+};
+
+const notDelivered = (alert: NotificationAlert) => alert.status === 'not_delivered';
+
+function NotDeliveredBadge() {
+  return (
+    <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-amber-100 text-amber-800 dark:bg-amber-900/30 dark:text-amber-300 whitespace-nowrap">
+      Not delivered
+    </span>
+  );
+}
+
 function AlertMessage({ alert }: { alert: NotificationAlert }) {
   const details = Object.entries(alert.details);
+  const reason = alert.not_delivered_reason;
   return (
     <div className="space-y-3 text-sm">
+      {notDelivered(alert) && (
+        <p className="text-amber-800 dark:text-amber-300">
+          Not delivered: {reason ? NOT_DELIVERED_TEXT[reason] : 'the email provider reported it'}
+          {alert.not_delivered_at && ` (${formatSent(alert.not_delivered_at)})`}.
+        </p>
+      )}
       {alert.subject && (
         <p className="font-medium text-gray-900 dark:text-gray-100">{alert.subject}</p>
       )}
@@ -124,7 +148,10 @@ export function AlertList({ alerts, compact = false }: AlertListProps) {
                   </td>
                   <td className="px-3 text-gray-700 dark:text-gray-300">{alert.recipient_name}</td>
                   <td className="px-3">
-                    <ChannelLabel channel={alert.channel} />
+                    <span className="inline-flex items-center gap-2">
+                      <ChannelLabel channel={alert.channel} />
+                      {notDelivered(alert) && <NotDeliveredBadge />}
+                    </span>
                   </td>
                 </tr>
                 {isExpanded && (
@@ -170,7 +197,10 @@ export function AlertList({ alerts, compact = false }: AlertListProps) {
                 <span className="text-gray-700 dark:text-gray-300 truncate">
                   {alert.recipient_name}
                 </span>
-                <ChannelLabel channel={alert.channel} />
+                <span className="inline-flex items-center gap-2">
+                  <ChannelLabel channel={alert.channel} />
+                  {notDelivered(alert) && <NotDeliveredBadge />}
+                </span>
               </div>
               <button
                 type="button"
