@@ -46,15 +46,20 @@ type UpdateRecipientRequest struct {
 	IsActive *bool   `json:"is_active,omitempty"`
 }
 
+// Subscription is one asset × contact × channel. Unsubscribed is true when
+// the contact's email address has opted out of this asset's alerts or all of
+// the org's, by its own choice; only that person can undo it. Always false for
+// SMS.
 type Subscription struct {
-	ID          int       `json:"id"`
-	OrgID       int       `json:"org_id"`
-	AssetID     int       `json:"asset_id"`
-	RecipientID int       `json:"recipient_id"`
-	Channel     string    `json:"channel"`
-	IsActive    bool      `json:"is_active"`
-	CreatedAt   time.Time `json:"created_at"`
-	UpdatedAt   time.Time `json:"updated_at"`
+	ID           int       `json:"id"`
+	OrgID        int       `json:"org_id"`
+	AssetID      int       `json:"asset_id"`
+	RecipientID  int       `json:"recipient_id"`
+	Channel      string    `json:"channel"`
+	IsActive     bool      `json:"is_active"`
+	Unsubscribed bool      `json:"unsubscribed"`
+	CreatedAt    time.Time `json:"created_at"`
+	UpdatedAt    time.Time `json:"updated_at"`
 }
 
 type CreateSubscriptionRequest struct {

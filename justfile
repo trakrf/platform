@@ -110,7 +110,7 @@ ops *ARGS:
         echo "       See .env.local.example — .envrc loads .env.local." >&2
         exit 1
     fi
-    # "$@" rather than {{ ARGS }}: infra's `psql ENV QUERY=""` takes a whole SQL
+    # "$@" rather than interpolating ARGS: infra's `psql ENV QUERY=""` takes a whole SQL
     # statement as one argument, and textual interpolation would re-split it on
     # whitespace before infra ever sees it (TRA-1105).
     just --justfile "$infra_dir/justfile" "$@"
