@@ -31,7 +31,20 @@ type Alert struct {
 	Subject          *string                      `json:"subject"`
 	Body             string                       `json:"body"`
 	Details          map[string]string            `json:"details"`
+	// Status is sent, or not_delivered when the provider accepted the message
+	// and later reported it did not arrive; NotDeliveredReason says why.
+	Status             Status                        `json:"status"`
+	NotDeliveredReason *notificationdelivery.Outcome `json:"not_delivered_reason"`
+	NotDeliveredAt     *time.Time                    `json:"not_delivered_at"`
 }
+
+// Status is whether a sent alert arrived, as far as the provider reported.
+type Status string
+
+const (
+	StatusSent         Status = "sent"
+	StatusNotDelivered Status = "not_delivered"
+)
 
 // ListFilter narrows the alert list. Nil fields do not filter. From and To
 // bound SentAt: From inclusive, To exclusive.
@@ -40,6 +53,7 @@ type ListFilter struct {
 	RecipientID *int
 	Type        *notificationevent.Source
 	Channel     *notificationdelivery.Channel
+	Status      *Status
 	From        *time.Time
 	To          *time.Time
 	Limit       int
