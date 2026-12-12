@@ -77,6 +77,19 @@ export interface Organization {
  * A row in the superadmin all-orgs list (TRA-949). Mirrors the backend
  * organization.AdminOrgListItem.
  */
+/** Alerts in one org waiting because a provider refused our own account (superadmin). */
+export interface WaitingAlertsOrg {
+  org_id: number;
+  org_name: string;
+  count: number;
+  /** When the oldest of them was created (ISO 8601). */
+  oldest_waiting_since: string;
+}
+
+export interface StopWaitingAlertsResult {
+  stopped: number;
+}
+
 export interface AdminOrgListItem {
   id: number;
   name: string;

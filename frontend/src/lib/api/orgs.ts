@@ -14,6 +14,8 @@ import type {
   UpdateEntitlementRequest,
   OrgCapabilitiesView,
   SetOrgCapabilitiesRequest,
+  WaitingAlertsOrg,
+  StopWaitingAlertsResult,
 } from '../../types/org';
 
 export interface MessageResponse {
@@ -104,6 +106,22 @@ export const orgsApi = {
 
   setOrgCapabilities: (orgId: number, body: SetOrgCapabilitiesRequest) =>
     apiClient.put<{ data: OrgCapabilitiesView }>(`/orgs/${orgId}/capabilities`, body, {
+      headers: { 'Content-Type': 'application/json' },
+    }),
+
+  // Alerts waiting because a provider refused our own account. Superadmin-only:
+  // a stopped alert is kept as failed and never sent. The stops send an empty
+  // JSON body because axios drops Content-Type without one and the API needs it.
+  listWaitingAlerts: () =>
+    apiClient.get<{ data: WaitingAlertsOrg[] }>('/admin/waiting-alerts'),
+
+  stopWaitingAlerts: (orgId: number) =>
+    apiClient.post<{ data: StopWaitingAlertsResult }>(`/admin/orgs/${orgId}/waiting-alerts/stop`, {}, {
+      headers: { 'Content-Type': 'application/json' },
+    }),
+
+  stopAllWaitingAlerts: () =>
+    apiClient.post<{ data: StopWaitingAlertsResult }>('/admin/waiting-alerts/stop', {}, {
       headers: { 'Content-Type': 'application/json' },
     }),
 };
