@@ -1,7 +1,7 @@
 # Development image used by docker-compose `backend` service for the
-# Air hot-reload loop. The real production image is the root Dockerfile —
-# CI (`.github/workflows/docker-build.yml`) and Railway (`railway.json`)
-# both build from it. This file is intentionally development-only;
+# Air hot-reload loop. The real production image is built by CI
+# (`.github/workflows/docker-build.yml`) from the root Dockerfile, not this
+# one. This file is intentionally development-only;
 # the previous `production` target here was unused and drifted (stale
 # `0.1.0-dev` version literal) — removed in TRA-485.
 FROM golang:1.26-alpine AS development
