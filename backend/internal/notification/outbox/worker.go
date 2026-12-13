@@ -159,6 +159,11 @@ func (w *DeliveryWorker) Work(ctx context.Context, job *river.Job[DeliveryJobArg
 	// The send already happened, so record it even if shutdown cancelled the
 	// job meanwhile. Otherwise River retries and the message goes out twice.
 	if updateErr := w.store.UpdateNotificationDeliveryState(context.WithoutCancel(ctx), job.Args.OrgID, delivery.ID, state, errorKindPtr, providerMessageIDPtr); updateErr != nil {
+		// An admin stopped the delivery while this attempt was out, and the
+		// attempt did not send it: the stop stands and the job ends here.
+		if errors.Is(updateErr, notificationdelivery.ErrFinished) {
+			return river.JobCancel(updateErr)
+		}
 		return updateErr
 	}
 

@@ -34,6 +34,7 @@ type Handler struct {
 	storage *storage.Storage
 	service *orgsservice.Service
 	minter  tokenMinter
+	waiting waitingAlerts
 }
 
 // NewHandler constructs an orgs HTTP handler. minter is used by SetCurrentOrg
@@ -318,6 +319,13 @@ func (h *Handler) RegisterRoutes(r chi.Router, store middleware.OrgRoleStore, ca
 	// 402 paidGate so an operator can provision a lapsed org.
 	r.With(superadmin).Get("/api/v1/orgs/{id}/capabilities", h.GetOrgCapabilities)
 	r.With(superadmin).Put("/api/v1/orgs/{id}/capabilities", h.SetOrgCapabilities)
+
+	// Alerts waiting because a provider refused our own account. Only a
+	// superadmin may stop them, for one org or all; outside the 402 gate like
+	// the rest of this block.
+	r.With(superadmin).Get("/api/v1/admin/waiting-alerts", h.ListWaitingAlerts)
+	r.With(superadmin).Post("/api/v1/admin/waiting-alerts/stop", h.StopAllWaitingAlerts)
+	r.With(superadmin).Post("/api/v1/admin/orgs/{id}/waiting-alerts/stop", h.StopOrgWaitingAlerts)
 
 	// Protected routes (require org membership/admin)
 	r.With(member).Get("/api/v1/orgs/{id}", h.Get)

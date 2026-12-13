@@ -134,6 +134,10 @@ func (s *Storage) GetNotificationDeliveryByRiverJobID(ctx context.Context, orgID
 // transitions to StateDelivered or StatePermanentlyFailed also set
 // finalized_at; a transition to StateInFlight does not.
 //
+// A sent message is always recorded. A failed attempt does not overwrite a
+// row that already finished, such as one an admin stopped while the attempt
+// was out; that returns notificationdelivery.ErrFinished.
+//
 // An email's outcome is worked out after the attempt is committed, and a
 // failure there is only logged. The provider already has the message: an error
 // here would make the job send it again, and SMS has no idempotency key.
@@ -146,17 +150,30 @@ func (s *Storage) UpdateNotificationDeliveryState(ctx context.Context, orgID int
 			last_attempted_at = $4`
 	args := []interface{}{string(state), errorKind, providerMessageID, time.Now().UTC()}
 	if finalize {
-		query += `, finalized_at = $5 WHERE id = $6 AND org_id = $7 RETURNING channel`
+		query += `, finalized_at = $5 WHERE id = $6 AND org_id = $7`
 		args = append(args, time.Now().UTC(), id, orgID)
 	} else {
-		query += ` WHERE id = $5 AND org_id = $6 RETURNING channel`
+		query += ` WHERE id = $5 AND org_id = $6`
 		args = append(args, id, orgID)
 	}
+	if state != notificationdelivery.StateDelivered {
+		query += ` AND state NOT IN ('delivered', 'permanently_failed')`
+	}
+	query += ` RETURNING channel`
 
 	var channel string
 	err := s.WithOrgTx(ctx, orgID, func(tx pgx.Tx) error {
 		err := tx.QueryRow(ctx, query, args...).Scan(&channel)
 		if errors.Is(err, pgx.ErrNoRows) {
+			var exists bool
+			if err := tx.QueryRow(ctx,
+				`SELECT EXISTS (SELECT 1 FROM trakrf.notification_deliveries WHERE id = $1 AND org_id = $2)`,
+				id, orgID).Scan(&exists); err != nil {
+				return err
+			}
+			if exists {
+				return notificationdelivery.ErrFinished
+			}
 			return fmt.Errorf("notification delivery %d not found for org %d", id, orgID)
 		}
 		return err
