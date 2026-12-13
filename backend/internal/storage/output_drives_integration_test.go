@@ -74,14 +74,14 @@ func TestRecordOutputDrive_ListsEachDeviceNewestFirst(t *testing.T) {
 
 	assert.Equal(t, "off", got[0].Edge)
 	assert.Equal(t, "age_out", got[0].Cause)
-	assert.Equal(t, "ok", got[0].Result)
+	assert.Equal(t, storage.DriveResultReceived, got[0].Result)
 	assert.Nil(t, got[0].Error)
 	assert.Nil(t, got[0].AlarmEventID)
 	assert.Equal(t, 12, got[0].LatencyMs)
 
 	assert.Equal(t, "on", got[1].Edge)
 	assert.Equal(t, "alarm", got[1].Cause)
-	assert.Equal(t, "error", got[1].Result)
+	assert.Equal(t, storage.DriveResultError, got[1].Result)
 	require.NotNil(t, got[1].Error)
 	assert.Equal(t, "device unreachable: dial tcp 192.0.2.10:80: i/o timeout", *got[1].Error)
 	require.NotNil(t, got[1].AlarmEventID)
@@ -137,13 +137,13 @@ func TestOutputDrives_OKRowCannotCarryErrorText(t *testing.T) {
 
 	_, err := db.AdminPool.Exec(ctx, `
 		INSERT INTO trakrf.output_drives (org_id, output_device_id, edge, cause, result, error, latency_ms, driven_at)
-		VALUES ($1, $2, 'on', 'test', 'ok', 'boom', 1, now())`, orgID, horn)
+		VALUES ($1, $2, 'on', 'test', 'received', 'boom', 1, now())`, orgID, horn)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "output_drives_error_iff_failed")
 }
 
 // A broker-only drive that published cleanly is "sent": handed off, never
-// answered. It must not read as "ok".
+// answered. It must not read as "received".
 func TestRecordOutputDrive_UnconfirmedSuccessIsSent(t *testing.T) {
 	db := testutil.SetupTestDBFull(t)
 	ctx := context.Background()
@@ -161,7 +161,7 @@ func TestRecordOutputDrive_UnconfirmedSuccessIsSent(t *testing.T) {
 	got, err := db.Store.ListOutputDrives(ctx, orgID, horn, 10)
 	require.NoError(t, err)
 	require.Len(t, got, 2)
-	assert.Equal(t, "error", got[0].Result, "a failed publish is still an error")
-	assert.Equal(t, "sent", got[1].Result)
+	assert.Equal(t, storage.DriveResultError, got[0].Result, "a failed publish is still an error")
+	assert.Equal(t, storage.DriveResultSent, got[1].Result)
 	assert.Nil(t, got[1].Error)
 }

@@ -1,5 +1,13 @@
--- output_drives becomes a hypertable with a 30-day retention, its FKs tie the
--- org, and a presence retry that delivers an alarm gets its own cause.
+-- output_drives is dropped and created again, as a hypertable with a 30-day
+-- retention. Its rows are deleted: they are test data, and prod has never had
+-- this table. Its FKs tie the org, and a presence retry that delivers an alarm
+-- gets its own cause.
+--
+-- result:
+--   sent      handed to the MQTT broker, which is all that is known
+--   received  the device answered without an error; not proof that a horn
+--             sounded. Was 'ok' in 000058.
+--   error     the drive failed; error says how
 --
 -- Retention: presence refreshes are recorded only when their result changes or
 -- a failure lasts, but the table still grows with every fire. 7-day chunks,
@@ -27,13 +35,13 @@ SET search_path = trakrf, public;
 -- alarm insert behind it. The file is one transaction, so nothing is left
 -- behind, and the migrator puts the ledger back so the next run retries.
 --
--- All three tables are locked up front, output_drives first as an insert into
--- it does: locking it after the others deadlocks with a drive being recorded.
+-- All four tables are locked up front, output_drives first as an insert into it
+-- does: locking it after the others deadlocks with a drive being recorded.
+-- organizations is here because dropping a table locks every table its FKs name.
 SET LOCAL lock_timeout = '5s';
-LOCK TABLE output_drives, output_devices, alarm_events IN ACCESS EXCLUSIVE MODE;
+LOCK TABLE output_drives, output_devices, alarm_events, organizations IN ACCESS EXCLUSIVE MODE;
 
 -- Idempotent (CONVENTIONS.md): each constraint step checks the catalog first.
--- The output_drives ALTER is one statement, so one check covers it.
 DO $$
 BEGIN
     IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'output_devices_org_id_id_key'
@@ -44,29 +52,43 @@ BEGIN
                    AND conrelid = 'trakrf.alarm_events'::regclass) THEN
         ALTER TABLE alarm_events ADD CONSTRAINT alarm_events_org_id_id_key UNIQUE (org_id, id);
     END IF;
-    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'output_drives_output_device_fkey'
-                   AND conrelid = 'trakrf.output_drives'::regclass) THEN
-        ALTER TABLE output_drives
-            DROP CONSTRAINT output_drives_output_device_id_fkey,
-            DROP CONSTRAINT output_drives_alarm_event_id_fkey,
-            DROP CONSTRAINT output_drives_pkey,
-            ADD PRIMARY KEY (driven_at, id),
-            ADD CONSTRAINT output_drives_output_device_fkey
-                FOREIGN KEY (org_id, output_device_id) REFERENCES output_devices (org_id, id),
-            ADD CONSTRAINT output_drives_alarm_event_fkey
-                FOREIGN KEY (org_id, alarm_event_id) REFERENCES alarm_events (org_id, id)
-                ON DELETE SET NULL (alarm_event_id),
-            DROP CONSTRAINT output_drives_cause_check,
-            ADD CONSTRAINT output_drives_cause_check
-                CHECK (cause IN ('alarm', 'alarm_retry', 'refresh', 'age_out', 'test', 'reset', 'delete')),
-            DROP CONSTRAINT output_drives_alarm_only_for_alarm_cause,
-            ADD CONSTRAINT output_drives_alarm_only_for_alarm_cause
-                CHECK (alarm_event_id IS NULL OR cause IN ('alarm', 'alarm_retry'));
-    END IF;
 END $$;
 
-SELECT create_hypertable('output_drives', 'driven_at',
-    chunk_time_interval => INTERVAL '7 days', migrate_data => true, if_not_exists => true);
+DROP TABLE output_drives;
+CREATE TABLE output_drives (
+    id               BIGINT GENERATED ALWAYS AS IDENTITY,
+    org_id           BIGINT      NOT NULL REFERENCES organizations(id),
+    output_device_id BIGINT      NOT NULL,
+    alarm_event_id   BIGINT,
+    edge             TEXT        NOT NULL CHECK (edge IN ('on', 'off')),
+    cause            TEXT        NOT NULL
+        CHECK (cause IN ('alarm', 'alarm_retry', 'refresh', 'age_out', 'test', 'reset', 'delete')),
+    result           TEXT        NOT NULL CHECK (result IN ('received', 'sent', 'error')),
+    error            TEXT,
+    latency_ms       INT         NOT NULL CHECK (latency_ms >= 0),
+    driven_at        TIMESTAMPTZ NOT NULL,
+    created_at       TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (driven_at, id),
+    CONSTRAINT output_drives_output_device_fkey
+        FOREIGN KEY (org_id, output_device_id) REFERENCES output_devices (org_id, id),
+    CONSTRAINT output_drives_alarm_event_fkey
+        FOREIGN KEY (org_id, alarm_event_id) REFERENCES alarm_events (org_id, id)
+        ON DELETE SET NULL (alarm_event_id),
+    CONSTRAINT output_drives_error_iff_failed CHECK ((result = 'error') = (error IS NOT NULL)),
+    CONSTRAINT output_drives_alarm_only_for_alarm_cause
+        CHECK (alarm_event_id IS NULL OR cause IN ('alarm', 'alarm_retry'))
+);
+SELECT create_hypertable('output_drives', 'driven_at', chunk_time_interval => INTERVAL '7 days');
+
+-- The per-output activity log: one device's drives, newest first.
+CREATE INDEX idx_output_drives_device_time ON output_drives(org_id, output_device_id, driven_at DESC);
+-- An alarm's delivery: its drive rows.
+CREATE INDEX idx_output_drives_alarm ON output_drives(alarm_event_id) WHERE alarm_event_id IS NOT NULL;
+
+-- RLS: org isolation, USING-only, identical shape to alarm_events.
+ALTER TABLE output_drives ENABLE ROW LEVEL SECURITY;
+CREATE POLICY org_isolation_output_drives ON output_drives
+    USING (org_id = current_setting('app.current_org_id')::BIGINT);
 
 -- Not add_retention_policy: drop_chunks takes an ACCESS EXCLUSIVE lock on
 -- organizations, output_devices and alarm_events, the tables the FKs name, even
@@ -98,3 +120,7 @@ COMMENT ON TABLE output_drives IS
     'One row per output-device drive and its result: the delivery record for alarm_events. Hypertable on driven_at, 30-day retention, never compressed (RLS). A presence refresh is recorded only when its result changes, or every 5 minutes while it keeps failing.';
 COMMENT ON COLUMN output_drives.cause IS
     'alarm = a fire''s ON; alarm_retry = a presence output''s re-ON while its own ON for the fire has not landed; refresh = a held presence output''s re-ON, recorded only when its result changes or every 5 minutes while it keeps failing; age_out, test, reset, delete = the OFF (or test ON) of that action.';
+COMMENT ON COLUMN output_drives.result IS
+    'received = the device answered without an error, which is not proof a horn sounded; sent = handed to the MQTT broker, unconfirmed; error = failed.';
+COMMENT ON COLUMN output_drives.error IS 'Transport error text when result = error (HTTP failure, broker publish failure, device config error), capped at 1000 bytes.';
+COMMENT ON COLUMN output_drives.latency_ms IS 'Time the drive call took, success or failure.';

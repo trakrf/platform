@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/trakrf/platform/backend/internal/storage"
 	"github.com/trakrf/platform/backend/internal/testutil"
 )
 
@@ -30,9 +31,9 @@ func TestDrives_TestActionRecordsOnThenOff(t *testing.T) {
 	require.Len(t, drives, 2)
 	edges := map[string]string{}
 	for _, d := range drives {
-		edges[d.Edge] = d.Cause + "/" + d.Result
+		edges[d.Edge] = d.Cause + "/" + string(d.Result)
 	}
-	assert.Equal(t, map[string]string{"on": "test/ok", "off": "test/ok"}, edges)
+	assert.Equal(t, map[string]string{"on": "test/received", "off": "test/received"}, edges)
 }
 
 func TestDrives_FailedTestActionRecordsTheError(t *testing.T) {
@@ -47,7 +48,7 @@ func TestDrives_FailedTestActionRecordsTheError(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, drives, 1, "the ON failed, so no OFF was sent")
 	assert.Equal(t, "on", drives[0].Edge)
-	assert.Equal(t, "error", drives[0].Result)
+	assert.Equal(t, storage.DriveResultError, drives[0].Result)
 	require.NotNil(t, drives[0].Error)
 	assert.Equal(t, "device unreachable", *drives[0].Error)
 }
@@ -65,7 +66,7 @@ func TestDrives_ResetRecordsOff(t *testing.T) {
 	require.Len(t, drives, 1)
 	assert.Equal(t, "off", drives[0].Edge)
 	assert.Equal(t, "reset", drives[0].Cause)
-	assert.Equal(t, "ok", drives[0].Result)
+	assert.Equal(t, storage.DriveResultReceived, drives[0].Result)
 }
 
 func TestDrives_DeleteRecordsItsOffEvenWhenItFails(t *testing.T) {
@@ -81,5 +82,5 @@ func TestDrives_DeleteRecordsItsOffEvenWhenItFails(t *testing.T) {
 	require.Len(t, drives, 1)
 	assert.Equal(t, "off", drives[0].Edge)
 	assert.Equal(t, "delete", drives[0].Cause)
-	assert.Equal(t, "error", drives[0].Result)
+	assert.Equal(t, storage.DriveResultError, drives[0].Result)
 }

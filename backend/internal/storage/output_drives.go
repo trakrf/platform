@@ -25,6 +25,16 @@ const (
 	DriveCauseDelete     DriveCause = "delete"      // the OFF sent before a delete
 )
 
+// DriveResult says how a drive went. The values match the output_drives.result
+// check.
+type DriveResult string
+
+const (
+	DriveResultReceived DriveResult = "received" // the device answered without an error; not proof a horn sounded
+	DriveResultSent     DriveResult = "sent"     // handed to the MQTT broker, unconfirmed
+	DriveResultError    DriveResult = "error"    // the drive failed
+)
+
 // maxDriveErrorBytes caps the stored error text, so a transport that returns
 // a whole response body cannot bloat the table.
 const maxDriveErrorBytes = 1000
@@ -42,10 +52,22 @@ type OutputDriveRow struct {
 	Err            error
 	// Unconfirmed marks a transport that only hands the drive off (the MQTT
 	// broker) and never hears from the device: a drive that sent cleanly is
-	// recorded as "sent", not "ok". A failure is an error either way.
+	// recorded as sent, not received. A failure is an error either way.
 	Unconfirmed bool
 	Latency     time.Duration
 	DrivenAt    time.Time
+}
+
+// Result says how the drive went.
+func (r OutputDriveRow) Result() DriveResult {
+	switch {
+	case r.Err != nil:
+		return DriveResultError
+	case r.Unconfirmed:
+		return DriveResultSent
+	default:
+		return DriveResultReceived
+	}
 }
 
 // OutputDrive is one recorded drive, as read back.
@@ -55,7 +77,7 @@ type OutputDrive struct {
 	AlarmEventID   *int64
 	Edge           string // on | off
 	Cause          string
-	Result         string // ok | sent | error
+	Result         DriveResult
 	Error          *string
 	LatencyMs      int
 	DrivenAt       time.Time
@@ -82,13 +104,8 @@ func (s *Storage) RecordOutputDrives(ctx context.Context, orgID int, rows ...Out
 			if row.On {
 				edge = "on"
 			}
-			result := "ok"
-			if row.Unconfirmed {
-				result = "sent"
-			}
 			var errText *string
 			if row.Err != nil {
-				result = "error"
 				t := cleanDriveError(row.Err.Error())
 				errText = &t
 			}
@@ -100,7 +117,7 @@ func (s *Storage) RecordOutputDrives(ctx context.Context, orgID int, rows ...Out
 				`INSERT INTO trakrf.output_drives
 				   (org_id, output_device_id, alarm_event_id, edge, cause, result, error, latency_ms, driven_at)
 				 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
-				orgID, row.OutputDeviceID, row.AlarmEventID, edge, string(row.Cause), result, errText,
+				orgID, row.OutputDeviceID, row.AlarmEventID, edge, string(row.Cause), string(row.Result()), errText,
 				max(0, row.Latency.Milliseconds()), row.DrivenAt,
 			); err != nil {
 				rejected = append(rejected, fmt.Errorf("insert output_drive for device %d: %w", row.OutputDeviceID, err))

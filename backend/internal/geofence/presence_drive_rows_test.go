@@ -15,10 +15,10 @@ import (
 // What a presence output's re-ONs write to output_drives: a row only when the
 // result changes or a failure lasts, and an alarm delivered on a retry names its fire.
 
-func onDrives(t *testing.T, result string) float64 {
+func onDrives(t *testing.T, result storage.DriveResult) float64 {
 	t.Helper()
 	m := &dto.Metric{}
-	if err := metricDrives.WithLabelValues("on", result).Write(m); err != nil {
+	if err := metricDrives.WithLabelValues("on", string(result)).Write(m); err != nil {
 		t.Fatalf("read drives counter: %v", err)
 	}
 	return m.GetCounter().GetValue()
@@ -36,7 +36,7 @@ func evalEvery(e *Engine, base time.Time, n int) {
 func TestEvaluate_PresenceRefreshWritesARowOnlyWhenItsResultChanges(t *testing.T) {
 	s := presenceStore()
 	e := presenceEngine(t, &flakyDriver{fail: map[int]bool{2: true, 3: true}}, s)
-	okBefore, errBefore := onDrives(t, "ok"), onDrives(t, "error")
+	okBefore, errBefore := onDrives(t, storage.DriveResultReceived), onDrives(t, storage.DriveResultError)
 
 	evalEvery(e, time.Unix(1000, 0), 6)
 
@@ -53,10 +53,10 @@ func TestEvaluate_PresenceRefreshWritesARowOnlyWhenItsResultChanges(t *testing.T
 	if drives[2].Cause != storage.DriveCauseRefresh || drives[2].Err != nil || drives[2].AlarmEventID != nil {
 		t.Errorf("row 2 = %+v, want the recovering refresh, ok, no alarm id", drives[2])
 	}
-	if got := onDrives(t, "ok") - okBefore; got != 4 {
+	if got := onDrives(t, storage.DriveResultReceived) - okBefore; got != 4 {
 		t.Errorf("ok ON drives counted = %v, want 4 (every drive, written or not)", got)
 	}
-	if got := onDrives(t, "error") - errBefore; got != 2 {
+	if got := onDrives(t, storage.DriveResultError) - errBefore; got != 2 {
 		t.Errorf("failed ON drives counted = %v, want 2", got)
 	}
 }

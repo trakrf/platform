@@ -29,22 +29,11 @@ func (e *Engine) send(ctx context.Context, orgID int, dev outputdevice.OutputDev
 	err := e.driver.Set(ctx, dev, on, offAfter)
 	latency := time.Since(start)
 
-	edge, result := "off", "ok"
+	edge := "off"
 	if on {
 		edge = "on"
 	}
-	if !dev.ConfirmsDrives() {
-		result = "sent"
-	}
-	if err != nil {
-		result = "error"
-		e.log.Error().Err(err).Int("org_id", orgID).Int("output_device_id", dev.ID).Bool("on", on).
-			Str("cause", string(cause)).Msg("output device drive failed (best-effort)")
-		metricFireErrors.Inc()
-	}
-	metricDrives.WithLabelValues(edge, result).Inc()
-
-	return storage.OutputDriveRow{
+	row := storage.OutputDriveRow{
 		OutputDeviceID: dev.ID,
 		AlarmEventID:   alarmID,
 		On:             on,
@@ -53,7 +42,14 @@ func (e *Engine) send(ctx context.Context, orgID int, dev outputdevice.OutputDev
 		Unconfirmed:    !dev.ConfirmsDrives(),
 		Latency:        latency,
 		DrivenAt:       at,
-	}, err == nil
+	}
+	if err != nil {
+		e.log.Error().Err(err).Int("org_id", orgID).Int("output_device_id", dev.ID).Bool("on", on).
+			Str("cause", string(cause)).Msg("output device drive failed (best-effort)")
+		metricFireErrors.Inc()
+	}
+	metricDrives.WithLabelValues(edge, string(row.Result())).Inc()
+	return row, err == nil
 }
 
 // record writes drive rows in one call and tells presence which ONs were

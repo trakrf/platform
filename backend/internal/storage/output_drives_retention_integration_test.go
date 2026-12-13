@@ -128,7 +128,7 @@ func TestOutputDrives_CrossOrgDeviceIsRejected(t *testing.T) {
 
 	_, err := db.AdminPool.Exec(ctx, `
 		INSERT INTO trakrf.output_drives (org_id, output_device_id, edge, cause, result, latency_ms, driven_at)
-		VALUES ($1, $2, 'on', 'test', 'ok', 1, now())`, orgB, horn)
+		VALUES ($1, $2, 'on', 'test', 'received', 1, now())`, orgB, horn)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "output_drives_output_device_fkey")
 }

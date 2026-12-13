@@ -31,6 +31,16 @@ a database that already had it from the PR's earlier number. That was `42P07`
 and a dirty ledger that wedged every deploy for days, where `IF NOT EXISTS`
 would have been a no-op.
 
+## A fixed list of values is text with a CHECK
+
+For a new column that takes a fixed list of values, use `TEXT` with a
+`CHECK (… IN (…))`, not `CREATE TYPE … AS ENUM`. Both reject a bad value, but
+Postgres cannot remove an enum value without rebuilding the type. Leave the
+existing enum types as they are.
+
+In the code, give the values a named type and constants, as `DriveCause` does
+in `internal/storage/output_drives.go`. Do not compare or write bare strings.
+
 ## Limit the wait for a lock on a busy table
 
 A migration that waits for a lock makes every later query on that table wait

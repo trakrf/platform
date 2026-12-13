@@ -31,7 +31,7 @@ var (
 	metricDrives = promauto.NewCounterVec(prometheus.CounterOpts{
 		Name: "geofence_output_drives_total",
 		Help: "Output-device drives sent by the geofence engine, by edge and result.",
-	}, []string{"edge", "result"}) // edge: on|off; result: ok|sent|error
+	}, []string{"edge", "result"}) // edge: on|off; result: received|sent|error
 
 	metricUndelivered = promauto.NewCounter(prometheus.CounterOpts{
 		Name: "geofence_alarms_undelivered_total",
