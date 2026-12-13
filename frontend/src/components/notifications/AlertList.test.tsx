@@ -30,6 +30,14 @@ const move: NotificationAlert = {
   details: { from: 'Row C', to: 'Wash Bay' },
 };
 
+const bounced: NotificationAlert = {
+  ...alarm,
+  id: '3',
+  status: 'not_delivered',
+  not_delivered_reason: 'bounced',
+  not_delivered_at: '2026-10-20T16:13:00Z',
+};
+
 const table = () => screen.getByRole('table');
 
 describe('AlertList', () => {
@@ -100,5 +108,44 @@ describe('AlertList', () => {
 
     fireEvent.click(within(card).getByRole('button', { name: 'Hide message' }));
     expect(within(card).queryByText(move.body)).not.toBeInTheDocument();
+  });
+
+  it('marks an alert that was not delivered, on the row and the card', () => {
+    render(<AlertList alerts={[alarm, bounced]} />);
+
+    expect(within(screen.getByTestId('alert-row-3')).getByText('Not delivered')).toBeInTheDocument();
+    expect(within(screen.getByTestId('alert-card-3')).getByText('Not delivered')).toBeInTheDocument();
+    expect(
+      within(screen.getByTestId('alert-row-1')).queryByText('Not delivered')
+    ).not.toBeInTheDocument();
+  });
+
+  it('gives the reason when a not-delivered alert is opened', () => {
+    render(<AlertList alerts={[bounced]} />);
+    fireEvent.click(screen.getByTestId('alert-row-3'));
+    expect(screen.getByTestId('alert-expanded-3')).toHaveTextContent(
+      'Not delivered: the email bounced'
+    );
+  });
+
+  it('shows an alert marked as spam as delivered, on the row and the card', () => {
+    render(<AlertList alerts={[{ ...alarm, status: 'sent', marked_as_spam_at: '2026-10-20T16:13:00Z' }]} />);
+    for (const id of ['alert-row-1', 'alert-card-1']) {
+      expect(within(screen.getByTestId(id)).getByText('Marked as spam')).toBeInTheDocument();
+      expect(within(screen.getByTestId(id)).queryByText('Not delivered')).not.toBeInTheDocument();
+    }
+    fireEvent.click(screen.getByTestId('alert-row-1'));
+    expect(screen.getByTestId('alert-expanded-1')).toHaveTextContent(
+      'Delivered, but the recipient marked it as spam'
+    );
+  });
+
+  it.each([
+    ['suppressed', 'the email provider is blocking this address'],
+    ['failed', 'the email provider could not send it'],
+  ] as const)('explains %s', (reason, text) => {
+    render(<AlertList alerts={[{ ...bounced, not_delivered_reason: reason }]} />);
+    fireEvent.click(screen.getByTestId('alert-row-3'));
+    expect(screen.getByTestId('alert-expanded-3')).toHaveTextContent(text);
   });
 });

@@ -70,6 +70,43 @@ func TestNotificationSubscriptions_SpamComplaintIsRefused(t *testing.T) {
 	require.Equal(t, "This address marked an alert email as spam, so alert emails cannot be sent to it.", conflictDetail(t, rec.Body.Bytes()))
 }
 
+// Opt-outs and blocks leave a subscription switched on, so a repeat subscribe
+// must still return it unchanged. Only creating one or switching it back on is
+// refused.
+func TestNotificationSubscriptions_RepeatSubscribeOfABlockedAddressReturnsExisting(t *testing.T) {
+	r, db, orgID := newRouter(t)
+	a := testutil.CreateTestAsset(t, db.AdminPool, orgID, "ASSET-H-REPEAT")
+	path := "/api/v1/assets/" + strconv.Itoa(a.ID) + "/notification-subscriptions"
+	block := map[string]func(address string){
+		"bounced":    func(address string) { blockAddress(t, db, orgID, address, "email_bounce") },
+		"complained": func(address string) { blockAddress(t, db, orgID, address, "email_complaint") },
+		"unsubscribed": func(address string) {
+			require.NoError(t, db.Store.SetEmailUnsubscribed(context.Background(), orgID, address, &a.ID, true))
+		},
+	}
+	for name, apply := range block {
+		t.Run(name, func(t *testing.T) {
+			address := name + "-repeat@acme.test"
+			recipientID := createRecipient(t, r, orgID, map[string]any{"name": name, "email": address})
+			body := map[string]any{"recipient_id": recipientID}
+			rec := do(t, r, orgID, http.MethodPost, path, body)
+			require.Equal(t, http.StatusCreated, rec.Code)
+			var first, again subscriptionBody
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &first))
+			apply(address)
+
+			rec = do(t, r, orgID, http.MethodPost, path, body)
+			require.Equal(t, http.StatusOK, rec.Code)
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &again))
+			require.Equal(t, first.Data.ID, again.Data.ID)
+
+			subPath := path + "/" + strconv.Itoa(first.Data.ID)
+			require.Equal(t, http.StatusOK, do(t, r, orgID, http.MethodPatch, subPath, map[string]any{"is_active": false}).Code)
+			require.Equal(t, http.StatusConflict, do(t, r, orgID, http.MethodPost, path, body).Code, "switching back on is refused")
+		})
+	}
+}
+
 func TestNotificationSubscriptions_TurningBackOnABouncedAddressIsRefused(t *testing.T) {
 	r, db, orgID := newRouter(t)
 	a := testutil.CreateTestAsset(t, db.AdminPool, orgID, "ASSET-H-REON")

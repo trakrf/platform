@@ -24,6 +24,7 @@ import (
 	"github.com/trakrf/platform/backend/internal/notification/email"
 	"github.com/trakrf/platform/backend/internal/notification/outbox"
 	"github.com/trakrf/platform/backend/internal/notification/routing"
+	"github.com/trakrf/platform/backend/internal/notification/unsubscribe"
 	"github.com/trakrf/platform/backend/internal/testutil"
 )
 
@@ -62,6 +63,13 @@ type e2eFixture struct {
 	adapter  *dispatch.Adapter
 	metrics  *outbox.Metrics
 	sender   *e2eEmail
+}
+
+func e2eLinks(t *testing.T) *unsubscribe.Links {
+	t.Helper()
+	links, err := unsubscribe.NewLinks("https://app.e2e.test", "e2e-unsubscribe-secret-0123456789abcdef")
+	require.NoError(t, err)
+	return links
 }
 
 // newE2EFixture builds one org with an alarm and a single email subscriber,
@@ -108,7 +116,7 @@ func newE2EFixture(t *testing.T, sender *e2eEmail) *e2eFixture {
 		PhoneRegion: "US", Log: zerolog.Nop(),
 	})
 	require.NoError(t, err)
-	adapter, err := dispatch.New(dispatch.Deps{Email: sender, Suppressions: db.Store, Log: zerolog.Nop()})
+	adapter, err := dispatch.New(dispatch.Deps{Email: sender, Suppressions: db.Store, Unsubscribe: e2eLinks(t), Log: zerolog.Nop()})
 	require.NoError(t, err)
 	runtime, err := outbox.NewRuntime(db.AppPool, adapter, db.Store, outboxMetrics, routing.RegisterTriggerWorker(planner))
 	require.NoError(t, err)
@@ -241,15 +249,30 @@ func TestDispatch_EndToEnd_Delivered(t *testing.T) {
 	require.NotEmpty(t, cmds[0].Text)
 
 	// The sender saw exactly the message the planner stored on the row.
+	// The sender saw the stored message plus the unsubscribe footer, which is
+	// added at send time and never stored.
 	var payloadTo, payloadSubject, payloadBody string
+	var publicID int64
 	require.NoError(t, f.db.AdminPool.QueryRow(ctx, `
-		SELECT payload->>'to', payload->>'subject', payload->>'body'
+		SELECT payload->>'to', payload->>'subject', payload->>'body', public_id
 		FROM trakrf.notification_deliveries WHERE id = $1`, d.ID).
-		Scan(&payloadTo, &payloadSubject, &payloadBody))
+		Scan(&payloadTo, &payloadSubject, &payloadBody, &publicID))
 	require.Equal(t, payloadTo, cmds[0].To)
 	require.NotEmpty(t, payloadSubject)
 	require.Equal(t, payloadSubject, cmds[0].Subject)
-	require.Equal(t, payloadBody, cmds[0].Text)
+	require.NotContains(t, payloadBody, "unsubscribe")
+	links := e2eLinks(t)
+	token := links.Token(f.orgID, publicID)
+	require.Equal(t, payloadBody+"\n\n--\nUnsubscribe or change which alerts you get:\n"+links.PageURL(token), cmds[0].Text)
+	require.Equal(t, map[string]string{
+		"List-Unsubscribe":      "<" + links.OneClickURL(token) + ">",
+		"List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
+	}, cmds[0].Headers)
+	gotOrg, gotDelivery, ok := links.Verify(token)
+	require.True(t, ok)
+	require.Equal(t, f.orgID, gotOrg)
+	require.Equal(t, publicID, gotDelivery, "the link names the delivery by its public id")
+	require.NotEqual(t, d.ID, gotDelivery, "the internal id must never be in an email")
 	require.NotEmpty(t, cmds[0].DeliveryID)
 
 	// Running the same job again must not send twice: the row is already

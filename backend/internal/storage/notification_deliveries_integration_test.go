@@ -130,6 +130,15 @@ func TestNotificationDelivery_InsertIfAbsentRoundTripsRoutingContext(t *testing.
 	require.Equal(t, r.ID, *byJob.RecipientID)
 	require.Equal(t, a.ID, *byJob.AssetID)
 	require.JSONEq(t, string(payload), string(byJob.Payload))
+
+	// The public id is the one an email may carry; it is never the internal id.
+	var wantPublicID int64
+	require.NoError(t, db.AdminPool.QueryRow(ctx,
+		`SELECT public_id FROM trakrf.notification_deliveries WHERE id = $1`, firstID).Scan(&wantPublicID))
+	require.NotZero(t, byJob.PublicID)
+	require.Equal(t, wantPublicID, byJob.PublicID)
+	require.NotEqual(t, byJob.ID, byJob.PublicID)
+	require.Equal(t, wantPublicID, got.PublicID)
 }
 
 func TestNotificationDelivery_InsertIfAbsentNilRoutingContextReadsBackNil(t *testing.T) {

@@ -48,15 +48,23 @@ func TestParseAlertQuery_Defaults(t *testing.T) {
 	require.Nil(t, f.AssetID)
 	require.Nil(t, f.Type)
 	require.Nil(t, f.From)
+	require.Nil(t, f.Status)
+}
+
+func TestParseAlertQuery_Status(t *testing.T) {
+	f, err := parse(t, "status=sent")
+	require.NoError(t, err)
+	require.Equal(t, notificationalert.StatusSent, *f.Status)
 }
 
 func TestParseAlertQuery_AllFilters(t *testing.T) {
-	f, err := parse(t, "asset_id=4503599627370495&recipient_id=7&type=location_change&channel=sms&page=3&per_page=10")
+	f, err := parse(t, "asset_id=4503599627370495&recipient_id=7&type=location_change&channel=sms&status=not_delivered&page=3&per_page=10")
 	require.NoError(t, err)
 	require.Equal(t, 4503599627370495, *f.AssetID, "52-bit obfuscated ids are accepted")
 	require.Equal(t, 7, *f.RecipientID)
 	require.Equal(t, notificationevent.SourceLocationChange, *f.Type)
 	require.Equal(t, notificationdelivery.ChannelSMS, *f.Channel)
+	require.Equal(t, notificationalert.StatusNotDelivered, *f.Status)
 	require.Equal(t, 10, f.Limit)
 	require.Equal(t, 20, f.Offset)
 }
@@ -80,16 +88,16 @@ func TestParseAlertQuery_RejectsBareDates(t *testing.T) {
 }
 
 func TestParseAlertQuery_RejectsBadValues(t *testing.T) {
-	_, err := parse(t, "asset_id=abc&recipient_id=0&type=sms&channel=fax&page=0&per_page=101&from=yesterday")
+	_, err := parse(t, "asset_id=abc&recipient_id=0&type=sms&channel=fax&status=bounced&page=0&per_page=101&from=yesterday")
 	require.ElementsMatch(t,
-		[]string{"asset_id", "recipient_id", "type", "channel", "page", "per_page", "from"},
+		[]string{"asset_id", "recipient_id", "type", "channel", "status", "page", "per_page", "from"},
 		fieldsOf(t, err))
 }
 
 func TestParseAlertQuery_RejectsEmptyValues(t *testing.T) {
-	_, err := parse(t, "asset_id=&recipient_id=&type=&channel=&from=&to=&page=&per_page=")
+	_, err := parse(t, "asset_id=&recipient_id=&type=&channel=&status=&from=&to=&page=&per_page=")
 	require.ElementsMatch(t,
-		[]string{"asset_id", "recipient_id", "type", "channel", "from", "to", "page", "per_page"},
+		[]string{"asset_id", "recipient_id", "type", "channel", "status", "from", "to", "page", "per_page"},
 		fieldsOf(t, err), "a present but empty filter must not widen the list to the whole org")
 }
 

@@ -134,6 +134,7 @@ describe('alertQuery', () => {
           type: 'location_change',
           recipient_id: 2,
           channel: 'sms',
+          status: 'not_delivered',
         },
         2,
         10
@@ -145,6 +146,7 @@ describe('alertQuery', () => {
       type: 'location_change',
       recipient_id: 2,
       channel: 'sms',
+      status: 'not_delivered',
     });
   });
 

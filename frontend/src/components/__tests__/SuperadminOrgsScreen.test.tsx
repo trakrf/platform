@@ -7,6 +7,8 @@ import { orgsApi } from '@/lib/api/orgs';
 vi.mock('@/lib/api/orgs', () => ({
   orgsApi: {
     listAllOrgs: vi.fn(),
+    // The waiting-alerts section has its own tests; here it shows nothing waiting.
+    listWaitingAlerts: vi.fn(() => Promise.resolve({ data: { data: [] } })),
   },
 }));
 

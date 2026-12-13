@@ -18,6 +18,7 @@ import (
 	"github.com/trakrf/platform/backend/internal/notification/email"
 	"github.com/trakrf/platform/backend/internal/notification/outbox"
 	"github.com/trakrf/platform/backend/internal/notification/routing"
+	"github.com/trakrf/platform/backend/internal/notification/unsubscribe"
 	"github.com/trakrf/platform/backend/internal/testutil"
 )
 
@@ -64,10 +65,21 @@ func TestNotificationDelivery_BuildsWithEmailAndNoSMS(t *testing.T) {
 	db := testutil.SetupTestDBFull(t)
 	d := deliveryDeps(db, prometheus.NewRegistry())
 	d.Email = fakeEmailSender{}
+	links, err := unsubscribe.NewLinks("https://app.example.test", "serve-unsubscribe-secret-0123456789abcdef")
+	require.NoError(t, err)
+	d.Unsubscribe = links
 	rt, _, err := newNotificationDelivery(d)
 	require.NoError(t, err)
 	require.NotNil(t, rt)
 	require.NotNil(t, rt.Client)
+}
+
+func TestNotificationDelivery_EmailWithoutUnsubscribeLinksFails(t *testing.T) {
+	db := testutil.SetupTestDBFull(t)
+	d := deliveryDeps(db, prometheus.NewRegistry())
+	d.Email = fakeEmailSender{}
+	_, _, err := newNotificationDelivery(d)
+	require.Error(t, err, "every alert email needs an unsubscribe link")
 }
 
 func TestNotificationDelivery_SecondBuildOnSameRegistryFails(t *testing.T) {

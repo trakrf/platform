@@ -4,25 +4,27 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/trakrf/platform/backend/internal/models/notificationdelivery"
 )
 
-const notificationDeliveryColumns = `id, org_id, delivery_id, channel, river_job_id, state,
+const notificationDeliveryColumns = `id, public_id, org_id, delivery_id, channel, river_job_id, state,
 	attempt_count, last_error_kind, provider_message_id, created_at, last_attempted_at, finalized_at,
-	event_id, recipient_id, asset_id, payload`
+	event_id, recipient_id, asset_id, payload, outcome, outcome_at`
 
 // scanNotificationDelivery scans notificationDeliveryColumns, in order.
 func scanNotificationDelivery(row pgx.Row, d *notificationdelivery.NotificationDelivery) error {
 	var channel, state string
 	err := row.Scan(
-		&d.ID, &d.OrgID, &d.DeliveryID, &channel, &d.RiverJobID, &state,
+		&d.ID, &d.PublicID, &d.OrgID, &d.DeliveryID, &channel, &d.RiverJobID, &state,
 		&d.AttemptCount, &d.LastErrorKind, &d.ProviderMessageID,
 		&d.CreatedAt, &d.LastAttemptedAt, &d.FinalizedAt,
-		&d.EventID, &d.RecipientID, &d.AssetID, &d.Payload)
+		&d.EventID, &d.RecipientID, &d.AssetID, &d.Payload, &d.Outcome, &d.OutcomeAt)
 	if err != nil {
 		return err
 	}
@@ -131,6 +133,14 @@ func (s *Storage) GetNotificationDeliveryByRiverJobID(ctx context.Context, orgID
 // UpdateNotificationDeliveryState records one attempt outcome. State
 // transitions to StateDelivered or StatePermanentlyFailed also set
 // finalized_at; a transition to StateInFlight does not.
+//
+// A sent message is always recorded. A failed attempt does not overwrite a
+// row that already finished, such as one an admin stopped while the attempt
+// was out; that returns notificationdelivery.ErrFinished.
+//
+// An email's outcome is worked out after the attempt is committed, and a
+// failure there is only logged. The provider already has the message: an error
+// here would make the job send it again, and SMS has no idempotency key.
 func (s *Storage) UpdateNotificationDeliveryState(ctx context.Context, orgID int, id int64, state notificationdelivery.State, errorKind, providerMessageID *string) error {
 	finalize := state == notificationdelivery.StateDelivered || state == notificationdelivery.StatePermanentlyFailed
 
@@ -146,19 +156,62 @@ func (s *Storage) UpdateNotificationDeliveryState(ctx context.Context, orgID int
 		query += ` WHERE id = $5 AND org_id = $6`
 		args = append(args, id, orgID)
 	}
+	if state != notificationdelivery.StateDelivered {
+		query += ` AND state NOT IN ('delivered', 'permanently_failed')`
+	}
+	query += ` RETURNING channel`
 
+	var channel string
 	err := s.WithOrgTx(ctx, orgID, func(tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, query, args...)
-		if err != nil {
-			return err
-		}
-		if tag.RowsAffected() == 0 {
+		err := tx.QueryRow(ctx, query, args...).Scan(&channel)
+		if errors.Is(err, pgx.ErrNoRows) {
+			var exists bool
+			if err := tx.QueryRow(ctx,
+				`SELECT EXISTS (SELECT 1 FROM trakrf.notification_deliveries WHERE id = $1 AND org_id = $2)`,
+				id, orgID).Scan(&exists); err != nil {
+				return err
+			}
+			if exists {
+				return notificationdelivery.ErrFinished
+			}
 			return fmt.Errorf("notification delivery %d not found for org %d", id, orgID)
 		}
-		return nil
+		return err
 	})
 	if err != nil {
 		return fmt.Errorf("failed to update notification delivery state: %w", err)
 	}
+	if providerMessageID != nil && channel == string(notificationdelivery.ChannelEmail) {
+		s.applyEarlyEmailOutcome(ctx, orgID, id, *providerMessageID)
+	}
 	return nil
+}
+
+// applyEarlyEmailOutcome covers a provider callback that arrived before the
+// message id was stored. Every later callback does this itself.
+func (s *Storage) applyEarlyEmailOutcome(ctx context.Context, orgID int, id int64, messageID string) {
+	// The worker's context has no deadline; never hold it up on a lock.
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	var deliveries []outcomeDelivery
+	err := s.WithOrgTx(ctx, orgID, func(tx pgx.Tx) error {
+		var err error
+		deliveries, err = applyEmailOutcomeTx(ctx, tx, messageID)
+		return err
+	})
+	if err == nil {
+		err = s.blockEmailAddresses(ctx, deliveries)
+	}
+	if err == nil {
+		return
+	}
+	// Log the code only: a database message can quote row contents.
+	code := "unknown"
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) {
+		code = pgErr.Code
+	} else if errors.Is(err, context.DeadlineExceeded) {
+		code = "timeout"
+	}
+	slog.Error("email outcome or address block not applied after send", "org_id", orgID, "delivery_row_id", id, "code", code)
 }

@@ -18,6 +18,8 @@ already configured for transactional email. Settings are server-side only.
 | `NOTIFICATION_EMAIL_FROM` | Required single mailbox, optionally with display name, on a verified sending domain. |
 | `RESEND_WEBHOOK_SECRET` | Required endpoint signing secret: `whsec_` followed by base64. Separate from the API key. |
 | `NOTIFICATION_EMAIL_TIMEOUT` | Positive Go duration (for example `10s`); default `10s`. Bounds submission with the caller's earlier deadline taking precedence. |
+| `NOTIFICATION_PUBLIC_URL` | Required when enabled. The app's public address, such as `https://app.trakrf.id`, with no path. Unsubscribe links in alert emails point here. |
+| `NOTIFICATION_UNSUBSCRIBE_SECRET` | Required when enabled. At least 32 characters; signs unsubscribe links. Changing it breaks every link already sent, so set it once per environment. |
 
 The safe local shape is in [`.env.local.example`](../../.env.local.example).
 Disabled mode ignores inactive provider settings. Enabled missing or malformed
@@ -130,12 +132,22 @@ SDK call. It propagates cancellation/deadlines and never schedules a retry.
 | `permanent` | Other HTTP failures require correction; examine `OutcomeUnknown` for conflicts. |
 | `unknown` | Missing/malformed success or unclassified error may already have been accepted. |
 
-The actual SDK header is `notification-email/v1/` plus the lowercase hexadecimal
+The actual SDK header is `notification-email/v2/` plus the lowercase hexadecimal
 SHA-256 of the exact `DeliveryID`. It is independent of payload and attempt.
 Resend retains idempotency keys for **24 hours**; this is not permanent exactly-once
 delivery. An authorized caller retry must retain the same delivery identity and
 payload, including configured From. Do not change the key to evade a conflict,
 or blindly retry an ambiguous result after the retention window.
+
+The version in the key changes only when a release changes what every email
+contains, as v2 did with the unsubscribe link. An email first tried by the old
+release is then retried under a new key, so it is not lost, but it can arrive
+twice if the first try did go out.
+
+`NOTIFICATION_UNSUBSCRIBE_SECRET`, `NOTIFICATION_PUBLIC_URL` and the From address
+are part of the content too, and changing them does not change the key. An email
+waiting for a retry at that moment is rejected with `invalid_idempotent_request`
+and marked failed. Change them when no email is waiting for a retry.
 
 For HTTP 409, `invalid_idempotent_request` is permanent for the changed request;
 `concurrent_idempotent_requests` is transient with an unknown original outcome.
