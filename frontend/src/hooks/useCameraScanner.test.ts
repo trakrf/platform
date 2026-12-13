@@ -382,6 +382,36 @@ describe('useCameraScanner', () => {
     expect(onRead).toHaveBeenCalledTimes(1);
   });
 
+  it('does not read a label again after the tab was hidden longer than the repeat window', async () => {
+    getUserMedia.mockImplementation(async () => fakeStream('environment').stream);
+    detect.mockResolvedValue([{ rawValue: 'STILL-THERE', format: 'code_128' }]);
+    let hidden = false;
+    vi.spyOn(document, 'hidden', 'get').mockImplementation(() => hidden);
+    let skipped = 0;
+    const realNow = Date.now;
+    vi.spyOn(Date, 'now').mockImplementation(() => realNow() + skipped);
+    const onRead = vi.fn();
+
+    const video = fakeVideo();
+    renderHook(() => useCameraScanner(video, onRead));
+    await waitFor(() => expect(onRead).toHaveBeenCalledTimes(1));
+
+    hidden = true;
+    act(() => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    skipped = 60_000;
+    hidden = false;
+    act(() => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    const before = detect.mock.calls.length;
+    await waitFor(() => expect(detect.mock.calls.length).toBeGreaterThanOrEqual(before + 3));
+
+    expect(getUserMedia).toHaveBeenCalledTimes(2);
+    expect(onRead).toHaveBeenCalledTimes(1);
+  });
+
   it('stays off after a failure when the tab is shown again', async () => {
     getUserMedia.mockRejectedValue(domError('NotAllowedError'));
     let hidden = false;

@@ -83,9 +83,10 @@ export function useCameraScanner(
   const [visible, setVisible] = useState(() => !document.hidden);
   // Set once the scanner has failed: a later tab switch must not restart it.
   const stoppedRef = useRef(false);
-  // Lives as long as the component, so a label still in view after a tab
-  // switch is not read a second time.
-  const [isNew] = useState(() => createRepeatFilter());
+  // Lives as long as the component and pauses while the camera is off, so a
+  // label still in view after a tab switch is not read a second time, however
+  // long the tab was hidden.
+  const [repeats] = useState(() => createRepeatFilter());
 
   const onReadRef = useRef(onRead);
   useEffect(() => {
@@ -170,6 +171,9 @@ export function useCameraScanner(
               codes = await detector.detect(video);
               if (cancelled) return;
               failures = 0;
+              // Only now can a label be seen again: the camera takes a while
+              // to reopen, and that time must not count as out of view.
+              repeats.resume();
             } catch (err) {
               if (cancelled) return;
               // One bad frame is not fatal; a run of them is.
@@ -181,7 +185,7 @@ export function useCameraScanner(
             // Outside the decode try: a throwing read handler is not a camera
             // failure, and must not stop the rest of the frame's reads.
             for (const code of codes) {
-              if (!code.rawValue || !isNew(code.rawValue)) continue;
+              if (!code.rawValue || !repeats.isNew(code.rawValue)) continue;
               try {
                 onReadRef.current({
                   barcode: code.rawValue,
@@ -209,8 +213,9 @@ export function useCameraScanner(
     return () => {
       cancelled = true;
       release();
+      repeats.pause();
     };
-  }, [supported, visible, videoRef, isNew]);
+  }, [supported, visible, videoRef, repeats]);
 
   return { status: supported ? status : 'unsupported', mirrored };
 }
