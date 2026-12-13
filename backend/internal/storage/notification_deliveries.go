@@ -188,15 +188,20 @@ func (s *Storage) UpdateNotificationDeliveryState(ctx context.Context, orgID int
 }
 
 // applyEarlyEmailOutcome covers a provider callback that arrived before the
-// message id was stored. Every later callback computes the outcome itself.
+// message id was stored. Every later callback does this itself.
 func (s *Storage) applyEarlyEmailOutcome(ctx context.Context, orgID int, id int64, messageID string) {
 	// The worker's context has no deadline; never hold it up on a lock.
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
+	var deliveries []outcomeDelivery
 	err := s.WithOrgTx(ctx, orgID, func(tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `SELECT trakrf.apply_email_delivery_outcome($1)`, messageID)
+		var err error
+		deliveries, err = applyEmailOutcomeTx(ctx, tx, messageID)
 		return err
 	})
+	if err == nil {
+		err = s.blockEmailAddresses(ctx, deliveries)
+	}
 	if err == nil {
 		return
 	}
@@ -208,5 +213,5 @@ func (s *Storage) applyEarlyEmailOutcome(ctx context.Context, orgID int, id int6
 	} else if errors.Is(err, context.DeadlineExceeded) {
 		code = "timeout"
 	}
-	slog.Error("email outcome not applied after send", "org_id", orgID, "delivery_row_id", id, "code", code)
+	slog.Error("email outcome or address block not applied after send", "org_id", orgID, "delivery_row_id", id, "code", code)
 }
