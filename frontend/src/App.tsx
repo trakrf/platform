@@ -396,9 +396,10 @@ export default function App() {
   }
 
   return (
-    <div className="h-screen h-dvh print:h-auto bg-gray-50 dark:bg-gray-900 flex relative">
+    <div className="h-dvh print:h-auto bg-gray-50 dark:bg-gray-900 flex relative">
       {/* The window never scrolls: the shell is as tall as the window (h-dvh,
-          with h-screen for browsers without dvh) and the content area below
+          the height left with a phone's address bar showing; not h-screen,
+          whose rule comes later in the CSS and would win) and the content area below
           the header scrolls, both ways. Printing undoes that, or only the
           part on screen would print. */}
       <Toaster
