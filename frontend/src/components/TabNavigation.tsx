@@ -20,13 +20,32 @@ interface NavItemProps {
 }
 
 const NavItem: React.FC<NavItemProps> = ({ id, label, icon, isActive, onClick, tooltip, locked = false }) => {
-  const [showTooltip, setShowTooltip] = React.useState(false);
+  // The nav list scrolls, and a scrolling box clips anything positioned inside
+  // it, so the tooltip is placed against the window from the button's rect.
+  const [tooltipPos, setTooltipPos] = React.useState<{ top: number; left: number } | null>(null);
+  const buttonRef = React.useRef<HTMLButtonElement>(null);
+
+  // That position is read once, so it is wrong as soon as anything the button
+  // sits in scrolls: close the tooltip then. Scroll events do not bubble, hence
+  // the capture.
+  React.useEffect(() => {
+    if (!tooltipPos) return;
+    const close = (e: Event) => {
+      if ((e.target as Node).contains(buttonRef.current)) setTooltipPos(null);
+    };
+    window.addEventListener('scroll', close, true);
+    return () => window.removeEventListener('scroll', close, true);
+  }, [tooltipPos]);
 
   return (
     <button
+      ref={buttonRef}
       onClick={onClick}
-      onMouseEnter={() => setShowTooltip(true)}
-      onMouseLeave={() => setShowTooltip(false)}
+      onMouseEnter={(e) => {
+        const rect = e.currentTarget.getBoundingClientRect();
+        setTooltipPos({ top: rect.top + rect.height / 2, left: rect.right });
+      }}
+      onMouseLeave={() => setTooltipPos(null)}
       title={tooltip}
       data-testid={`menu-item-${id}`}
       className={`relative flex items-center w-full px-3 py-2 text-left rounded-lg text-sm font-medium transition-colors ${
@@ -48,8 +67,12 @@ const NavItem: React.FC<NavItemProps> = ({ id, label, icon, isActive, onClick, t
           data-testid={`menu-item-${id}-locked`}
         />
       )}
-      {showTooltip && (
-        <div className="absolute left-full top-1/2 -translate-y-1/2 ml-2 w-64 p-3 bg-gray-900 text-white text-sm rounded-lg shadow-lg z-50 pointer-events-none">
+      {tooltipPos && tooltip && (
+        <div
+          role="tooltip"
+          style={tooltipPos}
+          className="fixed -translate-y-1/2 ml-2 w-64 p-3 bg-gray-900 text-white text-sm rounded-lg shadow-lg z-50 pointer-events-none"
+        >
           <div className="relative">
             <div className="absolute top-1/2 -left-2 -translate-y-1/2 w-0 h-0 border-t-[6px] border-t-transparent border-b-[6px] border-b-transparent border-r-[6px] border-r-gray-900"></div>
             {tooltip}
@@ -162,7 +185,7 @@ export default function TabNavigation() {
   const deviceStatus = getDeviceStatus();
   
   return (
-    <div className="flex flex-col h-screen">
+    <div className="flex flex-col h-full">
       {/* TrakRF Logo and Title */}
       <div className="p-6 border-b border-gray-200 dark:border-gray-700">
         <div className="relative group">
@@ -214,7 +237,7 @@ export default function TabNavigation() {
           here would close the shop window and duplicate a decision that lives
           in one place. Capability entries hide via `no-org` (TRA-1026); role
           entries hide via the role checks below. */}
-      <div className="flex-1 px-6 py-4">
+      <div className="flex-1 min-h-0 overflow-y-auto px-6 py-4" data-testid="nav-scroll">
         <nav className="space-y-2">
           <NavItem
             id="scan"

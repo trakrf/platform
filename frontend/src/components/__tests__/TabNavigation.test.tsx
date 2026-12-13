@@ -6,6 +6,7 @@ import { useUIStore, useDeviceStore, useOrgStore } from '@/stores';
 import { useAuthStore } from '@/stores/authStore';
 import { ReaderState } from '@/worker/types/reader';
 import { appVersion } from '@/version';
+import * as registry from '@/components/capability/registry';
 
 /** Set the current org's capability grants; `null` models "profile not loaded". */
 function setCapabilities(capabilities: string[] | null, role = 'owner') {
@@ -90,6 +91,41 @@ describe('TabNavigation', () => {
     await waitFor(() => {
       expect(screen.queryByText(/Read tags and check what's missing/)).not.toBeInTheDocument();
     });
+  });
+
+  // The tooltip is placed once, from where the entry was when the pointer came
+  // in. Scroll the list and it would point at whatever moved into that spot.
+  it('closes an open tooltip when the nav list scrolls', () => {
+    render(<TabNavigation />);
+    fireEvent.mouseEnter(screen.getByTestId('menu-item-scan'));
+    expect(screen.getByRole('tooltip')).toBeInTheDocument();
+
+    // A scroller the entry is not in leaves it alone.
+    const elsewhere = document.body.appendChild(document.createElement('div'));
+    fireEvent.scroll(elsewhere);
+    elsewhere.remove();
+    expect(screen.getByRole('tooltip')).toBeInTheDocument();
+
+    fireEvent.scroll(screen.getByTestId('nav-scroll'));
+    expect(screen.queryByRole('tooltip')).not.toBeInTheDocument();
+  });
+
+  it('shows no tooltip box for an entry that has no tooltip text', () => {
+    const realEntryForRoute = registry.capabilityEntryForRoute;
+    const spy = vi.spyOn(registry, 'capabilityEntryForRoute').mockImplementation((route) => {
+      const entry = realEntryForRoute(route);
+      return entry && { ...entry, tooltip: '' };
+    });
+    setCapabilities(['mustering']);
+    render(<TabNavigation />);
+
+    fireEvent.mouseEnter(screen.getByTestId('menu-item-mustering'));
+    expect(screen.queryByRole('tooltip')).not.toBeInTheDocument();
+
+    // An entry with text, hovered the same way, still gets its box.
+    fireEvent.mouseEnter(screen.getByTestId('menu-item-scan'));
+    expect(screen.getByRole('tooltip')).toBeInTheDocument();
+    spy.mockRestore();
   });
 
   it('should display correct device status for all states', () => {
