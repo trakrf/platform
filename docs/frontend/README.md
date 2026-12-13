@@ -72,13 +72,11 @@ These documents are actively maintained and cover current development:
 - **Architecture**: [`ARCHITECTURE.md`](./ARCHITECTURE.md)
 - **Testing**: [`MOCK_USAGE_GUIDE.md`](./MOCK_USAGE_GUIDE.md)
 - **Tag Parsing**: [`cs108/inventory-parsing.md`](./cs108/inventory-parsing.md)
-- **Deployment**: [`DEPLOYMENT.md`](./DEPLOYMENT.md)
 
 ### By Role
 - **New Developer**: Start with [`../README.md`](../README.md) → [`ARCHITECTURE.md`](./ARCHITECTURE.md)
 - **Protocol Developer**: [`cs108/README.md`](./cs108/README.md) → Vendor specs PDFs
 - **Test Engineer**: [`MOCK_USAGE_GUIDE.md`](./MOCK_USAGE_GUIDE.md)
-- **DevOps**: [`DEPLOYMENT.md`](./DEPLOYMENT.md)
 
 ## 📝 Documentation Standards
 

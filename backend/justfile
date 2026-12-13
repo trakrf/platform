@@ -43,10 +43,6 @@ pg_url_local := "postgresql://" + pg_app_user + ":" + pg_app_password + "@" + pg
 pg_url_migrate := "postgresql://" + pg_migrate_user + ":" + pg_migrate_password + "@" + pg_host + ":" + pg_port + "/" + pg_database + "?sslmode=" + pg_sslmode
 pg_url_migrate_local := "postgresql://" + pg_migrate_user + ":" + pg_migrate_password + "@" + pg_host_local + ":" + pg_port + "/" + pg_database + "?sslmode=" + pg_sslmode
 
-# Cloud stays a whole DSN: it shares no parts with the local stack, and its
-# host, credentials and sslmode all come from somewhere else entirely.
-pg_url_cloud := env("PG_URL_CLOUD", "")
-
 # Refuses to run when a connection part is explicitly empty, or when a retired
 # PG_URL* variable is still exported (TRA-1190).
 #
@@ -97,11 +93,6 @@ default:
 dev:
     @echo "🚀 Backend on host → postgres in docker (localhost:5432)"
     @env PG_URL="{{pg_url_local}}" air
-
-# Cloud development with hot reload (backend on host → postgres in cloud)
-dev-cloud:
-    @echo "☁️  Backend on host → cloud postgres"
-    @env PG_URL="{{pg_url_cloud}}" air
 
 # Run without hot reload (for debugging)
 dev-no-reload:
@@ -700,7 +691,7 @@ db-diff-old-vs-new:
 #   --truncate    TRUNCATE target entity tables before pull (for local-dev-copy)
 #
 # Example:
-#   just backend db-pull-nk "$PG_URL_PREVIEW" "$PG_URL_MIGRATE_LOCAL" --truncate
+#   just backend db-pull-nk "$SOURCE_URL" "$(just backend --evaluate pg_url_migrate_local)" --truncate
 #
 # The target must be the migrate role: --truncate needs table ownership, which
 # the app role deliberately does not have (TRA-1075).
@@ -737,8 +728,3 @@ db-pull-nk source-url target-url *flags='':
         echo "==> $f"
         $PSQL -f "$f"
     done
-
-# TRA-810 alias — Cloud preview source, GKE preview CNPG target.
-# Requires PG_URL_PREVIEW (source) and PG_URL_GKE_PREVIEW (target) in env.
-cutover-preview:
-    just db-pull-nk "$PG_URL_PREVIEW" "$PG_URL_GKE_PREVIEW"

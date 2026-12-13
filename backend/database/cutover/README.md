@@ -12,16 +12,10 @@ Copies live entity rows (`WHERE deleted_at IS NULL`) from a source database to a
 2. Target has `ALTER DATABASE trakrf SET app.obfuscation_key = '<64-hex>'` set.
 3. Source database is reachable from the target (network path + credentials).
 4. The role running these scripts on target is the table owner (so RLS policies don't filter rows — they're not FORCE).
-5. Env vars set:
-   - `PG_URL_GKE_PREVIEW` — target CNPG connection string
-   - `PG_URL_PREVIEW` — source Cloud Postgres connection string
 
 ## Run
 
 From repo root:
-
-    # TRA-810 cutover (Cloud preview → GKE preview CNPG):
-    just backend cutover-preview
 
     # General-purpose pull (any source → any target):
     just backend db-pull-nk "$SOURCE_URL" "$TARGET_URL"
@@ -30,14 +24,12 @@ From repo root:
     # The local target URL is composed from parts now (TRA-1190); print the
     # one this checkout would use with:
     #   just backend --evaluate pg_url_migrate_local
-    just backend db-pull-nk "$PG_URL_PREVIEW" \
+    just backend db-pull-nk "$SOURCE_URL" \
         "$(just backend --evaluate pg_url_migrate_local)" --truncate
 
 This applies 01..10 in order, then 20_verify.sql, then 99_teardown.sql. Each step
 stops on first error (`-v ON_ERROR_STOP=1`). The optional `00_truncate_target.sql`
-runs only with `--truncate` and is NEVER invoked by `cutover-preview` (production
-cutover targets are always fresh by definition — truncating prod by accident is
-the failure mode this guard prevents).
+runs only with `--truncate`, so a target is never truncated by accident.
 
 ## Scope
 
