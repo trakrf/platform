@@ -80,6 +80,7 @@ const sub = (id: number, recipientId: number, channel: NotificationChannel): Not
   recipient_id: recipientId,
   channel,
   is_active: true,
+  unsubscribed: false,
   created_at: '2026-01-01T00:00:00Z',
   updated_at: '2026-01-01T00:00:00Z',
 });
@@ -233,6 +234,26 @@ describe('AddSubscriberForm', () => {
     expect(create).toHaveBeenCalledTimes(1);
     expect(subscribe).toHaveBeenLastCalledWith({ recipientId: 9, channels: ['sms'] });
     expect(toast.success).toHaveBeenCalledWith('Cleo will get Email and SMS alerts for Forklift 3');
+  });
+
+  it('says when the person unsubscribed and offers no retry for it', async () => {
+    subscribe.mockResolvedValue({
+      succeeded: [],
+      failed: [{ channel: 'email', error: apiError(409, '') }],
+    });
+    renderForm();
+    fireEvent.click(screen.getByTestId('add-subscriber-contact-1'));
+    fireEvent.click(consent());
+    fireEvent.click(submitButton());
+
+    expect(
+      await screen.findByText(
+        'Email failed: This person unsubscribed from these alerts. Only they can turn them back on.'
+      )
+    ).toBeInTheDocument();
+    expect(screen.queryByTestId('add-subscriber-retry')).not.toBeInTheDocument();
+    expect(screen.queryByText(/retry to finish subscribing/)).not.toBeInTheDocument();
+    expect(onDone).not.toHaveBeenCalled();
   });
 
   it('defaults to a new contact when the org has none', () => {
@@ -508,7 +529,7 @@ describe('AddSubscriberForm', () => {
         'I confirm Ana has agreed to receive automated email alerts from TrakRF about Forklift 3 at ana@example.com.'
       );
       expect(consentBox()).toHaveTextContent('when the asset changes location or triggers an alarm');
-      expect(consentBox()).toHaveTextContent('To opt out, they can ask your organization');
+      expect(consentBox()).toHaveTextContent('To opt out, they can use the unsubscribe link at the end of every alert email.');
       expect(consentBox()).not.toHaveTextContent(/SMS|STOP|data rates/);
     });
 
@@ -536,7 +557,7 @@ describe('AddSubscriberForm', () => {
       );
       expect(consentBox()).toHaveTextContent('Message and data rates may apply.');
       expect(consentBox()).toHaveTextContent('Reply HELP for help or STOP to opt out of texts.');
-      expect(consentBox()).toHaveTextContent('To opt out of emails, they can ask your organization');
+      expect(consentBox()).toHaveTextContent('To opt out of emails, they can use the unsubscribe link at the end of every alert email.');
     });
 
     it('links the terms and the privacy policy', () => {
