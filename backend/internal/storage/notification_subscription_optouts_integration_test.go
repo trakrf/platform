@@ -75,10 +75,11 @@ func TestNotificationSubscriptions_RespectUnsubscribes(t *testing.T) {
 
 	t.Run("a bounce is not an unsubscribe", func(t *testing.T) {
 		id := newRecipient(t, notificationrecipient.CreateRecipientRequest{Name: "C", Email: strPtr("bounce@opt.test")})
-		_, err := db.AdminPool.Exec(ctx, `INSERT INTO trakrf.notification_suppressions (org_id, channel, address, reason)
-			VALUES ($1, 'email', 'bounce@opt.test', 'email_bounce')`, orgID)
-		require.NoError(t, err)
+		// Subscribed first: an address that already bounced is refused.
 		sub, err := subscribe(t, boat, id, notificationrecipient.ChannelEmail)
+		require.NoError(t, err)
+		_, err = db.AdminPool.Exec(ctx, `INSERT INTO trakrf.notification_suppressions (org_id, channel, address, reason)
+			VALUES ($1, 'email', 'bounce@opt.test', 'email_bounce')`, orgID)
 		require.NoError(t, err)
 		require.False(t, listed(t, boat, sub.ID).Unsubscribed)
 	})

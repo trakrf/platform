@@ -28,6 +28,9 @@ type Recipient struct {
 type RecipientWithCount struct {
 	Recipient
 	SubscribedAssetCount int `json:"subscribed_asset_count"`
+	// EmailBlocked is "bounced" or "complained" while alert email to the
+	// contact's current address is stopped for that reason; nil otherwise.
+	EmailBlocked *string `json:"email_blocked"`
 }
 
 type CreateRecipientRequest struct {

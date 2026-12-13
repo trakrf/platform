@@ -316,6 +316,12 @@ func (h *Handler) UpdateSubscription(w http.ResponseWriter, r *http.Request) {
 	httputil.WriteJSON(w, http.StatusOK, dataResponse[notificationrecipient.Subscription]{Data: *sub})
 }
 
+// Shown to the operator as is. Neither echoes the address.
+const (
+	bouncedDetail    = "Email to this address bounced. Check the address, or use a different one."
+	complainedDetail = "This address marked an alert email as spam, so alert emails cannot be sent to it."
+)
+
 // unsubscribedDetail is shown to the operator as is. Product decision: an
 // operator can never undo a person's own unsubscribe.
 const unsubscribedDetail = "This person unsubscribed from these alerts. Only they can turn them back on."
@@ -334,6 +340,10 @@ func (h *Handler) respondStorage(w http.ResponseWriter, r *http.Request, err err
 		httputil.WriteJSONError(w, r, http.StatusBadRequest, modelerrors.ErrValidation, err.Error(), reqID)
 	case errors.Is(err, storage.ErrRecipientUnsubscribed):
 		httputil.WriteJSONError(w, r, http.StatusConflict, modelerrors.ErrConflict, unsubscribedDetail, reqID)
+	case errors.Is(err, storage.ErrRecipientEmailBounced):
+		httputil.WriteJSONError(w, r, http.StatusConflict, modelerrors.ErrConflict, bouncedDetail, reqID)
+	case errors.Is(err, storage.ErrRecipientEmailComplained):
+		httputil.WriteJSONError(w, r, http.StatusConflict, modelerrors.ErrConflict, complainedDetail, reqID)
 	default:
 		httputil.RespondStorageError(w, r, err, reqID)
 	}
