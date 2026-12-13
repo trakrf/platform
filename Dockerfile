@@ -4,8 +4,8 @@
 # Platform version (TRA-485, redesigned by TRA-1126): the version is DECLARED in
 # the root VERSION file and COPY'd in here — not derived from git ref topology,
 # and not chosen by the caller. That is what makes it a property of the commit:
-# identical for both arches of a multi-arch build, identical for CI, a local
-# `docker build` and Railway, and unchanged by a re-run after CI mints the
+# identical for both arches of a multi-arch build, identical for CI and a local
+# `docker build`, and unchanged by a re-run after CI mints the
 # release tag. `git describe` used to fill this role and broke three releases
 # doing it — see docs/adr/0004-declared-platform-version.md.
 #
@@ -20,18 +20,14 @@
 # disagrees with the declared version, this stage FAILS the build rather than
 # shipping an image whose label and /health disagree.
 #
-# COMMIT_SHA / BUILD_TAG still come from the caller, falling back to Railway's
-# injected RAILWAY_* args — Railway sets these for any ARG declared with a
-# matching name (per https://docs.railway.com/guides/dockerfiles), so no
-# railway.json dockerBuildArgs indirection is needed — then to "unknown"/"dev".
+# COMMIT_SHA / BUILD_TAG still come from the caller (docker-build.yml passes
+# both), falling back to "unknown"/"dev" for a bare local build.
 # TRA-760 F2, TRA-485, TRA-1126.
 FROM alpine:3.20 AS build-meta
 ARG COMMIT_SHA=
 ARG BUILD_TAG=
 ARG APP_VERSION=
 ARG VERSION_SUFFIX=
-ARG RAILWAY_GIT_COMMIT_SHA=
-ARG RAILWAY_GIT_BRANCH=
 COPY VERSION /VERSION
 RUN set -eu; \
     declared=$(tr -d '[:space:]' < /VERSION); \
@@ -45,8 +41,8 @@ RUN set -eu; \
       echo "The platform version is a property of the commit (TRA-1126); it cannot be injected." >&2; \
       exit 1; \
     fi; \
-    printf '%s' "${COMMIT_SHA:-${RAILWAY_GIT_COMMIT_SHA:-unknown}}" > /commit; \
-    printf '%s' "${BUILD_TAG:-${RAILWAY_GIT_BRANCH:-dev}}" > /tag; \
+    printf '%s' "${COMMIT_SHA:-unknown}" > /commit; \
+    printf '%s' "${BUILD_TAG:-dev}" > /tag; \
     printf '%s' "${version}" > /version
 
 # Stage 1: Frontend Builder
@@ -163,7 +159,7 @@ RUN apk --no-cache add ca-certificates
 # A LABEL cannot read a file, so this is the one place the version arrives as a
 # build-arg. It still cannot disagree with /health: build-meta above FAILS the
 # build when APP_VERSION is set and differs from the declared VERSION. A build
-# that passes no APP_VERSION — a bare local `docker build`, or Railway — gets an
+# that passes no APP_VERSION — a bare local `docker build` — gets an
 # empty label and is therefore unpromotable, which is the correct fail-closed
 # behaviour: promotable images come from CI. TRA-1126.
 ARG APP_VERSION=

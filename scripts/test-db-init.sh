@@ -219,11 +219,6 @@ lacks "the app database is never the maintenance database" "$env_example" "^PG_D
 # (ADR 0003) and the database carries one for everybody else, so the parameter
 # has no remaining job. With the DSNs gone there is no URL left to carry it, so
 # this now guards the parts against growing one back.
-#
-# Scoped to the LOCAL parts by name. PG_URL_CLOUD and PG_URL_PREVIEW are
-# Timescale Cloud DSNs that legitimately carry `options=-c search_path=...`,
-# because those databases have no ALTER DATABASE default set on them — the same
-# reason the deployed Helm chart puts it on the URL.
 lacks "no search_path parameter among the local connection parts" "$env_example" \
     "^PG_(HOST|HOST_LOCAL|PORT|DATABASE|SSLMODE|APP_USER|APP_PASSWORD|MIGRATE_USER|MIGRATE_PASSWORD)=.*search_path"
 

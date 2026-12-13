@@ -4,6 +4,10 @@ Date: 2026-05-23
 Status: Accepted; the platform version's *source* superseded 2026-08-09 by [ADR 0004](0004-declared-platform-version.md)
 Tracking: TRA-485 (mechanism), TRA-672 (`info.version` semantics), TRA-481 (`/health` SHA exposure), TRA-1126 (source superseded)
 
+> **2026-12 — Railway removed.** Railway was decommissioned in August 2026 and
+> the Dockerfile no longer declares the `RAILWAY_*` build args. Mentions of
+> Railway below describe the setup at the time this record was written.
+
 > **2026-08-09 — superseded in part, not reversed.** The decision this record
 > exists for — that the platform version, the API contract version and the
 > OpenAPI `info.version` are three independent numbers, and that the monolith

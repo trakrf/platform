@@ -418,10 +418,8 @@ cd ../backend && go build -o bin/trakrf .
 - **Phase 4**: ✅ REST API framework (chi router, Phase 4A endpoints)
 - **Phase 5**: ✅ Authentication (JWT, auth middleware, signup/login)
 - **Phase 6**: ✅ Frontend integration (embedded React, SPA routing, cache headers)
-
-### Future Phases
-- **Phase 7**: Railway/GKE deployment
-- **Phase 8**: MQTT ingestion pipeline
+- **Phase 7**: ✅ GKE deployment
+- **Phase 8**: ✅ MQTT ingestion pipeline
 
 ## Database Migrations
 
@@ -458,17 +456,8 @@ just db-migrate-up
 
 ## Deployment
 
-### Railway (Current Host)
-Railway auto-detects Go projects and runs:
-```bash
-go build -o server .
-./server
-```
-
-Version injection happens via justfile:
-```bash
-just backend-build  # Creates backend/server with version
-```
+Production runs on GKE from the root `Dockerfile` image; see
+[`docs/releasing.md`](../docs/releasing.md).
 
 ### Kubernetes
 Health endpoints are K8s-ready:
