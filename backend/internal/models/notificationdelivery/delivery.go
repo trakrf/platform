@@ -23,6 +23,18 @@ const (
 	StatePermanentlyFailed State = "permanently_failed"
 )
 
+// Outcome is what the provider reported after accepting an email. State keeps
+// meaning "accepted by the provider"; Outcome says it did not arrive, or, for
+// complained, that it arrived and the recipient marked it as spam.
+type Outcome string
+
+const (
+	OutcomeBounced    Outcome = "bounced"
+	OutcomeComplained Outcome = "complained"
+	OutcomeSuppressed Outcome = "suppressed"
+	OutcomeFailed     Outcome = "failed"
+)
+
 // NotificationDelivery is a notification_deliveries row.
 type NotificationDelivery struct {
 	ID int64
@@ -48,4 +60,7 @@ type NotificationDelivery struct {
 	// Payload is the rendered message as raw JSON; nil means NULL. It holds
 	// the recipient's address and message text, so never log it.
 	Payload []byte
+	// Outcome is nil until a provider callback reports a problem with the email.
+	Outcome   *Outcome
+	OutcomeAt *time.Time
 }

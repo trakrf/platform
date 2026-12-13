@@ -217,6 +217,61 @@ func TestListNotificationAlerts_Filters(t *testing.T) {
 	}
 }
 
+// TestListNotificationAlerts_NotDelivered: an email Resend accepted but later
+// reported as bounced stays in the list, marked not delivered with the reason.
+func TestListNotificationAlerts_NotDelivered(t *testing.T) {
+	db := testutil.SetupTestDBFull(t)
+	f := newAlertFixture(t, db)
+	bouncedAt := f.baseNow.Add(-50 * time.Minute)
+	_, err := db.AdminPool.Exec(context.Background(),
+		`UPDATE trakrf.notification_deliveries SET outcome = 'bounced', outcome_at = $1 WHERE public_id = $2`, bouncedAt, f.alarmEmail)
+	require.NoError(t, err)
+
+	alerts, total := listAlerts(t, db, f.orgID, notificationalert.ListFilter{})
+	require.Equal(t, 3, total)
+	require.Equal(t, []int64{f.alarmEmail, f.alarmSMS, f.moveEmail}, alertIDs(t, alerts))
+	bounced := alerts[0]
+	require.Equal(t, notificationalert.StatusNotDelivered, bounced.Status)
+	require.NotNil(t, bounced.NotDeliveredReason)
+	require.Equal(t, notificationdelivery.OutcomeBounced, *bounced.NotDeliveredReason)
+	require.True(t, bouncedAt.Equal(*bounced.NotDeliveredAt))
+	require.Equal(t, notificationalert.StatusSent, alerts[1].Status)
+	require.Nil(t, alerts[1].NotDeliveredReason)
+	require.Nil(t, alerts[1].NotDeliveredAt)
+
+	notDelivered, sent := notificationalert.StatusNotDelivered, notificationalert.StatusSent
+	alerts, total = listAlerts(t, db, f.orgID, notificationalert.ListFilter{Status: &notDelivered})
+	require.Equal(t, 1, total)
+	require.Equal(t, []int64{f.alarmEmail}, alertIDs(t, alerts))
+	alerts, total = listAlerts(t, db, f.orgID, notificationalert.ListFilter{Status: &sent})
+	require.Equal(t, 2, total)
+	require.Equal(t, []int64{f.alarmSMS, f.moveEmail}, alertIDs(t, alerts))
+}
+
+// An email marked as spam did arrive: it stays sent, with the complaint's time.
+func TestListNotificationAlerts_MarkedAsSpamIsSent(t *testing.T) {
+	db := testutil.SetupTestDBFull(t)
+	f := newAlertFixture(t, db)
+	markedAt := f.baseNow.Add(-50 * time.Minute)
+	_, err := db.AdminPool.Exec(context.Background(),
+		`UPDATE trakrf.notification_deliveries SET outcome = 'complained', outcome_at = $1 WHERE public_id = $2`, markedAt, f.alarmEmail)
+	require.NoError(t, err)
+
+	notDelivered, sent := notificationalert.StatusNotDelivered, notificationalert.StatusSent
+	alerts, total := listAlerts(t, db, f.orgID, notificationalert.ListFilter{Status: &notDelivered})
+	require.Zero(t, total)
+	require.Empty(t, alerts)
+	alerts, total = listAlerts(t, db, f.orgID, notificationalert.ListFilter{Status: &sent})
+	require.Equal(t, 3, total)
+	require.Equal(t, []int64{f.alarmEmail, f.alarmSMS, f.moveEmail}, alertIDs(t, alerts))
+	require.Equal(t, notificationalert.StatusSent, alerts[0].Status)
+	require.Nil(t, alerts[0].NotDeliveredReason)
+	require.Nil(t, alerts[0].NotDeliveredAt)
+	require.NotNil(t, alerts[0].MarkedAsSpamAt)
+	require.True(t, markedAt.Equal(*alerts[0].MarkedAsSpamAt))
+	require.Nil(t, alerts[1].MarkedAsSpamAt)
+}
+
 func TestListNotificationAlerts_PagesKeepTheTotal(t *testing.T) {
 	db := testutil.SetupTestDBFull(t)
 	f := newAlertFixture(t, db)

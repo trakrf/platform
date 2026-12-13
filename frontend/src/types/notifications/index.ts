@@ -101,6 +101,12 @@ export interface ListNotificationSubscriptionsResponse {
 
 export type NotificationAlertType = 'alarm' | 'location_change';
 
+/** not_delivered: the provider accepted the message, then reported it did not arrive. */
+export type NotificationAlertStatus = 'sent' | 'not_delivered';
+
+/** Why an accepted email did not arrive. */
+export type NotDeliveredReason = 'bounced' | 'suppressed' | 'failed';
+
 /** One notification sent to one recipient about one asset event. */
 export interface NotificationAlert {
   /** Readable and unique, e.g. "alert-20261117T004422Z-alarm-2814749767106561". */
@@ -125,6 +131,12 @@ export interface NotificationAlert {
    * when known, `from`.
    */
   details: Record<string, string>;
+  /** Absent means sent, for responses from before delivery status existed. */
+  status?: NotificationAlertStatus;
+  not_delivered_reason?: NotDeliveredReason | null;
+  not_delivered_at?: string | null;
+  /** When the recipient marked the email as spam. It did arrive, so status stays sent. */
+  marked_as_spam_at?: string | null;
 }
 
 export interface NotificationAlertFilters {
@@ -132,6 +144,7 @@ export interface NotificationAlertFilters {
   type?: NotificationAlertType;
   recipient_id?: number;
   channel?: NotificationChannel;
+  status?: NotificationAlertStatus;
   /** Inclusive bounds on the sent time. A bare YYYY-MM-DD covers that local day. */
   from?: string;
   to?: string;
