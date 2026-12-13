@@ -61,6 +61,25 @@ describe('ContactsScreen', () => {
     expect(within(table()).getByText('+15551234567')).toBeInTheDocument();
   });
 
+  it('asks for the address to be checked when email to it bounced', () => {
+    recipientsState.mockReturnValue({
+      recipients: [
+        { ...jane, email_blocked: 'bounced' },
+        recipient(3, 'Sam Lee', { email: 'sam@example.com', email_blocked: 'complained' }),
+        omar,
+      ],
+      isLoading: false,
+      error: null,
+    });
+    render(<ContactsScreen />);
+    expect(within(row(1)).getByText('Email bounced, check the address')).toBeInTheDocument();
+    expect(within(row(3)).getByText('Marked alert email as spam')).toBeInTheDocument();
+    expect(within(row(2)).queryByTestId('email-blocked')).not.toBeInTheDocument();
+    expect(
+      within(screen.getByTestId('contact-card-1')).getByText('Email bounced, check the address')
+    ).toBeInTheDocument();
+  });
+
   it('filters by the search term', () => {
     render(<ContactsScreen />);
     fireEvent.change(screen.getByTestId('contacts-search'), { target: { value: '5551' } });

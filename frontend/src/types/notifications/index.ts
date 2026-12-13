@@ -19,6 +19,8 @@ export interface NotificationRecipient {
   is_active: boolean;
   /** Assets with at least one active subscription for this contact. */
   subscribed_asset_count: number;
+  /** Set while alert email to the current address is stopped after a bounce or spam complaint. */
+  email_blocked?: 'bounced' | 'complained' | null;
   created_at: string;
   updated_at: string;
   deleted_at?: string;

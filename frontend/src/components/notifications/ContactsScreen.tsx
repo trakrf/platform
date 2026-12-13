@@ -11,6 +11,7 @@ import { ConfirmModal, EmptyState } from '@/components/shared';
 import { PaidGate } from '@/components/entitlement';
 import { NotificationsGate } from '@/components/notifications/NotificationsGate';
 import { ContactFormModal } from '@/components/notifications/ContactFormModal';
+import { EmailBlockedNote } from '@/components/notifications/EmailBlockedNote';
 import type { NotificationRecipient } from '@/types/notifications';
 
 const PILL_BASE = 'inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium border';
@@ -194,7 +195,10 @@ export default function ContactsScreen() {
                 className="border-b border-gray-100 dark:border-gray-800 hover:bg-gray-50 dark:hover:bg-gray-800/50"
               >
                 <td className="py-2 px-3 text-gray-900 dark:text-gray-100">{r.name}</td>
-                <td className="px-3 text-gray-700 dark:text-gray-300">{r.email || '—'}</td>
+                <td className="px-3 text-gray-700 dark:text-gray-300">
+                  <div>{r.email || '—'}</div>
+                  <EmailBlockedNote blocked={r.email_blocked} />
+                </td>
                 <td className="px-3 text-gray-700 dark:text-gray-300">{r.phone || '—'}</td>
                 <td className="px-3">
                   <ActivePill active={r.is_active} />
@@ -228,6 +232,7 @@ export default function ContactsScreen() {
                   {r.email}
                 </p>
               )}
+              <EmailBlockedNote blocked={r.email_blocked} />
               {r.phone && (
                 <p className="text-xs sm:text-sm text-gray-700 dark:text-gray-300 truncate">
                   {r.phone}
