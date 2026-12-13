@@ -1,6 +1,11 @@
 -- Back to 000058's regular table, empty: the rows are not kept.
 SET search_path = trakrf, public;
 
+-- Same locks as the up, for the same reason: without them the DROP TABLE
+-- deadlocks with alarm inserts.
+SET LOCAL lock_timeout = '5s';
+LOCK TABLE output_drives, output_devices, alarm_events, organizations IN ACCESS EXCLUSIVE MODE;
+
 SELECT delete_job(job_id) FROM timescaledb_information.jobs
  WHERE proc_schema = 'trakrf' AND proc_name = 'drop_old_output_drives';
 DROP PROCEDURE IF EXISTS trakrf.drop_old_output_drives(INT, JSONB);
