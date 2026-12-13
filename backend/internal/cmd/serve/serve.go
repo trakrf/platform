@@ -145,13 +145,14 @@ func Run(ctx context.Context, info buildinfo.Info, frontendFS fs.FS) error {
 		return err
 	}
 	deliveryRuntime, triggerJobs, err := newNotificationDelivery(notificationDeliveryDeps{
-		Store:    store,
-		Pool:     store.Pool().(*pgxpool.Pool),
-		Email:    emailRuntime.Sender,
-		SMS:      smsRuntime.Sender,
-		Routing:  routingConfig,
-		Registry: prometheus.DefaultRegisterer,
-		Log:      *log,
+		Store:       store,
+		Pool:        store.Pool().(*pgxpool.Pool),
+		Email:       emailRuntime.Sender,
+		SMS:         smsRuntime.Sender,
+		Unsubscribe: unsubscribeLinks,
+		Routing:     routingConfig,
+		Registry:    prometheus.DefaultRegisterer,
+		Log:         *log,
 	})
 	if err != nil {
 		return err

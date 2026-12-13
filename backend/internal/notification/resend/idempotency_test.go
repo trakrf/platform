@@ -36,7 +36,7 @@ func TestDeliveryIdempotencyThroughSDK(t *testing.T) {
 	require.NotEqual(t, keys[0], keys[3])
 	for _, key := range keys {
 		require.LessOrEqual(t, len(key), 256)
-		require.Regexp(t, `^notification-email/v1/[a-f0-9]{64}$`, key)
+		require.Regexp(t, `^notification-email/v2/[a-f0-9]{64}$`, key)
 	}
 }
 

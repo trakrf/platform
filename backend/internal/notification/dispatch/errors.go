@@ -17,6 +17,7 @@ const (
 	reasonChannelMismatch = "channel_mismatch"
 	reasonDisabled        = "disabled"
 	reasonOptedOut        = "opted_out"
+	reasonMissingPublicID = "missing_public_id"
 )
 
 // Error is every failure Send returns from mapping or its own checks. It

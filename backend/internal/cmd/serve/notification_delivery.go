@@ -13,19 +13,22 @@ import (
 	"github.com/trakrf/platform/backend/internal/notification/outbox"
 	"github.com/trakrf/platform/backend/internal/notification/routing"
 	"github.com/trakrf/platform/backend/internal/notification/sms"
+	"github.com/trakrf/platform/backend/internal/notification/unsubscribe"
 	"github.com/trakrf/platform/backend/internal/storage"
 )
 
 // notificationDeliveryDeps are the collaborators of the delivery stack. A nil
 // Email or SMS sender disables that channel; the runtime itself is never nil.
+// Unsubscribe is required when Email is set.
 type notificationDeliveryDeps struct {
-	Store    *storage.Storage
-	Pool     *pgxpool.Pool
-	Email    email.Sender
-	SMS      sms.Sender
-	Routing  routing.Config
-	Registry prometheus.Registerer
-	Log      zerolog.Logger
+	Store       *storage.Storage
+	Pool        *pgxpool.Pool
+	Email       email.Sender
+	SMS         sms.Sender
+	Unsubscribe *unsubscribe.Links
+	Routing     routing.Config
+	Registry    prometheus.Registerer
+	Log         zerolog.Logger
 }
 
 // newNotificationDelivery builds the inserter, routing metrics, one set of
@@ -63,12 +66,18 @@ func newNotificationDelivery(d notificationDeliveryDeps) (*outbox.Runtime, outbo
 	if err != nil {
 		return nil, nil, err
 	}
-	adapter, err := dispatch.New(dispatch.Deps{
+	deps := dispatch.Deps{
 		Email:        d.Email,
 		SMS:          d.SMS,
 		Suppressions: d.Store,
 		Log:          d.Log,
-	})
+	}
+	// A nil *Links must stay a nil interface, or dispatch.New cannot see
+	// that it is missing.
+	if d.Unsubscribe != nil {
+		deps.Unsubscribe = d.Unsubscribe
+	}
+	adapter, err := dispatch.New(deps)
 	if err != nil {
 		return nil, nil, err
 	}
