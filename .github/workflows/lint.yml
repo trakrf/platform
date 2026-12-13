@@ -249,6 +249,9 @@ jobs:
           # no dev-server proxy for /api.
           VITE_API_URL: http://localhost:8080/api/v1
         run: |
+          # Without a `shell:` key the step runs `bash -e`, with no pipefail, so
+          # the pipe would report tee's exit code and a failing run would pass.
+          set -o pipefail
           pnpm --filter frontend exec playwright test --grep-invert @hardware 2>&1 | tee /tmp/e2e.log
           # The workers share one vite dev server. If vite discovers a
           # dependency mid-run it re-optimizes and reloads EVERY connected
