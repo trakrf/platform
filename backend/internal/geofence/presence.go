@@ -54,44 +54,115 @@ type presenceOutput struct {
 	// timer-fire vs concurrent-observe race).
 	gen uint64
 	// wanted is set once the engine has tried to drive this output on (not for
-	// a startup-grace baseline); onAt is the read time of the last ON that
-	// succeeded. Together they decide when a refresh is due (refreshDue).
-	wanted bool
-	onAt   time.Time
+	// a startup-grace baseline). attemptAt is the read time of the last ON sent,
+	// whatever its result, and lastOK is that result. fails counts failed ONs in
+	// a row: the first is retried on the next read, later ones after
+	// presenceRetryEvery. delivered is set once any of this output's ONs has
+	// worked; until then alarmID, the edge's fire, rides each retry.
+	wanted    bool
+	attemptAt time.Time
+	lastOK    bool
+	fails     int
+	delivered bool
+	alarmID   *int64
+	// savedAt and savedOK are the last ON whose row was written, zero if none
+	// was. A re-ON is compared with these, not with lastOK, so a row that failed
+	// to write is tried again on the next re-ON.
+	savedAt time.Time
+	savedOK bool
 }
 
 // presenceRefreshEvery is how often a held presence output's ON is re-sent
 // (TRA-1138). Every ON carries the reader's on-time (readerrpc.GpoDefaultOn,
 // 30 s), and the device turns itself off when it runs out. So a wanted alarm
-// holds while reads keep arriving, survives two lost refreshes in a row, and a
-// lost connection stops it within the on-time. Refreshes piggyback on incoming
-// reads: no reads means no refresh, and the age-out OFF follows anyway.
+// holds while reads keep arriving, and a lost connection stops it within the
+// on-time. Refreshes piggyback on incoming reads: no reads means no refresh,
+// and the age-out OFF follows anyway.
 const presenceRefreshEvery = 10 * time.Second
 
-// driven records the result of an ON the engine sent for an output: on the
-// edge, or on a refresh. A failed ON leaves onAt alone, so the next read
-// retries it.
-func (p *presence) driven(orgID, outputID int, at time.Time, ok bool) {
+// presenceRetryEvery is how soon an output whose last two or more ONs failed
+// is tried again; a single failure is retried on the next read, so a failed
+// first ON still sounds for a tag only briefly in view. A failed refresh is
+// retried with most of the on-time left, and an output that keeps failing is
+// not driven at the read rate.
+const presenceRetryEvery = 2 * time.Second
+
+// presenceFailureRowEvery is how often an output that keeps failing is recorded
+// again, so output_drives shows how long it was down.
+const presenceFailureRowEvery = 5 * time.Minute
+
+// driven records the result of an ON the engine sent for an output: the edge,
+// a refresh or a retry. alarmID is the fire an edge ON delivers; a re-ON
+// passes nil and keeps the one it has. It reports whether a re-ON is worth a
+// row: its result differs from the last one saved, or it is a failure and the
+// last saved one is presenceFailureRowEvery old. An output with nothing saved,
+// or aged out meanwhile, is always worth one.
+func (p *presence) driven(orgID, outputID int, at time.Time, ok bool, alarmID *int64) (worthRow bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	po := p.outputs[presenceKey(orgID, outputID)]
 	if po == nil {
-		return // aged out meanwhile; the OFF already went
+		return true // aged out meanwhile; the OFF already went
 	}
 	po.wanted = true
+	po.attemptAt = at
+	po.lastOK = ok
+	po.fails++
 	if ok {
-		po.onAt = at
+		po.fails = 0
+	}
+	if alarmID != nil {
+		po.alarmID = alarmID
+	}
+	if ok {
+		po.delivered = true
+	}
+	return po.savedAt.IsZero() || po.savedOK != ok ||
+		(!ok && at.Sub(po.savedAt) >= presenceFailureRowEvery)
+}
+
+// saved notes that the row for an output's ON at at was written.
+func (p *presence) saved(orgID, outputID int, at time.Time, ok bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if po := p.outputs[presenceKey(orgID, outputID)]; po != nil {
+		po.savedAt, po.savedOK = at, ok
 	}
 }
 
+// reOn says how a re-ON of a held output is recorded: as alarm_retry naming
+// the fire while none of this output's ONs has landed, as a refresh after.
+// Per output: another output of the same fire may already have delivered.
+func (p *presence) reOn(orgID, outputID int) (storage.DriveCause, *int64) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	po := p.outputs[presenceKey(orgID, outputID)]
+	if po == nil || po.delivered {
+		return storage.DriveCauseRefresh, nil
+	}
+	return storage.DriveCauseAlarmRetry, po.alarmID
+}
+
 // refreshDue reports whether a held output's ON should be re-sent for a read at
-// at: it is wanted, and its last good ON is presenceRefreshEvery old (or never
-// succeeded). A startup-grace baseline is never wanted, so never refreshed.
+// at: it is wanted, and its last ON is presenceRefreshEvery old if it worked,
+// from an earlier read if it was the first failure in a row, and
+// presenceRetryEvery old after that. A startup-grace baseline is never wanted,
+// so never refreshed.
 func (p *presence) refreshDue(orgID, outputID int, at time.Time) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	po := p.outputs[presenceKey(orgID, outputID)]
-	return po != nil && po.wanted && at.Sub(po.onAt) >= presenceRefreshEvery
+	if po == nil || !po.wanted {
+		return false
+	}
+	switch {
+	case po.lastOK:
+		return at.Sub(po.attemptAt) >= presenceRefreshEvery
+	case po.fails == 1:
+		return at.After(po.attemptAt)
+	default:
+		return at.Sub(po.attemptAt) >= presenceRetryEvery
+	}
 }
 
 func newPresence(drive driveFunc, log zerolog.Logger) *presence {

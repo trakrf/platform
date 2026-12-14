@@ -232,5 +232,5 @@ type OutputDeviceResponse struct {
 // An http device answers each call. An mqtt device is only published to: the
 // broker's ack is all the caller gets (a cs463 gpo rides readercontrol's
 // fire-and-forget Notify, a shelly a bare publish), so a powered-off reader
-// still "succeeds". Its drives are recorded as sent, not ok (TRA-1314).
+// still "succeeds". Its drives are recorded as sent, not received.
 func (d OutputDevice) ConfirmsDrives() bool { return d.Transport != TransportMQTT }
