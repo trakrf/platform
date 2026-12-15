@@ -23,6 +23,8 @@ This cross-builds a static armv7 binary and installs:
 | `/opt/trakrf/update/` | update state shared by the daemon and the guard |
 | `/opt/trakrf/recovery/auto-reboots.json` | the daemon's automatic-reboot count for a wedged vendor app (created on first use; see `/mqtt-rpc/README.md` "Reader-API health and wedge recovery") |
 | `/opt/trakrf/credential/key` | the daemon's private key for sealed broker credentials (created on first start; see `/mqtt-rpc/CREDENTIALS.md`) |
+| `/opt/trakrf/credential/previous` | the old broker login during a rotation, until the new one is confirmed (mode 0600; holds a password) |
+| `/opt/trakrf/credential/last.json` | the most recent rotation's state, for the status document |
 | `/opt/trakrf/mqtt-rpcd.env` | credentials — seeded once, never touched by updates |
 | user `recover`, `/etc/sudoers.d/trakrf-recover`, a `Match User recover` block in `/etc/ssh/sshd_config` | the on-site operator's recovery login (below); starts locked |
 

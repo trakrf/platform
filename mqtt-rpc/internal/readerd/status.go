@@ -86,7 +86,7 @@ func (d *Daemon) publishStatus(b []byte) {
 
 func (d *Daemon) statusDoc(online bool) []byte {
 	d.statusMu.Lock()
-	doc := readerrpc.StatusDoc{Online: online, Version: d.cfg.Version, Health: d.health}
+	doc := readerrpc.StatusDoc{Online: online, Version: d.cfg.Version, Health: d.health, Credential: d.credInfo}
 	if !online {
 		doc.Reason = d.reason
 	}

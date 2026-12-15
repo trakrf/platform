@@ -9,6 +9,13 @@ import (
 	"github.com/trakrf/platform/mqtt-rpc/internal/update"
 )
 
+// onProbation reports whether this start must still prove itself by answering
+// an rpc through the broker: a new build after an update, or a new broker
+// login after a credential rotation.
+func (d *Daemon) onProbation() bool {
+	return (d.updater != nil && d.updater.OnProbation()) || d.credentialOnProbation()
+}
+
 // selfTestInterval is how often a daemon on probation re-sends its loopback RPC.
 const selfTestInterval = 30 * time.Second
 
@@ -40,7 +47,7 @@ func (d *Daemon) selfTestTopic() string { return d.cfg.Broker.BaseTopic + "/self
 // back the very build meant to fix it. Any cloud RPC answered on probation counts
 // the same way.
 func (d *Daemon) selfTest() error {
-	if d.updater == nil || !d.updater.OnProbation() || d.publish == nil {
+	if !d.onProbation() || d.publish == nil {
 		return nil
 	}
 	b, err := json.Marshal(readerrpc.Request{Src: d.selfTestTopic(), Method: readerrpc.MethodGetCapabilities})
@@ -60,12 +67,12 @@ func (d *Daemon) probationLoop() {
 		case <-d.stopCh:
 			return
 		case <-t.C:
-			if !d.updater.OnProbation() {
+			if !d.onProbation() {
 				return
 			}
 			if d.client != nil && d.client.IsConnected() {
 				if err := d.selfTest(); err != nil {
-					d.log.Warn().Err(err).Msg("update self-test publish failed")
+					d.log.Warn().Err(err).Msg("self-test publish failed")
 				}
 			}
 		}
@@ -75,6 +82,9 @@ func (d *Daemon) probationLoop() {
 // answered is called after a reply was accepted by the broker. On probation that
 // is the commit criterion.
 func (d *Daemon) answered() {
+	if d.rot != nil {
+		d.confirmCredential()
+	}
 	if d.updater == nil || !d.updater.OnProbation() {
 		return
 	}

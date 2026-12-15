@@ -50,6 +50,8 @@ type Daemon struct {
 	// credKey opens a sealed broker password (SetCredentialKey); nil when the
 	// key could not be loaded, and then no public key is advertised.
 	credKey *credential.Key
+	// rot runs Daemon.RotateCredential (SetCredentialRotation); nil disables it.
+	rot *rotation
 
 	started     time.Time     // process start, for the commit uptime floor
 	commitAfter time.Duration // minimum uptime before a probation commit
@@ -69,6 +71,9 @@ type Daemon struct {
 	reason   string            // the claim, once GoingDown has announced it on the status
 
 	anchor anchorCheck // the last broker handshake, judged as CSL would
+
+	credInfo *readerrpc.CredentialInfo // the last rotation, for the status; under statusMu
+	credProb *credential.Pending       // the rotation this start must confirm; under statusMu
 }
 
 // CloudServerFault is the golden CloudServer fault for the retained health:
@@ -108,6 +113,8 @@ func (d *Daemon) Start() error {
 	// Before serving anything: clear an output left on by a crash, a kill -9 or
 	// the previous version. Not final; the daemon goes on to serve Gpo.Set.
 	d.outputsOff(false)
+	// Before connecting: a broker login saved by a rotation is on probation.
+	d.startCredentialProbation()
 
 	statusTopic := readerrpc.StatusTopic(d.cfg.Broker.BaseTopic)
 	rpcTopic := readerrpc.RPCTopic(d.cfg.Broker.BaseTopic)
@@ -131,10 +138,10 @@ func (d *Daemon) Start() error {
 				return
 			}
 			d.log.Info().Str("rpc_topic", rpcTopic).Str("status_topic", statusTopic).Msg("connected; rpc subscribed, online published")
-			if d.updater != nil && d.updater.OnProbation() {
+			if d.onProbation() {
 				go func() {
 					if err := d.selfTest(); err != nil {
-						d.log.Warn().Err(err).Msg("update self-test publish failed")
+						d.log.Warn().Err(err).Msg("self-test publish failed")
 					}
 				}()
 			}
@@ -171,7 +178,7 @@ func (d *Daemon) Start() error {
 	// Do not wait on the connect token: with ConnectRetry it only completes once a
 	// connection succeeds, so waiting would hang on a down broker at boot.
 	d.client.Connect()
-	if d.updater != nil && d.updater.OnProbation() {
+	if d.onProbation() {
 		go d.probationLoop()
 	}
 	d.log.Info().Str("client_id", d.cfg.Broker.RPCClientID).Str("broker", redactBrokerURL(d.cfg.Broker.URL)).Msg("readerd connecting")
@@ -312,6 +319,10 @@ func (d *Daemon) handleRPC(payload []byte) (replyTopic string, reply []byte) {
 		return "", nil
 	}
 
+	if req.Method == readerrpc.MethodDaemonRotateCredential {
+		return d.rotateAsync(req)
+	}
+
 	ctx, cancel := context.WithTimeout(context.Background(), rpcTimeout)
 	defer cancel()
 
@@ -334,7 +345,7 @@ func (d *Daemon) dispatch(ctx context.Context, req readerrpc.Request) readerrpc.
 		if err != nil {
 			return readerrpc.NewError(req, readerrpc.CodeInternal, err.Error())
 		}
-		return d.result(req, d.withPowerMethods(d.withDaemonInfo(caps)))
+		return d.result(req, d.withRotateMethod(d.withPowerMethods(d.withDaemonInfo(caps))))
 
 	case readerrpc.MethodDaemonUpdate:
 		return d.daemonUpdate(req)

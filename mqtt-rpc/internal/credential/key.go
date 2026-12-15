@@ -58,7 +58,7 @@ func LoadOrCreate(path string) (Key, error) {
 	if err != nil {
 		return Key{}, fmt.Errorf("credential: generate key: %w", err)
 	}
-	if err := writeKey(path, priv[:]); err != nil {
+	if err := writeFile(path, priv[:]); err != nil {
 		return Key{}, err
 	}
 	return Key{public: *pub, private: *priv, Fresh: true}, nil
@@ -99,35 +99,36 @@ func Seal(publicKey string, plaintext []byte) (string, error) {
 	return base64.StdEncoding.EncodeToString(out), nil
 }
 
-// writeKey replaces the key file atomically: a temp file in the same
-// directory, fsynced, renamed over, then the directory fsynced.
-func writeKey(path string, priv []byte) error {
+// writeFile replaces path atomically with data, mode 0600: a temp file in the
+// same directory, fsynced, renamed over, then the directory fsynced.
+func writeFile(path string, data []byte) error {
 	dir := filepath.Dir(path)
+	name := filepath.Base(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return fmt.Errorf("credential: key dir: %w", err)
+		return fmt.Errorf("credential: %s dir: %w", name, err)
 	}
-	tmp, err := os.CreateTemp(dir, ".key-*")
+	tmp, err := os.CreateTemp(dir, "."+name+"-*")
 	if err != nil {
-		return fmt.Errorf("credential: write key: %w", err)
+		return fmt.Errorf("credential: write %s: %w", name, err)
 	}
 	defer os.Remove(tmp.Name()) // no-op after the rename
 	if err := tmp.Chmod(0o600); err != nil {
 		_ = tmp.Close()
-		return fmt.Errorf("credential: write key: %w", err)
+		return fmt.Errorf("credential: write %s: %w", name, err)
 	}
-	if _, err := tmp.Write(priv); err != nil {
+	if _, err := tmp.Write(data); err != nil {
 		_ = tmp.Close()
-		return fmt.Errorf("credential: write key: %w", err)
+		return fmt.Errorf("credential: write %s: %w", name, err)
 	}
 	if err := tmp.Sync(); err != nil {
 		_ = tmp.Close()
-		return fmt.Errorf("credential: sync key: %w", err)
+		return fmt.Errorf("credential: sync %s: %w", name, err)
 	}
 	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("credential: write key: %w", err)
+		return fmt.Errorf("credential: write %s: %w", name, err)
 	}
 	if err := os.Rename(tmp.Name(), path); err != nil {
-		return fmt.Errorf("credential: replace key: %w", err)
+		return fmt.Errorf("credential: replace %s: %w", name, err)
 	}
 	d, err := os.Open(dir)
 	if err != nil {

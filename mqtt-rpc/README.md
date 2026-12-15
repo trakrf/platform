@@ -48,7 +48,7 @@ never evicts the reader's own reads connection.
 
 ### Methods
 **Portable core** (identical value-semantics across readers):
-- `Reader.GetCapabilities` → `{contract_version, reader_model, antennas, tx_power:{min_dbm,max_dbm,per_antenna}, supports[], unsupported[], daemon:{version, update?:{state,target,error,at}, credential_pubkey?}}` — static, never touches the vendor `/API`. `credential_pubkey` is the key a new broker password is sealed to; see [CREDENTIALS.md](CREDENTIALS.md)
+- `Reader.GetCapabilities` → `{contract_version, reader_model, antennas, tx_power:{min_dbm,max_dbm,per_antenna}, supports[], unsupported[], daemon:{version, update?:{state,target,error,at}, credential_pubkey?}}` — static, never touches the vendor `/API`. `credential_pubkey` is the key a new broker password is sealed to, for `Daemon.RotateCredential` (refusals `-33004`); see [CREDENTIALS.md](CREDENTIALS.md)
 - `Reader.GetConfig` → `{tx_power_dbm:[{antenna,power}], …}`
 - `Reader.SetConfig(params=ReaderConfig, partial)` → `{applied: "immediate"|"pending_reload", effective_at?}`
 - `Reader.GetStatus` → `{online, reading, active_profile?}`
