@@ -1,0 +1,18 @@
+# Two working reader logins: their own subtree, plus replies to the CLI.
+user it-a
+topic readwrite trakrf.id/it-reader/#
+topic write trakrf-cli/#
+
+user it-b
+topic readwrite trakrf.id/it-reader/#
+topic write trakrf-cli/#
+
+# A broken reader login: it cannot read its rpc topic, so the daemon would
+# never hear a request on it.
+user it-c
+topic write trakrf.id/it-reader/#
+topic read trakrf.id/it-reader/credtest/#
+
+# The test's caller.
+user it-cloud
+topic readwrite #

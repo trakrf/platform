@@ -90,6 +90,10 @@ type Config struct {
 	// (READERD_GPO_DEFAULT_ON, a Go duration, default readerrpc.GpoDefaultOn,
 	// at most readerrpc.GpoMaxOn).
 	GpoDefaultOn time.Duration
+	// CredentialSwitchTimeout is how long a new broker login has to answer an
+	// rpc before the old one goes back (READERD_CRED_SWITCH_TIMEOUT, a Go
+	// duration, default DefaultCredentialSwitchTimeout).
+	CredentialSwitchTimeout time.Duration
 }
 
 // minWedgeAfter: a boot takes about 3 min to serve /API. A shorter grace would
@@ -281,6 +285,14 @@ func LoadConfig() (Config, error) {
 			return Config{}, fmt.Errorf("readerd: READERD_GPO_DEFAULT_ON %s must be above 0 and at most the %s hard cap", d, readerrpc.GpoMaxOn)
 		}
 		cfg.GpoDefaultOn = d
+	}
+
+	if v := os.Getenv("READERD_CRED_SWITCH_TIMEOUT"); v != "" {
+		d, err := time.ParseDuration(v)
+		if err != nil || d <= 0 {
+			return Config{}, fmt.Errorf("readerd: invalid READERD_CRED_SWITCH_TIMEOUT %q: want a positive Go duration", v)
+		}
+		cfg.CredentialSwitchTimeout = d
 	}
 
 	// AntennaCount.

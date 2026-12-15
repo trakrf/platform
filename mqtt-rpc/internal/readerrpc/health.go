@@ -87,4 +87,6 @@ type StatusDoc struct {
 	// StatusReasonReboot or StatusReasonShutdown.
 	Reason string  `json:"reason,omitempty"`
 	Health *Health `json:"health,omitempty"`
+	// Credential is the most recent broker login rotation, if any.
+	Credential *CredentialInfo `json:"credential,omitempty"`
 }

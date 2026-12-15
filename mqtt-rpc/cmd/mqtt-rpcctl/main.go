@@ -9,13 +9,17 @@
 //	mqtt-rpcctl status -base TOPIC [-watch] [-ca FILE]
 //	mqtt-rpcctl reboot   -base TOPIC -yes [-by WHO] [-ca FILE]
 //	mqtt-rpcctl shutdown -base TOPIC -yes [-by WHO] [-ca FILE]
+//	mqtt-rpcctl rotate-credential -base TOPIC -username U [-request-id ID] [-ca FILE] < password
 //
 // reboot and shutdown are clean (sync, then systemd), and both take the reader
 // offline: a shutdown needs someone on site to power-cycle it back. -by goes to
 // the reader's log and defaults to $USER@hostname.
 //
 // sign reads the key from -key or, if absent, from $MQTT_RPCD_SIGNING_KEY.
-// call/update/status/reboot/shutdown read the broker URL (with credentials) from $MQTT_URL so they never
+// rotate-credential reads the reader's new broker password from stdin and seals
+// it to the reader's key, so it is never on a command line or in clear on the
+// broker; see CREDENTIALS.md.
+// call/update/status/reboot/shutdown/rotate-credential read the broker URL (with credentials) from $MQTT_URL so they never
 // appear on a command line. -base is the reader's base topic, e.g.
 // trakrf.id/cs463-212.
 package main
@@ -62,6 +66,8 @@ func main() {
 		err = cmdStatus(os.Args[2:])
 	case "reboot", "shutdown":
 		err = cmdPower(os.Args[1], os.Args[2:])
+	case "rotate-credential":
+		err = cmdRotateCredential(os.Args[2:])
 	default:
 		usage()
 	}
@@ -72,7 +78,7 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: mqtt-rpcctl keygen|sign|call|update|status|reboot|shutdown [flags]  (see -h on each)")
+	fmt.Fprintln(os.Stderr, "usage: mqtt-rpcctl keygen|sign|call|update|status|reboot|shutdown|rotate-credential [flags]  (see -h on each)")
 	os.Exit(2)
 }
 
@@ -153,34 +159,48 @@ func cmdUpdate(args []string) error {
 
 // rpc sends one request to <base>/rpc and prints the reply frame.
 func rpc(base, caFile, method string, params json.RawMessage) error {
+	return rpcWithin(base, caFile, method, params, 15*time.Second)
+}
+
+// rpcWithin is rpc with its own wait for the reply.
+func rpcWithin(base, caFile, method string, params json.RawMessage, wait time.Duration) error {
+	b, err := ask(base, caFile, method, params, wait)
+	if err != nil {
+		return err
+	}
+	fmt.Println(string(b))
+	var resp readerrpc.Response
+	if json.Unmarshal(b, &resp) == nil && resp.Error != nil {
+		return fmt.Errorf("reader error %d: %s", resp.Error.Code, resp.Error.Message)
+	}
+	return nil
+}
+
+// ask sends one request to <base>/rpc and returns the reply frame.
+func ask(base, caFile, method string, params json.RawMessage, wait time.Duration) ([]byte, error) {
 	nonce := make([]byte, 6)
 	_, _ = rand.Read(nonce)
 	replyTopic := "trakrf-cli/" + hex.EncodeToString(nonce) + "/reply"
 
 	c, err := connect(caFile)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer c.Disconnect(250)
 
 	got := make(chan []byte, 1)
 	if tok := c.Subscribe(replyTopic, 1, func(_ mqtt.Client, m mqtt.Message) { got <- m.Payload() }); !tok.WaitTimeout(10*time.Second) || tok.Error() != nil {
-		return fmt.Errorf("subscribe: %v", tok.Error())
+		return nil, fmt.Errorf("subscribe: %v", tok.Error())
 	}
 	req, _ := json.Marshal(readerrpc.Request{ID: 1, Src: replyTopic, Method: method, Params: params})
 	if tok := c.Publish(readerrpc.RPCTopic(base), 1, false, req); !tok.WaitTimeout(10*time.Second) || tok.Error() != nil {
-		return fmt.Errorf("publish: %v", tok.Error())
+		return nil, fmt.Errorf("publish: %v", tok.Error())
 	}
 	select {
 	case b := <-got:
-		fmt.Println(string(b))
-		var resp readerrpc.Response
-		if json.Unmarshal(b, &resp) == nil && resp.Error != nil {
-			return fmt.Errorf("reader error %d: %s", resp.Error.Code, resp.Error.Message)
-		}
-		return nil
-	case <-time.After(15 * time.Second):
-		return errors.New("no reply within 15s (daemon offline?)")
+		return b, nil
+	case <-time.After(wait):
+		return nil, fmt.Errorf("no reply within %s (daemon offline?)", wait)
 	}
 }
 
