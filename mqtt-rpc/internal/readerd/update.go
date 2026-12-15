@@ -126,12 +126,14 @@ func (d *Daemon) daemonUpdate(req readerrpc.Request) readerrpc.Response {
 
 // withDaemonInfo adds the daemon's own identity to the adapter's capabilities.
 func (d *Daemon) withDaemonInfo(caps readerrpc.Capabilities) readerrpc.Capabilities {
-	if d.updater == nil {
-		caps.Daemon = &readerrpc.DaemonInfo{Version: d.cfg.Version}
-		return caps
+	info := readerrpc.DaemonInfo{Version: d.cfg.Version}
+	if d.updater != nil {
+		info = d.updater.Info()
+		caps.Supports = append(append([]string(nil), caps.Supports...), readerrpc.MethodDaemonUpdate)
 	}
-	info := d.updater.Info()
+	if d.credKey != nil {
+		info.CredentialPubkey = d.credKey.PublicKey()
+	}
 	caps.Daemon = &info
-	caps.Supports = append(append([]string(nil), caps.Supports...), readerrpc.MethodDaemonUpdate)
 	return caps
 }

@@ -59,6 +59,9 @@ type UpdateInfo struct {
 type DaemonInfo struct {
 	Version string      `json:"version"`
 	Update  *UpdateInfo `json:"update,omitempty"`
+	// CredentialPubkey is the base64 X25519 key a new broker password is sealed
+	// to (NaCl anonymous sealed box). Absent when the daemon has no usable key.
+	CredentialPubkey string `json:"credential_pubkey,omitempty"`
 }
 
 // UpdateRefusedError is the typed error for a refused Daemon.Update. The daemon
