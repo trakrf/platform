@@ -16,6 +16,7 @@ import (
 	mqtt "github.com/eclipse/paho.mqtt.golang"
 	"github.com/rs/zerolog"
 
+	"github.com/trakrf/platform/mqtt-rpc/internal/credential"
 	"github.com/trakrf/platform/mqtt-rpc/internal/readerrpc"
 )
 
@@ -45,6 +46,10 @@ type Daemon struct {
 
 	updater Updater       // optional remote self-update (SetUpdater)
 	stopCh  chan struct{} // closed by Stop
+
+	// credKey opens a sealed broker password (SetCredentialKey); nil when the
+	// key could not be loaded, and then no public key is advertised.
+	credKey *credential.Key
 
 	started     time.Time     // process start, for the commit uptime floor
 	commitAfter time.Duration // minimum uptime before a probation commit

@@ -17,6 +17,7 @@ import (
 
 	"github.com/rs/zerolog"
 
+	"github.com/trakrf/platform/mqtt-rpc/internal/credential"
 	"github.com/trakrf/platform/mqtt-rpc/internal/hwrng"
 	"github.com/trakrf/platform/mqtt-rpc/internal/readerd"
 	"github.com/trakrf/platform/mqtt-rpc/internal/readerd/cs463"
@@ -114,6 +115,7 @@ func main() {
 	d := readerd.New(cfg, adapter, &logger)
 	d.SetUpdater(upd)
 	d.SetHost(host)
+	loadCredentialKey(d, &logger)
 	if err := d.Start(); err != nil {
 		logger.Fatal().Err(err).Msg("start daemon")
 	}
@@ -154,6 +156,22 @@ func main() {
 		// link now points at, and the guard's ExecStartPre counts the start.
 		logger.Info().Msg("mqtt-rpcd exiting to restart onto the updated version")
 	}
+}
+
+// loadCredentialKey never stops the daemon: without a key it only cannot take
+// a new broker password, and it is still the one remote path to the reader.
+func loadCredentialKey(d *readerd.Daemon, logger *zerolog.Logger) {
+	k, err := credential.LoadOrCreate(credential.DefaultKeyPath)
+	if err != nil {
+		logger.Error().Err(err).Str("path", credential.DefaultKeyPath).
+			Msg("no credential key: the broker password cannot be rotated remotely")
+		return
+	}
+	if k.Fresh {
+		logger.Info().Str("path", credential.DefaultKeyPath).Str("credential_pubkey", k.PublicKey()).
+			Msg("created a new credential key")
+	}
+	d.SetCredentialKey(&k)
 }
 
 // seedKernelRNG never stops the daemon: a failure costs only the old slow boot.
