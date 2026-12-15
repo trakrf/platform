@@ -17,7 +17,7 @@ REPO=$(cd "$HERE/../../.." && pwd)
 . "$HERE/testbed.sh"
 
 STEPS="first baseline access address_dhcp dhcp_reserve address_static link setup register output
-cloudserver seed install recover release recover_login ready ctl health rpc gpo_pulse poweroff api factory_restore"
+cloudserver heartbeat seed install recover release recover_login ready ctl health rpc gpo_pulse poweroff api factory_restore"
 usage() { echo "usage: commission.sh <step> <reader> [args]"; echo "steps: $STEPS" | fmt -w 78; exit 2; }
 [ $# -ge 2 ] || usage
 STEP=$1; shift
@@ -300,6 +300,32 @@ step_cloudserver() {   # cloudserver <reader> <place>: the one golden entity the
 then echo "credential on reader: matches"; else echo "credential on reader: MISMATCH"; exit 1; fi' || bad=1
   [ $bad = 0 ] || die "the CloudServer is not as it should be: see the lines above. Do not go on to seed"
   echo "next: seed (it reboots the reader, which a new CloudServer needs)"
+}
+
+step_heartbeat() {   # the vendor app's own MQTT heartbeat, through the client that carries the reads
+  # Its own data format: under the reads format a heartbeat is published as a read with one empty tag.
+  local r verb bad=0 fields=() i=0 f
+  for f in RFIDReaderName:rfidReaderName RFIDReaderInternalSerialNumber:rfidReaderInternalSerialNumber \
+    RFIDReaderSerialNumber:rfidReaderSerialNumber HeartBeatFlag:heartBeatFlag TimeOfHeartBeat:timeOfHeartBeat \
+    TimeStampOfHeartBeat:timeStampOfHeartBeat TimeZone:timeZone; do
+    i=$((i + 1)); fields+=(--data-urlencode "field$i=${f%%:*}" --data-urlencode "label$i=${f#*:}")
+  done
+  api_open
+  verb=add; api listDataFormat | grep -qF "data_format_id=\"$HEARTBEAT_FORMAT_ID\"" && verb=mod
+  r=$(api ${verb}DataFormat --data-urlencode "data_format_id=$HEARTBEAT_FORMAT_ID" --data-urlencode 'desc=Managed by TrakRF' \
+    --data-urlencode format=JSON "${fields[@]}" | ack); echo "${verb}DataFormat: $r"
+  case $r in "<Ack>OK"*) ;; *) bad=1 ;; esac
+  verb=add; api listHeartBeat | grep -qF "heart_beat_id=\"$HEARTBEAT_ID\"" && verb=mod
+  # enableReset does nothing for the MQTT type: only the arping heartbeat resets the network.
+  r=$(api ${verb}HeartBeat --data-urlencode "heart_beat_id=$HEARTBEAT_ID" --data-urlencode type=MQTT \
+    --data-urlencode "interval=$HEARTBEAT_INTERVAL" --data-urlencode address= --data-urlencode "server_id=$SERVER_ID" \
+    --data-urlencode "data_format_id=$HEARTBEAT_FORMAT_ID" --data-urlencode enableReset=false \
+    --data-urlencode resetPort=ethernet --data-urlencode tryBeforeReset=5 --data-urlencode enable=true | ack)
+  echo "${verb}HeartBeat: $r"; case $r in "<Ack>OK"*) ;; *) bad=1 ;; esac
+  api listHeartBeat | sed 's/></>\n</g' | grep -F "heart_beat_id=\"$HEARTBEAT_ID\"" |
+    grep -oE '(data_format_id|enable|interval|server_id|type)="[^"]*"' | tr '\n' ' '; echo
+  api_close
+  [ $bad = 0 ] || die "the heartbeat is not set: see the lines above (it needs the CloudServer from cloudserver)"
 }
 
 wait_api() {   # a healthy /API answers a bogus command with an error; a wedged one answers nothing
