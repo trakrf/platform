@@ -50,11 +50,15 @@ type fakeTester struct {
 	tested []credential.Login
 	err    error
 	block  chan struct{} // when set, TestCredential waits on it
+	during func()        // when set, runs while the test connection is up
 }
 
 func (f *fakeTester) TestCredential(_ context.Context, l credential.Login) error {
 	if f.block != nil {
 		<-f.block
+	}
+	if f.during != nil {
+		f.during()
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()

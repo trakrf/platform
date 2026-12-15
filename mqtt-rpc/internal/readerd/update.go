@@ -117,8 +117,18 @@ func (d *Daemon) daemonUpdate(req readerrpc.Request) readerrpc.Response {
 	if err := json.Unmarshal(req.Params, &p); err != nil {
 		return readerrpc.NewError(req, readerrpc.CodeInvalidParams, "invalid Daemon.Update params: "+err.Error())
 	}
+	// Under changeMu, so a rotation committing at the same moment sees this
+	// update, or this check sees the rotation.
+	d.changeMu.Lock()
+	defer d.changeMu.Unlock()
+	reason := ""
 	if down := d.goingDown(); down != "" {
-		re := &readerrpc.UpdateRefusedError{Reason: "the reader is going down: " + down}
+		reason = "the reader is going down: " + down
+	} else if d.rotationRunning() {
+		reason = "a credential rotation is running"
+	}
+	if reason != "" {
+		re := &readerrpc.UpdateRefusedError{Reason: reason}
 		d.log.Warn().Str("to", p.Version).Str("reason", re.Reason).Msg("update refused")
 		return readerrpc.NewError(req, readerrpc.CodeUpdateRefused, re.Error())
 	}

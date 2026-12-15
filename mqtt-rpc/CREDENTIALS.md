@@ -29,6 +29,9 @@ Daemon.RotateCredential(params={username, sealed_password, request_id?})
   → {rotated: true, username, at}
 ```
 
+A request for the login the reader is already on, such as a retry after a
+lost reply, answers `rotated: false` at once and changes nothing.
+
 Listed in `supports[]` only when the daemon has both its key and a way to save
 the reader's login. **No reader has the second yet**, so this build never
 advertises the method and answers it with "unsupported method".
@@ -58,10 +61,15 @@ When it can run, the daemon:
 The reply is published from a goroutine once the test finishes, so a slow test
 never holds other requests. A rotation never starts while another one runs, the
 last one is unconfirmed, the reader is going down, or a daemon update has not
-settled.
+settled. It checks the last two again after the test, and from then until its
+restart it holds the reader's going-down claim: a reboot, shutdown or
+`Daemon.Update` asked for in that time is refused, as is a `Daemon.Update`
+while the test runs.
 
 Refusals are error `-33004` and leave the reader on its old login. The message
-says why, e.g. `credential rotation refused: test connection failed: …`.
+says why, e.g. `credential rotation refused: test connection failed: …`. A
+failure to save the new login is replied without its detail, which goes to the
+reader's log: the reader's own app can echo what it was sent.
 
 ### After the restart
 

@@ -52,6 +52,8 @@ type Daemon struct {
 	credKey *credential.Key
 	// rot runs Daemon.RotateCredential (SetCredentialRotation); nil disables it.
 	rot *rotation
+	// changeMu serializes starting an update with a rotation committing.
+	changeMu sync.Mutex
 
 	started     time.Time     // process start, for the commit uptime floor
 	commitAfter time.Duration // minimum uptime before a probation commit

@@ -18,13 +18,18 @@ import (
 // restarts onto it. The restarted daemon confirms it by answering an rpc, or
 // puts the old login back (credprobation.go). See CREDENTIALS.md.
 
+// rotationClaim owns the going-down claim from the moment a rotation commits
+// until its restart, so no reboot, shutdown or update starts in between.
+const rotationClaim = "credential-rotation"
+
 // rotateTestTimeout bounds the test connection: connect, subscribe, and a
 // message there and back.
 const rotateTestTimeout = 15 * time.Second
 
 // CredentialWriter saves the reader's broker login where both the reader's own
 // app and the daemon read it. It must replace the login atomically: after an
-// error, the old one is still in place.
+// error, the old one is still in place. Its errors must never contain the
+// password; they are logged, never replied.
 type CredentialWriter interface {
 	WriteCredential(credential.Login) error
 }
@@ -99,16 +104,21 @@ func (d *Daemon) rotateCredential(ctx context.Context, req readerrpc.Request) re
 	}
 	log := d.log.With().Str("username", p.Username).Str("request_id", p.RequestID).Logger()
 
-	if reason := d.rotationBlocked(); reason != "" {
-		log.Warn().Str("reason", reason).Msg("credential rotation refused")
-		return refuseRotation(req, reason)
-	}
 	password, err := d.credKey.Open(p.SealedPassword)
 	if err != nil || len(password) == 0 {
 		log.Warn().Msg("credential rotation refused: the sealed password does not open with this reader's key")
 		return refuseRotation(req, "the sealed password does not open with this reader's key; fetch daemon.credential_pubkey again")
 	}
 	next := credential.Login{Username: p.Username, Password: string(password)}
+	if next == d.currentLogin() {
+		// A retry after a lost reply, or a replay: the work is already done.
+		log.Info().Msg("credential rotation: already on this login; nothing to do")
+		return d.result(req, readerrpc.RotateCredentialResult{Rotated: false, Username: next.Username, At: d.now().UTC().Format(time.RFC3339)})
+	}
+	if reason := d.rotationBlocked(); reason != "" {
+		log.Warn().Str("reason", reason).Msg("credential rotation refused")
+		return refuseRotation(req, reason)
+	}
 
 	testCtx, cancel := context.WithTimeout(ctx, rotateTestTimeout)
 	err = d.rot.tester.TestCredential(testCtx, next)
@@ -116,6 +126,13 @@ func (d *Daemon) rotateCredential(ctx context.Context, req readerrpc.Request) re
 	if err != nil {
 		log.Warn().Err(err).Msg("credential rotation refused: the new login failed its test")
 		return refuseRotation(req, "test connection failed: "+err.Error())
+	}
+
+	// The test took a while: anything that started meanwhile wins. From here
+	// to the restart the rotation holds the reader.
+	if reason := d.commitRotation(); reason != "" {
+		log.Warn().Str("reason", reason).Msg("credential rotation refused")
+		return refuseRotation(req, reason)
 	}
 
 	at := d.now().UTC()
@@ -127,6 +144,7 @@ func (d *Daemon) rotateCredential(ctx context.Context, req readerrpc.Request) re
 		err = nil
 	}
 	if err != nil {
+		d.AbortGoingDown(rotationClaim)
 		log.Error().Err(err).Msg("credential rotation refused: could not keep the old login aside")
 		return refuseRotation(req, "could not keep the old login aside: "+err.Error())
 	}
@@ -134,8 +152,9 @@ func (d *Daemon) rotateCredential(ctx context.Context, req readerrpc.Request) re
 		if cerr := d.rot.store.ClearPending(); cerr != nil {
 			log.Error().Err(cerr).Msg("clear pending rotation failed")
 		}
+		d.AbortGoingDown(rotationClaim)
 		log.Error().Err(err).Msg("credential rotation refused: could not save the new login")
-		return refuseRotation(req, "could not save the new login: "+err.Error())
+		return refuseRotation(req, "could not save the new login; see the reader's log")
 	}
 
 	stamp := at.Format(time.RFC3339)
@@ -161,6 +180,29 @@ func (d *Daemon) rotationBlocked() string {
 		return "the last rotation, to " + p.To + ", is not confirmed yet"
 	}
 	return ""
+}
+
+// commitRotation takes the going-down claim for the rotation, unless a reboot,
+// shutdown or update got there first; it names why not, or returns "". It
+// runs under changeMu, as Daemon.Update's own check does, so the two cannot
+// both go ahead.
+func (d *Daemon) commitRotation() string {
+	d.changeMu.Lock()
+	defer d.changeMu.Unlock()
+	if held, ok := d.claimGoingDown(rotationClaim); !ok {
+		return "the reader is going down: " + held
+	}
+	if d.updater != nil && (d.updater.OnProbation() || d.updateUnderWay() != "") {
+		d.AbortGoingDown(rotationClaim)
+		return "a daemon update has not settled yet"
+	}
+	return ""
+}
+
+// rotationRunning reports a rotation testing a login, or committed and
+// waiting for its restart.
+func (d *Daemon) rotationRunning() bool {
+	return d.rot != nil && d.rot.busy.Load()
 }
 
 // currentLogin is the login the daemon connected with.
