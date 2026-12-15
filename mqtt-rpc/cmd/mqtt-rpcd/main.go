@@ -180,6 +180,10 @@ func loadCredentialKey(d *readerd.Daemon, logger *zerolog.Logger) {
 		logger.Info().Str("path", credential.DefaultKeyPath).Str("credential_pubkey", k.PublicKey()).
 			Msg("created a new credential key")
 	}
+	// Every start: an operator records the key from here, over SSH.
+	if err := k.SavePublic(credential.DefaultPublicKeyPath); err != nil && !errors.Is(err, credential.ErrNotDurable) {
+		logger.Warn().Err(err).Str("path", credential.DefaultPublicKeyPath).Msg("could not write the credential public key")
+	}
 	d.SetCredentialKey(&k)
 }
 
