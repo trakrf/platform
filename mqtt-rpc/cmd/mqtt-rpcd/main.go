@@ -162,6 +162,11 @@ func main() {
 // a new broker password, and it is still the one remote path to the reader.
 func loadCredentialKey(d *readerd.Daemon, logger *zerolog.Logger) {
 	k, err := credential.LoadOrCreate(credential.DefaultKeyPath)
+	if errors.Is(err, credential.ErrNotDurable) {
+		// The key is in place and usable; a power cut could still lose it.
+		logger.Warn().Err(err).Str("path", credential.DefaultKeyPath).Msg("credential key saved, but its directory sync failed")
+		err = nil
+	}
 	if err != nil {
 		logger.Error().Err(err).Str("path", credential.DefaultKeyPath).
 			Msg("no credential key: the broker password cannot be rotated remotely")

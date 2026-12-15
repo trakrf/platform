@@ -3,6 +3,7 @@ package credential
 import (
 	"crypto/rand"
 	"encoding/base64"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -158,4 +159,24 @@ func decodeKey(t *testing.T, b64 string) *[32]byte {
 	var k [32]byte
 	copy(k[:], raw)
 	return &k
+}
+
+// After the rename the new key is in place: a failed directory sync must not
+// throw it away, nor hide that it is new.
+func TestLoadOrCreate_KeepsANewKeyWhenTheDirectorySyncFails(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "credential", "key")
+	real := syncDir
+	syncDir = func(string) error { return errors.New("input/output error") }
+	t.Cleanup(func() { syncDir = real })
+
+	k, err := LoadOrCreate(path)
+	require.ErrorIs(t, err, ErrNotDurable)
+	assert.Contains(t, err.Error(), "credential:")
+	assert.True(t, k.Fresh, "the key is new")
+	require.Len(t, k.PublicKey(), base64.StdEncoding.EncodedLen(32))
+
+	syncDir = real
+	again, err := LoadOrCreate(path)
+	require.NoError(t, err)
+	assert.Equal(t, k.PublicKey(), again.PublicKey(), "the key returned is the one on disk")
 }

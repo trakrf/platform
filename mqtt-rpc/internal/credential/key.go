@@ -58,10 +58,14 @@ func LoadOrCreate(path string) (Key, error) {
 	if err != nil {
 		return Key{}, fmt.Errorf("credential: generate key: %w", err)
 	}
+	k := Key{public: *pub, private: *priv, Fresh: true}
 	if err := writeKey(path, priv[:]); err != nil {
+		if errors.Is(err, ErrNotDurable) {
+			return k, err // the key is in place; only its durability is in doubt
+		}
 		return Key{}, err
 	}
-	return Key{public: *pub, private: *priv, Fresh: true}, nil
+	return k, nil
 }
 
 // PublicKey is the base64 public key the cloud seals to.
@@ -129,6 +133,20 @@ func writeKey(path string, priv []byte) error {
 	if err := os.Rename(tmp.Name(), path); err != nil {
 		return fmt.Errorf("credential: replace key: %w", err)
 	}
+	if err := syncDir(dir); err != nil {
+		return fmt.Errorf("credential: sync key dir: %w: %w", ErrNotDurable, err)
+	}
+	return nil
+}
+
+// ErrNotDurable marks a write that is in place but whose directory sync
+// failed: a power cut could still undo it. The caller keeps what it wrote and
+// logs a warning.
+var ErrNotDurable = errors.New("written, but not yet durable")
+
+// syncDir fsyncs a directory, so a rename in it survives a power cut. A
+// variable so tests can fail it.
+var syncDir = func(dir string) error {
 	d, err := os.Open(dir)
 	if err != nil {
 		return err
