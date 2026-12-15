@@ -442,8 +442,8 @@ EOF
   xdg=$(umask 077; mktemp -d)   # mosquitto_sub reads its options file, so the credential stays out of argv
   { printf -- '-u %s\n-P %s\n' "$(secret_get BROKER_USER)" "$(secret_get BROKER_PASS)"
     [ "$BROKER_TLS" = true ] && printf -- '--cafile %s\n' "$BROKER_CA"; } > "$xdg/mosquitto_sub"
-  n=$(XDG_CONFIG_HOME=$xdg mosquitto_sub -h "$BROKER_HOST" -p "$BROKER_PORT" -t "$topic" -t "$topic/reads" -W 20 2> "$xdg/err" | tee "$xdg/reads" | wc -l)
-  echo "reads on the broker in 20 s: $n   antenna ports: $(grep -oE '"antennaPort":"?[0-9]+' "$xdg/reads" | sort | uniq -c | tr -s ' \n' ' ')"
+  n=$(XDG_CONFIG_HOME=$xdg mosquitto_sub -h "$BROKER_HOST" -p "$BROKER_PORT" -t "$topic" -t "$topic/reads" -W 20 2> "$xdg/err" | tee "$xdg/reads" | grep -vc heartBeatFlag)   # the heartbeat shares the reads topic and is not a read
+  echo "reads on the broker in 20 s: $n   heartbeats: $(grep -c heartBeatFlag "$xdg/reads") (one every $HEARTBEAT_INTERVAL s)   antenna ports: $(grep -oE '"antennaPort":"?[0-9]+' "$xdg/reads" | sort | uniq -c | tr -s ' \n' ' ')"
   # A zero with an error beside it is the check failing to reach the broker, not a silent reader.
   if grep -v 'Timed out' "$xdg/err" | grep -q .; then echo "BROKER CHECK FAILED: $(grep -v 'Timed out' "$xdg/err" | head -2 | tr '\n' ' ')"; fi
   rm -rf "$xdg"
