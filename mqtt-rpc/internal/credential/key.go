@@ -24,6 +24,10 @@ import (
 // daemon's other state under /opt/trakrf.
 const DefaultKeyPath = "/opt/trakrf/credential/key"
 
+// DefaultPublicKeyPath holds the public half, base64, rewritten on every
+// start, so an operator can read it over SSH rather than over the broker.
+const DefaultPublicKeyPath = "/opt/trakrf/credential/key.pub"
+
 const keySize = 32
 
 // Key is the daemon's keypair for sealed credentials.
@@ -59,7 +63,7 @@ func LoadOrCreate(path string) (Key, error) {
 		return Key{}, fmt.Errorf("credential: generate key: %w", err)
 	}
 	k := Key{public: *pub, private: *priv, Fresh: true}
-	if err := writeFile(path, priv[:]); err != nil {
+	if err := writeFile(path, priv[:], 0o600); err != nil {
 		if errors.Is(err, ErrNotDurable) {
 			return k, err // the key is in place; only its durability is in doubt
 		}
@@ -70,6 +74,12 @@ func LoadOrCreate(path string) (Key, error) {
 
 // PublicKey is the base64 public key the cloud seals to.
 func (k Key) PublicKey() string { return base64.StdEncoding.EncodeToString(k.public[:]) }
+
+// SavePublic writes the public key, base64 and a newline, to path (mode 0644),
+// for an operator to read over SSH and record.
+func (k Key) SavePublic(path string) error {
+	return writeFile(path, []byte(k.PublicKey()+"\n"), 0o644)
+}
 
 // Open returns the plaintext of a base64 sealed box addressed to this key.
 func (k Key) Open(sealed string) ([]byte, error) {
@@ -103,9 +113,9 @@ func Seal(publicKey string, plaintext []byte) (string, error) {
 	return base64.StdEncoding.EncodeToString(out), nil
 }
 
-// writeFile replaces path atomically with data, mode 0600: a temp file in the
+// writeFile replaces path atomically with data at mode: a temp file in the
 // same directory, fsynced, renamed over, then the directory fsynced.
-func writeFile(path string, data []byte) error {
+func writeFile(path string, data []byte, mode os.FileMode) error {
 	dir := filepath.Dir(path)
 	name := filepath.Base(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -116,7 +126,7 @@ func writeFile(path string, data []byte) error {
 		return fmt.Errorf("credential: write %s: %w", name, err)
 	}
 	defer os.Remove(tmp.Name()) // no-op after the rename
-	if err := tmp.Chmod(0o600); err != nil {
+	if err := tmp.Chmod(mode); err != nil {
 		_ = tmp.Close()
 		return fmt.Errorf("credential: write %s: %w", name, err)
 	}

@@ -93,5 +93,5 @@ func (s Store) write(name string, v any) error {
 	if err != nil {
 		return err
 	}
-	return writeFile(filepath.Join(s.Dir, name), b)
+	return writeFile(filepath.Join(s.Dir, name), b, 0o600)
 }

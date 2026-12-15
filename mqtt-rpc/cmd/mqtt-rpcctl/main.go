@@ -9,7 +9,7 @@
 //	mqtt-rpcctl status -base TOPIC [-watch] [-ca FILE]
 //	mqtt-rpcctl reboot   -base TOPIC -yes [-by WHO] [-ca FILE]
 //	mqtt-rpcctl shutdown -base TOPIC -yes [-by WHO] [-ca FILE]
-//	mqtt-rpcctl rotate-credential -base TOPIC -username U [-request-id ID] [-ca FILE] < password
+//	mqtt-rpcctl rotate-credential -base TOPIC -username U -known-keys FILE|-expect-key KEY [-request-id ID] [-ca FILE] < password
 //
 // reboot and shutdown are clean (sync, then systemd), and both take the reader
 // offline: a shutdown needs someone on site to power-cycle it back. -by goes to
@@ -178,6 +178,16 @@ func rpcWithin(base, caFile, method string, params json.RawMessage, wait time.Du
 
 // ask sends one request to <base>/rpc and returns the reply frame.
 func ask(base, caFile, method string, params json.RawMessage, wait time.Duration) ([]byte, error) {
+	all, err := askAll(base, caFile, method, params, wait, 0)
+	if err != nil {
+		return nil, err
+	}
+	return all[0], nil
+}
+
+// askAll is ask, but keeps listening for linger after the first reply and
+// returns every reply to the one request.
+func askAll(base, caFile, method string, params json.RawMessage, wait, linger time.Duration) ([][]byte, error) {
 	nonce := make([]byte, 6)
 	_, _ = rand.Read(nonce)
 	replyTopic := "trakrf-cli/" + hex.EncodeToString(nonce) + "/reply"
@@ -188,19 +198,34 @@ func ask(base, caFile, method string, params json.RawMessage, wait time.Duration
 	}
 	defer c.Disconnect(250)
 
-	got := make(chan []byte, 1)
-	if tok := c.Subscribe(replyTopic, 1, func(_ mqtt.Client, m mqtt.Message) { got <- m.Payload() }); !tok.WaitTimeout(10*time.Second) || tok.Error() != nil {
+	got := make(chan []byte, 16)
+	if tok := c.Subscribe(replyTopic, 1, func(_ mqtt.Client, m mqtt.Message) {
+		select {
+		case got <- m.Payload():
+		default:
+		}
+	}); !tok.WaitTimeout(10*time.Second) || tok.Error() != nil {
 		return nil, fmt.Errorf("subscribe: %v", tok.Error())
 	}
 	req, _ := json.Marshal(readerrpc.Request{ID: 1, Src: replyTopic, Method: method, Params: params})
 	if tok := c.Publish(readerrpc.RPCTopic(base), 1, false, req); !tok.WaitTimeout(10*time.Second) || tok.Error() != nil {
 		return nil, fmt.Errorf("publish: %v", tok.Error())
 	}
+	var all [][]byte
 	select {
 	case b := <-got:
-		return b, nil
+		all = append(all, b)
 	case <-time.After(wait):
 		return nil, fmt.Errorf("no reply within %s (daemon offline?)", wait)
+	}
+	deadline := time.After(linger)
+	for {
+		select {
+		case b := <-got:
+			all = append(all, b)
+		case <-deadline:
+			return all, nil
+		}
 	}
 }
 

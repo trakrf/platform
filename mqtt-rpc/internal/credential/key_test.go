@@ -180,3 +180,24 @@ func TestLoadOrCreate_KeepsANewKeyWhenTheDirectorySyncFails(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, k.PublicKey(), again.PublicKey(), "the key returned is the one on disk")
 }
+
+// key.pub lets an operator read the public key over SSH, a path that is not
+// the broker, without the private key leaving the reader.
+func TestSavePublic_WritesTheBase64PublicKey(t *testing.T) {
+	dir := t.TempDir()
+	k, err := LoadOrCreate(filepath.Join(dir, "key"))
+	require.NoError(t, err)
+
+	pubPath := filepath.Join(dir, "key.pub")
+	require.NoError(t, k.SavePublic(pubPath))
+
+	b, err := os.ReadFile(pubPath)
+	require.NoError(t, err)
+	assert.Equal(t, k.PublicKey()+"\n", string(b))
+	info, err := os.Stat(pubPath)
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o644), info.Mode().Perm())
+	priv, err := os.Stat(filepath.Join(dir, "key"))
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o600), priv.Mode().Perm(), "the private key stays private")
+}

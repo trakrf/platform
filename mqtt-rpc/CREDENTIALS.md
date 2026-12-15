@@ -21,6 +21,8 @@ holding the shared broker login can subscribe to every reader's `rpc` topic.
 - A missing or unusable key file is replaced with a new key, logged as
   `created a new credential key`. Fetch the public key again before sealing: a
   password sealed to the old key no longer opens.
+- On every start the daemon also writes the public key, base64, to
+  `/opt/trakrf/credential/key.pub`, so it can be read over SSH.
 
 ## `Daemon.RotateCredential`
 
@@ -107,13 +109,37 @@ cloud are dropped.
 
 ## From the command line
 
+### Record the reader's key first
+
+The key the reader advertises comes over the broker. While a login that may
+publish anywhere still exists, its holder could answer first with their own
+key and read the new password. So the sender seals only to a key recorded for
+the reader beforehand, read over SSH:
+
 ```sh
-MQTT_URL=mqtts://user:pass@broker:8883 \
-  mqtt-rpcctl rotate-credential -base trakrf.id/cs463-212 -username cs463-212-b < new-password
+echo "trakrf.id/cs463-212 $(ssh root@cs463-212 cat /opt/trakrf/credential/key.pub)" >> known-keys
 ```
 
-It fetches the reader's public key, seals the first line of stdin to it and
-waits up to 30 s for the reply. The password is never taken as a flag.
+The file holds one `<base topic> <public key>` per line; blank lines and `#`
+comments are skipped, and a base listed with two different keys is refused. A
+reader whose key really changed (its key file was lost) is recorded again the
+same way, never from what it reports over MQTT.
+
+### Rotate
+
+```sh
+MQTT_URL=mqtts://user:pass@broker:8883 \
+  mqtt-rpcctl rotate-credential -base trakrf.id/cs463-212 -username cs463-212-b \
+    -known-keys known-keys < new-password
+```
+
+`-expect-key KEY` takes one reader's recorded key instead of `-known-keys`;
+one of the two is required. The command asks the reader for its key and keeps
+listening 2 s after the first answer. It refuses, sending nothing, when the
+key differs from the recorded one or when two different keys answer: the real
+daemon always answers, so a forged answer shows up as a second key. Then it
+seals the first line of stdin to the key and waits up to 30 s for the reply.
+The password is never taken as a flag.
 
 ## Integration test
 
@@ -127,9 +153,10 @@ docker network create mqttrpc-it
 docker run -d --name mqttrpc-it-broker --network mqttrpc-it \
   -v "$PWD/internal/readerd/testdata/mosquitto:/mosquitto/config:ro" eclipse-mosquitto:2
 docker run --rm --network mqttrpc-it -e MQTTRPC_IT_BROKER=mqtt://mqttrpc-it-broker:1883 \
-  -v "$PWD:/src" -w /src golang:1.26 go test -run Integration ./internal/readerd/
+  -v "$PWD:/src" -w /src golang:1.26 go test -run Integration ./internal/readerd/ ./cmd/mqtt-rpcctl/
 ```
 
 It rotates `it-a` to `it-b` and confirms it after the restart, then refuses
 `it-c`, which cannot read its `rpc` topic, and checks the reader stays on
-`it-b`.
+`it-b`. It also has a forger answer GetCapabilities ahead of the daemon, and
+checks `rotate-credential` sees two keys and refuses.
