@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -148,6 +149,31 @@ func TestRotate_SuccessTestsSavesAndRestartsOntoTheNewLogin(t *testing.T) {
 
 	assert.Equal(t, 1, r.restarted())
 	assert.Equal(t, []time.Duration{DefaultPowerDelay}, r.delays, "the restart waits for the reply to go out")
+}
+
+// notDurableStore saves the pending rotation, then reports that the directory
+// sync failed, as a flaky flash can.
+type notDurableStore struct{ credential.Store }
+
+func (s notDurableStore) SetPending(p credential.Pending) error {
+	if err := s.Store.SetPending(p); err != nil {
+		return err
+	}
+	return fmt.Errorf("credential: sync previous dir: %w: input/output error", credential.ErrNotDurable)
+}
+
+// The old login is saved aside even when its directory sync fails, so the
+// rotation goes on, with a warning, rather than leave it behind refused.
+func TestRotate_GoesOnWhenOnlyTheDirectorySyncFails(t *testing.T) {
+	r := newRotationRig(t)
+	r.d.rot.store = notDurableStore{r.store}
+
+	resp := r.rotate(t, r.request(t, "cs463-212-b", newPass))
+
+	require.Nil(t, resp.Error)
+	assert.Equal(t, []credential.Login{{Username: "cs463-212-b", Password: newPass}}, r.writer.written())
+	assert.Equal(t, 1, r.restarted())
+	assert.Contains(t, r.logs.String(), "not yet durable")
 }
 
 func TestRotate_RefusedWhenTheTestFails(t *testing.T) {

@@ -50,7 +50,8 @@ When it can run, the daemon:
    It never publishes to `reads` or `status`.
 3. **Saves** the old login aside in `/opt/trakrf/credential/previous` (mode
    0600; it holds the old password), then the new login where the reader reads
-   it.
+   it. If only the directory sync after saving `previous` fails, the file is in
+   place: the daemon logs a warning and goes on.
 4. **Replies**, then restarts onto the new login 2 s later. The restart drives
    every output off, as a daemon update does.
 
@@ -85,9 +86,16 @@ never logged, replied or put on the status document.
 
 The test and the probation prove only what the reader can check alone: read
 `<base>/rpc`, and write and read under `<base>/`. The daemon's update self-test
-already assumes a login may publish to its own `rpc` topic. Neither proves the
-login may publish replies to the callers' topics (`trakrf-cloud/…`,
-`trakrf-cli/…`): the broker's ACL must grant that to every reader login.
+already assumes a login may publish to its own `rpc` topic.
+
+Today the daemon publishes each reply to the caller's topic (`trakrf-cloud/…`,
+`trakrf-cli/…`), which neither check covers. Reader logins are not to get
+write there: one reader could then forge replies to RPCs sent to another. The
+plan is to move reply topics under the reader's own subtree
+(`<base>/rpc/reply/…`), with the daemon refusing a reply topic outside its
+base; the test then covers replies too. Until then, a login without write on
+the callers' topics passes the test and is confirmed, yet its replies to the
+cloud are dropped.
 
 ## From the command line
 

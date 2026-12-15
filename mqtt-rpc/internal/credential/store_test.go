@@ -1,6 +1,7 @@
 package credential
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -78,4 +79,21 @@ func TestStore_LastRotation(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, got)
 	assert.Equal(t, readerrpc.CredentialInfo{Username: "b", State: "rolled_back", At: "2026-12-15T14:00:00Z", Error: "no connection"}, *got)
+}
+
+func TestStore_SetPendingKeepsTheFileWhenTheDirectorySyncFails(t *testing.T) {
+	s := Store{Dir: t.TempDir()}
+	real := syncDir
+	syncDir = func(string) error { return errors.New("input/output error") }
+	t.Cleanup(func() { syncDir = real })
+
+	p := Pending{From: Login{Username: "old", Password: "old-pass"}, To: "new", At: time.Date(2026, 12, 15, 18, 0, 0, 0, time.UTC)}
+	err := s.SetPending(p)
+	require.ErrorIs(t, err, ErrNotDurable)
+	assert.Contains(t, err.Error(), "previous")
+
+	got, err := s.Pending()
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	assert.Equal(t, p.From, got.From)
 }

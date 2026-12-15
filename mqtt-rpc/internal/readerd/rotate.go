@@ -3,6 +3,7 @@ package readerd
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/url"
 	"sync/atomic"
 	"time"
@@ -34,10 +35,19 @@ type CredentialTester interface {
 	TestCredential(ctx context.Context, l credential.Login) error
 }
 
+// credentialStore is credential.Store; an interface so tests can fail it.
+type credentialStore interface {
+	Pending() (*credential.Pending, error)
+	SetPending(credential.Pending) error
+	ClearPending() error
+	Last() (*readerrpc.CredentialInfo, error)
+	SetLast(readerrpc.CredentialInfo) error
+}
+
 type rotation struct {
 	writer  CredentialWriter
 	tester  CredentialTester
-	store   credential.Store
+	store   credentialStore
 	restart func()
 	busy    atomic.Bool
 }
@@ -110,7 +120,13 @@ func (d *Daemon) rotateCredential(ctx context.Context, req readerrpc.Request) re
 
 	at := d.now().UTC()
 	pending := credential.Pending{From: d.currentLogin(), To: next.Username, At: at}
-	if err := d.rot.store.SetPending(pending); err != nil {
+	err = d.rot.store.SetPending(pending)
+	if errors.Is(err, credential.ErrNotDurable) {
+		// Saved; only a power cut in the next moments could lose it.
+		log.Warn().Err(err).Msg("old login kept aside, but its directory sync failed")
+		err = nil
+	}
+	if err != nil {
 		log.Error().Err(err).Msg("credential rotation refused: could not keep the old login aside")
 		return refuseRotation(req, "could not keep the old login aside: "+err.Error())
 	}
