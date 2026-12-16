@@ -43,8 +43,7 @@ func seedScanNoLocation(t *testing.T, pool *pgxpool.Pool, orgID, assetID int, ts
 // dwellBase returns a minute-aligned instant two hours in the past. Alignment
 // keeps each seeded scan in its own 1-minute CAGG bucket, which is the
 // resolution at which a location change is observable at all. Two hours ago
-// (rather than an arbitrarily old timestamp) stays clear of the 365-day
-// asset_scans retention policy that reaps stale-stamped test rows.
+// keeps the seeded scans recent, as a real asset's are.
 func dwellBase() time.Time {
 	return time.Now().UTC().Truncate(time.Minute).Add(-2 * time.Hour)
 }
