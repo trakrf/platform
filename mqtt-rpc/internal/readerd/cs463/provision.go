@@ -1,8 +1,9 @@
 package cs463
 
 // Reconcile orchestration: verify the pre-created CloudServer + Operation Profile
-// exist, then converge the four owned entities (Data Format, Trigger, Resultant
-// Action, Event) to their golden definitions. List-then-add-or-mod, idempotent.
+// exist, then converge the owned entities to their golden definitions: the read
+// chain (Data Format, Trigger, Resultant Action, Event), and separately the
+// heartbeat's format and the heartbeat. List-then-add-or-mod, idempotent.
 // Operates on the entityOps seam so it is tested without an HTTP round-trip.
 
 import (
@@ -53,12 +54,15 @@ type entityOps interface {
 	ModResultantAction(ctx context.Context, session string, p url.Values) error
 	AddEvent(ctx context.Context, session string, p url.Values) error
 	ModEvent(ctx context.Context, session string, p url.Values) error
+	ListHeartBeat(ctx context.Context, session string) (map[string]EntityRow, error)
+	AddHeartBeat(ctx context.Context, session string, p url.Values) error
+	ModHeartBeat(ctx context.Context, session string, p url.Values) error
 }
 
 var _ entityOps = (*Client)(nil)
 
 // entitySpec binds one golden entity's read/drift/write closures so reconcile can
-// treat all four uniformly.
+// treat them all uniformly.
 type entitySpec struct {
 	name   string
 	list   func(ctx context.Context, session string) (map[string]EntityRow, error)
@@ -68,7 +72,7 @@ type entitySpec struct {
 	mod    func(ctx context.Context, session string, p url.Values) error
 }
 
-// specsFor builds the ordered entity specs: dependencies (format, trigger) before
+// specsFor builds the ordered read-chain specs: dependencies (format, trigger) before
 // dependents (action references server+format, event references profile+trigger+action).
 func specsFor(r entityOps, antennaCount int) []entitySpec {
 	return []entitySpec{
@@ -93,6 +97,22 @@ func specsFor(r entityOps, antennaCount int) []entitySpec {
 	}
 }
 
+// heartbeatSpecs is the heartbeat pair, format before the heartbeat that names it.
+// It is kept out of specsFor so a reader that refuses the heartbeat still gets its
+// read chain (see Adapter.Reconcile).
+func heartbeatSpecs(r entityOps) []entitySpec {
+	return []entitySpec{
+		{
+			name: NameHeartbeatFormat, list: r.ListDataFormat, drift: heartbeatFormatDrift,
+			params: goldenHeartbeatFormatParams, add: r.AddDataFormat, mod: r.ModDataFormat,
+		},
+		{
+			name: NameHeartbeat, list: r.ListHeartBeat, drift: heartbeatDrift,
+			params: goldenHeartbeatParams, add: r.AddHeartBeat, mod: r.ModHeartBeat,
+		},
+	}
+}
+
 // verifyServer fails (loudly) if the hand-crafted CloudServer the golden chain
 // references is absent. The server is the one prereq the daemon cannot create (it
 // needs the broker secret + TLS cert). The Operation Profile, by contrast, IS created
@@ -113,12 +133,21 @@ func verifyServer(ctx context.Context, session string, r entityOps) error {
 	return nil
 }
 
-// reconcileGolden converges the four owned entities to golden: absent -> add,
-// drifted -> mod, matching -> no-op. Returns whether anything was written, so the
-// caller re-arms the event only when a change occurred. Aborts on first error
-// (partial-failure policy: surfaced loudly, bench-revisitable).
+// reconcileGolden converges the four read-chain entities to golden: absent -> add,
+// drifted -> mod, matching -> no-op. Returns whether anything was written (the
+// caller re-arms the event either way). Aborts on first error (partial-failure
+// policy: surfaced loudly, bench-revisitable).
 func reconcileGolden(ctx context.Context, session string, r entityOps, antennaCount int) (changed bool, err error) {
-	for _, s := range specsFor(r, antennaCount) {
+	return reconcileSpecs(ctx, session, specsFor(r, antennaCount))
+}
+
+// reconcileHeartbeat does the same for the heartbeat's format and the heartbeat.
+func reconcileHeartbeat(ctx context.Context, session string, r entityOps) (changed bool, err error) {
+	return reconcileSpecs(ctx, session, heartbeatSpecs(r))
+}
+
+func reconcileSpecs(ctx context.Context, session string, specs []entitySpec) (changed bool, err error) {
+	for _, s := range specs {
 		rows, err := s.list(ctx, session)
 		if err != nil {
 			return changed, fmt.Errorf("cs463: reconcile %s list: %w", s.name, err)
