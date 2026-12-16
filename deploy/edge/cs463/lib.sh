@@ -18,6 +18,8 @@ load_settings() {
   : "${DHCP_RELOAD:=sudo nmcli con up br-demo}"
   : "${BACKUP_DIR:=$HOME/reader-backups}" "${SECRETS_FILE:=$HOME/.config/trakrf/reader-secrets.env}"
   : "${SERVER_ID:=TrakRF mqtt-rpc MQTT Server}" "${EVENT_ID:=TrakRF mqtt-rpc Event}"   # the daemon's own names
+  : "${HEARTBEAT_ID:=TrakRF mqtt-rpc Heartbeat}" "${HEARTBEAT_FORMAT_ID:=TrakRF mqtt-rpc Heartbeat Format}"
+  : "${HEARTBEAT_INTERVAL:=30}"   # seconds; the vendor app refuses less than 30
   : "${OPERATOR_DESC:=Site operator (network and RFID settings)}"
   [ -n "${OUTPUT_METADATA:-}" ] || OUTPUT_METADATA='{"mode":"presence","age_out_seconds":2}'
   # Vendor permission maps (name=level) for the two accounts `setup` creates.

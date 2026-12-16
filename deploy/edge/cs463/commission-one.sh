@@ -19,7 +19,7 @@ FROM=${FROM:-first}
 cd "$(dirname "$0")"
 FACTORY_IP=${FACTORY_IP:-192.168.25.160}   # from the environment only; commission.env is not read here
 
-STEPS=(first link setup register cloudserver seed install recover ready release health rpc poweroff)
+STEPS=(first link setup register cloudserver heartbeat seed install recover ready release health rpc poweroff)
 [[ " ${STEPS[*]} " == *" $FROM "* ]] || { echo "FROM must be one of: ${STEPS[*]}"; exit 1; }
 
 pause() { read -rp ">>> $1 Press Enter to continue (Ctrl-C to stop). " || { echo; echo "stopped: no answer"; exit 1; }; }
