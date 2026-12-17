@@ -79,6 +79,12 @@ In detail:
    explicit rule for all of the org's topics. Devices move one at a time, then
    the old login is deleted.
 
+8. **A login belongs to one environment.** Each environment's broker has its
+   own password file, holding only its own logins. The org rule grants any
+   login its slug, whichever environment the login was made for, and the same
+   slug can belong to different orgs in preview and prod. With a shared
+   password file, a preview org's login would open that slug on prod.
+
 ## Alternatives
 
 - **Requiring a login per device from the start.** Nothing here prevents
