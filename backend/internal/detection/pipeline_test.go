@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/trakrf/platform/backend/internal/errtrack/errtracktest"
 	"github.com/trakrf/platform/backend/internal/storage"
 )
 
@@ -191,4 +192,16 @@ func counterValue(t *testing.T, c prometheus.Counter) float64 {
 	var m dto.Metric
 	require.NoError(t, c.Write(&m))
 	return m.GetCounter().GetValue()
+}
+
+func TestRun_StagePanicIsReportedToSentry(t *testing.T) {
+	sent := errtracktest.Record(t)
+	log := zerolog.Nop()
+	r := NewPipeline(&log, &fakeStage{name: "panic_report_stage", panics: true}).Begin()
+
+	require.NoError(t, r.Detect(context.Background(), &fakeTx{}, storage.DetectInput{}))
+
+	require.Len(t, sent.Events(), 1)
+	assert.Equal(t, "detection.stage", sent.Events()[0].Tags["site"])
+	assert.Equal(t, "panic_report_stage", sent.Events()[0].Tags["stage"])
 }
