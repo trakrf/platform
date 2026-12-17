@@ -187,6 +187,22 @@ func TestLogout_AckParse(t *testing.T) {
 	}
 }
 
+func TestLogout_SentWhenCallerContextHasEnded(t *testing.T) {
+	// Callers log out on their way out, often because their deadline just passed.
+	// The session must still be released, or the next login comes back busy.
+	f := newFakeReader()
+	defer f.close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := f.client().Logout(ctx, "abc123"); err != nil {
+		t.Fatalf("Logout on an ended context: %v", err)
+	}
+	if !f.loggedOut {
+		t.Fatalf("logout must reach the reader even when the caller's context has ended")
+	}
+}
+
 // loginServletFake serves a form-login /Login (302 + Set-Cookie JSESSIONID) and a
 // /OperationProfileDetail handler that records whether the JSESSIONID cookie was
 // presented, proving the cookie jar carries the session across requests.

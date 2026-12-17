@@ -137,17 +137,18 @@ starts, again after every outage, and every 5 min while one keeps failing. See
 | Data Format (heartbeat) | `TrakRF mqtt-rpc Heartbeat Format` | Yes — seven reader/heartbeat fields, no tag list |
 | Heartbeat | `TrakRF mqtt-rpc Heartbeat` | Yes — MQTT through the golden server, in its own format, enabled, every 30 s |
 
-The heartbeat pair is reconciled after the read chain and the event re-arm, in the same
-session, and a reader commissioned with the `heartbeat` step is adopted without a write.
+The heartbeat pair is its own step, run after the reconcile (read chain and event
+re-arm) has succeeded, in its own session and on its own deadline. A reader
+commissioned with the `heartbeat` step is adopted without a write.
 The interval is held at 30 s (the vendor app's minimum): any other value is set back.
 A reader that refuses the heartbeat **does not block reads or the golden-config
 status**: the daemon logs an error (`heartbeat not set on the reader`) and carries on,
 and tries again only at the next reconcile (daemon start, or after an outage). The
 usual cause is the daemon's web user lacking the heartbeat right, which answers
 `No authorization access right!`; the commissioning `setup` step grants it as
-`HeartBeatNotification=3`. If the reconcile's own deadline passes during the
-heartbeat calls, that is not a refusal: it fails the reconcile and is retried like
-any other reconcile failure.
+`HeartBeatNotification=3`. A heartbeat step that runs out of time, or finds the
+session slot busy, is not a refusal: the daemon retries that step alone every 5
+minutes. The reconcile is not run again for it, so inventory is not interrupted.
 
 **Ownership boundary: the daemon mutates ONLY `TrakRF mqtt-rpc *` entities** — never
 stock/`Default`/`Example` entities. For a conflict it cannot own (e.g. another enabled

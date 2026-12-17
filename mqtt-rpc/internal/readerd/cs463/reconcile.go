@@ -8,8 +8,9 @@ import (
 // Reconcile converges the reader to the golden TrakRF mqtt-rpc entities and starts
 // inventory. It runs in a single /API login window (all entity writes are /API,
 // unlike the SetOperProfile servlet path): verify the pre-created CloudServer + Operation
-// Profile exist, list-then-add-or-mod the four read-chain entities, re-arm the golden
-// event, then set the heartbeat pair. A safe function-level defer Logout is fine here
+// Profile exist, list-then-add-or-mod the four read-chain entities, then re-arm the
+// golden event. The heartbeat pair is not set here: see ReconcileHeartbeat. A safe
+// function-level defer Logout is fine here
 // precisely because no servlet form login is taken inside this window (contrast
 // SetOperProfile's three-phase dance).
 //
@@ -54,13 +55,34 @@ func (a *Adapter) Reconcile(ctx context.Context) error {
 	if err := a.rec.EnableEvent(ctx, session, NameEvent, true); err != nil {
 		return fmt.Errorf("cs463: reconcile re-arm enable: %w", err)
 	}
-	// The heartbeat comes last. A reader that refuses it (a web user without the
-	// heartbeat right answers "No authorization access right!") must keep its reads
-	// and not sit at golden_config pending, so that failure is logged, not returned.
-	// Known limit: it is not tried again until the next reconcile (daemon start, or
-	// after an outage), and the health status does not show it yet. The reconcile's
-	// own deadline passing, or a cancellation, is not a refusal: it is returned, so the
-	// caller retries. (One request timing out with the deadline still ahead is logged.)
+	return nil
+}
+
+// ReconcileHeartbeat sets the heartbeat's format and the heartbeat. It is its own
+// step, in its own /API login and on its own deadline, run after Reconcile has
+// succeeded: a slow or failing heartbeat must never fail the reconcile, because a
+// retried reconcile re-arms the event and so stops and restarts inventory on a
+// reader whose read config is already right.
+//
+// A reader that refuses the heartbeat (a web user without the heartbeat right
+// answers "No authorization access right!") is logged and returns nil: a retry
+// cannot grant the right, and the health status does not show it yet. A busy
+// session, or the deadline passing or a cancellation, is returned, so the caller
+// retries this step alone. (One request timing out with the deadline still ahead
+// is logged.)
+func (a *Adapter) ReconcileHeartbeat(ctx context.Context) error {
+	if a.rec == nil {
+		return fmt.Errorf("cs463: reconcile not supported by these reader ops")
+	}
+	session, holderIP, err := a.rec.Login(ctx)
+	if err != nil {
+		return err
+	}
+	if session == "" {
+		return busyErr(holderIP)
+	}
+	defer func() { _ = a.rec.Logout(ctx, session) }()
+
 	if _, err := reconcileHeartbeat(ctx, session, a.rec); err != nil {
 		if ctx.Err() != nil {
 			return fmt.Errorf("cs463: reconcile heartbeat: %w", err)

@@ -99,7 +99,7 @@ func specsFor(r entityOps, antennaCount int) []entitySpec {
 
 // heartbeatSpecs is the heartbeat pair, format before the heartbeat that names it.
 // It is kept out of specsFor so a reader that refuses the heartbeat still gets its
-// read chain (see Adapter.Reconcile).
+// read chain (see Adapter.ReconcileHeartbeat).
 func heartbeatSpecs(r entityOps) []entitySpec {
 	return []entitySpec{
 		{

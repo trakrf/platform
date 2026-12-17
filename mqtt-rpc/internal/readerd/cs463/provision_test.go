@@ -336,8 +336,8 @@ func TestAdapterReconcileNoOpStillRearms(t *testing.T) {
 	if err := a.Reconcile(context.Background()); err != nil {
 		t.Fatalf("Reconcile: %v", err)
 	}
-	if f.totalWrites() != 0 {
-		t.Fatalf("no-op reconcile must not write entities, got %d", f.totalWrites())
+	if f.totalWrites() != 0 || f.heartbeatLists != 0 { // the heartbeat is its own step
+		t.Fatalf("no-op reconcile must not write entities or touch the heartbeat, got %d writes, %d heartbeat lists", f.totalWrites(), f.heartbeatLists)
 	}
 	if len(f.enableSeq) != 2 || f.enableSeq[0] != false || f.enableSeq[1] != true {
 		t.Fatalf("startup reconcile must always re-arm (disable, enable); got %v", f.enableSeq)
@@ -422,6 +422,9 @@ func TestAdapterReconcileWritesTheReadChainAndTheHeartbeat(t *testing.T) {
 	if err := a.Reconcile(context.Background()); err != nil {
 		t.Fatalf("Reconcile: %v", err)
 	}
+	if err := a.ReconcileHeartbeat(context.Background()); err != nil {
+		t.Fatalf("ReconcileHeartbeat: %v", err)
+	}
 	// two data formats: the reads format and the heartbeat's own
 	for k, want := range map[string]int{"dataformat": 2, "trigger": 1, "action": 1, "event": 1, "heartbeat": 1} {
 		if f.adds[k] != want {
@@ -438,7 +441,10 @@ func TestAdapterReconcileHeartbeatRefusedKeepsReads(t *testing.T) {
 	f.heartbeatListErr = errors.New("cs463: listHeartBeat failed: Error: No authorization access right!")
 	a := &Adapter{cfg: AdapterConfig{AntennaCount: 2}, rec: f, ops: f}
 	if err := a.Reconcile(context.Background()); err != nil {
-		t.Fatalf("a refused heartbeat must not fail the reconcile, got %v", err)
+		t.Fatalf("Reconcile: %v", err)
+	}
+	if err := a.ReconcileHeartbeat(context.Background()); err != nil {
+		t.Fatalf("a refused heartbeat is logged, not returned (a retry cannot grant the right), got %v", err)
 	}
 	if len(f.enableSeq) != 2 || f.enableSeq[0] != false || f.enableSeq[1] != true {
 		t.Fatalf("the event must still be re-armed (disable, enable); got %v", f.enableSeq)
@@ -458,27 +464,24 @@ func TestAdapterReconcileHeartbeatWriteRefusedKeepsReads(t *testing.T) {
 	delete(f.rows["heartbeat"], NameHeartbeat) // absent, so the reconcile tries an add
 	f.heartbeatAddErr = errors.New("cs463: addHeartBeat failed: Error: No authorization access right!")
 	a := &Adapter{cfg: AdapterConfig{AntennaCount: 2}, rec: f, ops: f}
-	if err := a.Reconcile(context.Background()); err != nil {
-		t.Fatalf("a refused heartbeat write must not fail the reconcile, got %v", err)
-	}
-	if len(f.enableSeq) != 2 || f.enableSeq[0] != false || f.enableSeq[1] != true {
-		t.Fatalf("the event must still be re-armed (disable, enable); got %v", f.enableSeq)
+	if err := a.ReconcileHeartbeat(context.Background()); err != nil {
+		t.Fatalf("a refused heartbeat write is logged, not returned, got %v", err)
 	}
 }
 
-func TestAdapterReconcileHeartbeatTimeoutIsReturned(t *testing.T) {
+func TestAdapterReconcileHeartbeatTimeoutIsReturnedWithoutRearm(t *testing.T) {
 	// The context ends during the heartbeat calls: not a refusal, so the caller
-	// must see an error and retry. (The fake ignores ctx until the heartbeat list.)
+	// must see an error and retry, with inventory left alone. (The fake ignores ctx.)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	f := newMatchingFake(2)
 	f.heartbeatListErr = ctx.Err()
 	a := &Adapter{cfg: AdapterConfig{AntennaCount: 2}, rec: f, ops: f}
-	if err := a.Reconcile(ctx); !errors.Is(err, context.Canceled) {
+	if err := a.ReconcileHeartbeat(ctx); !errors.Is(err, context.Canceled) {
 		t.Fatalf("a heartbeat failure on a dead context must be returned, got %v", err)
 	}
-	if len(f.enableSeq) != 2 || f.enableSeq[0] != false || f.enableSeq[1] != true {
-		t.Fatalf("the event must be re-armed before the heartbeat is tried; got %v", f.enableSeq)
+	if len(f.enableSeq) != 0 {
+		t.Fatalf("the heartbeat step must never touch the event; got %v", f.enableSeq)
 	}
 }
 
