@@ -96,19 +96,7 @@ func Run(ctx context.Context, info buildinfo.Info, frontendFS fs.FS) error {
 		return err
 	}
 
-	if dsn := os.Getenv("SENTRY_DSN"); dsn != "" {
-		err := sentry.Init(sentry.ClientOptions{
-			Dsn:           dsn,
-			Environment:   os.Getenv("APP_ENV"),
-			Release:       info.Version,
-			EnableTracing: false,
-		})
-		if err != nil {
-			log.Warn().Err(err).Msg("Sentry initialization failed")
-		} else {
-			log.Info().Msg("Sentry initialized")
-		}
-	}
+	initSentry(log, os.Getenv("SENTRY_DSN"), os.Getenv("APP_ENV"), info.Version)
 	defer sentry.Flush(2 * time.Second)
 
 	port := os.Getenv("BACKEND_PORT")

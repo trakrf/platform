@@ -1,0 +1,145 @@
+// Package errtrack reports errors the backend recovers from or turns into 5xx
+// responses to Sentry, and keeps a repeating error from using up the event
+// quota.
+//
+// Every function here is a no-op when Sentry is not initialised (no client on
+// the hub), so callers need no "is Sentry on" check.
+package errtrack
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"strconv"
+	"sync"
+	"time"
+
+	"github.com/getsentry/sentry-go"
+	"github.com/go-chi/chi/v5"
+)
+
+// keyTag names the event tag that, when set, is the repeat-limit key. Events
+// without it are keyed by their exception or message text.
+const keyTag = "dedupe_key"
+
+// maxKeys bounds the limiter's memory. Past it, expired keys are pruned.
+const maxKeys = 1000
+
+// Limiter drops an event whose key was already sent within the window. It is
+// per process: each pod keeps its own budget.
+type Limiter struct {
+	window time.Duration
+	now    func() time.Time
+
+	mu   sync.Mutex
+	last map[string]time.Time
+}
+
+// NewLimiter returns a limiter that sends each key at most once per window.
+func NewLimiter(window time.Duration, now func() time.Time) *Limiter {
+	return &Limiter{window: window, now: now, last: make(map[string]time.Time)}
+}
+
+// Allow reports whether an event with this key should be sent now, and if so
+// starts a new window for it.
+func (l *Limiter) Allow(key string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	now := l.now()
+	if at, ok := l.last[key]; ok && now.Sub(at) < l.window {
+		return false
+	}
+	if len(l.last) >= maxKeys {
+		for k, at := range l.last {
+			if now.Sub(at) >= l.window {
+				delete(l.last, k)
+			}
+		}
+	}
+	l.last[key] = now
+	return true
+}
+
+// BeforeSend is a sentry.ClientOptions.BeforeSend hook that applies the
+// limiter to every error event, whichever code path captured it.
+func (l *Limiter) BeforeSend(event *sentry.Event, _ *sentry.EventHint) *sentry.Event {
+	if !l.Allow(eventKey(event)) {
+		return nil
+	}
+	delete(event.Tags, keyTag)
+	return event
+}
+
+func eventKey(event *sentry.Event) string {
+	if k := event.Tags[keyTag]; k != "" {
+		return k
+	}
+	if n := len(event.Exception); n > 0 {
+		e := event.Exception[n-1]
+		return e.Type + ": " + e.Value
+	}
+	return event.Message
+}
+
+// CapturePanic reports a value recovered from a panic. site names the recover
+// block (for example "ingest.subscriber") and, with the value, forms the
+// repeat key. tags are added to the event but not to the key. A nil value is
+// ignored, so a deferred call can pass recover() straight through.
+func CapturePanic(ctx context.Context, site string, recovered any, tags map[string]string) {
+	if recovered == nil {
+		return
+	}
+	hub := hubFor(ctx)
+	if hub.Client() == nil {
+		return
+	}
+	hub.WithScope(func(scope *sentry.Scope) {
+		scope.SetTag("site", site)
+		scope.SetTags(tags)
+		scope.SetTag(keyTag, site+": "+fmt.Sprint(recovered))
+		hub.RecoverWithContext(ctx, recovered)
+	})
+}
+
+// CaptureServerError reports a 5xx response. The repeat key is the method,
+// route pattern and error type, so one failing route is one event per window
+// whatever ids are in its path.
+//
+// Only requests that carry a Sentry hub are reported. sentryhttp puts one on
+// every request it wraps, and the outer panic recovery sits outside it: the
+// 500 that recovery writes is for a panic sentryhttp has already sent.
+func CaptureServerError(r *http.Request, status int, errType, detail string) {
+	hub := sentry.GetHubFromContext(r.Context())
+	if hub == nil || hub.Client() == nil {
+		return
+	}
+	route := r.Method + " " + routePattern(r)
+	hub.WithScope(func(scope *sentry.Scope) {
+		scope.SetTag("http.status", strconv.Itoa(status))
+		scope.SetTag("route", route)
+		scope.SetTag("error_type", errType)
+		scope.SetTag(keyTag, fmt.Sprintf("%d %s %s", status, errType, route))
+		scope.SetLevel(sentry.LevelError)
+		hub.CaptureMessage(fmt.Sprintf("HTTP %d %s on %s: %s", status, errType, route, detail))
+	})
+}
+
+func routePattern(r *http.Request) string {
+	if rc := chi.RouteContext(r.Context()); rc != nil {
+		if p := rc.RoutePattern(); p != "" {
+			return p
+		}
+	}
+	return r.URL.Path
+}
+
+// hubFor returns the request's hub when ctx has one, else a clone of the
+// global hub, so concurrent callers never share a scope stack.
+func hubFor(ctx context.Context) *sentry.Hub {
+	if ctx != nil {
+		if hub := sentry.GetHubFromContext(ctx); hub != nil {
+			return hub
+		}
+	}
+	return sentry.CurrentHub().Clone()
+}
