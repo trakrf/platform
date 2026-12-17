@@ -441,7 +441,7 @@ export default function InventoryScreen() {
 
         {isCamera && (
           <div className="px-4 md:px-6 pt-3">
-            <CameraPanel />
+            <CameraPanel muted={!audio.isEnabled} />
           </div>
         )}
 
