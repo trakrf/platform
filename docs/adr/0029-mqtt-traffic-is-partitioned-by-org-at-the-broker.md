@@ -13,6 +13,12 @@ Topics carry the org slug, and the API requires it of a new `publish_topic`
 isolation: it constrains what is registered, not what a connected client may
 publish or read.
 
+Partitioning by org is the driving principle of the whole pipeline, not only of
+the broker. Past the broker, each org has its own ingest and presence actors,
+and the org is the sharding key (ADR 0028). In the database, row-level security
+policies scope rows to the org. This ADR applies the same principle at the
+broker, where traffic enters.
+
 ## Decision
 
 **The broker partitions MQTT traffic by org, with ACLs.** A device can publish
