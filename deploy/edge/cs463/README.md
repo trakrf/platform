@@ -55,7 +55,7 @@ bench router:
 | 3 | `setup` | reader ID, UTC, removes everything that publishes, disables an armed factory event, creates the daemon's account | |
 | 4 | `register <reader> <place> [location-key] [name]` | scan device on `$ORG_SLUG/<place>`, its scan point on the right antenna, the location | |
 | 5 | `cloudserver <reader> <place>` | the broker entry the reader publishes through | |
-| 5a | `heartbeat` | the vendor app's MQTT heartbeat on the reads topic, every 30 s, in its own data format (`heartBeatFlag: true`, no `tags`) | |
+| 5a | `heartbeat` | the vendor app's MQTT heartbeat on the reads topic, every 30 s, in its own data format (`heartBeatFlag: true`, no `tags`). The daemon adopts this heartbeat and keeps it in place from then on | |
 | 6 | `seed` | the daemon's settings, then the reboot step 5 needs | |
 | 7 | `install`, then `recover` | the daemon, its rollback guard, and the site's recovery login | |
 | 8 | `ready <reader> <place>` | waits for `api=healthy golden=applied` | |

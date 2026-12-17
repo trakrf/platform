@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no"?>
+<CSL>
+<Command>listHeartBeat</Command>
+<HeartBeatList>
+<heartbeat address="" data_format_id="" enable="false" enableReset="false" heart_beat_id="ARPING of Local Gateway (Mandatory)" interval="30" resetPort="ethernet" server_id="" tryBeforeReset="5" type="arping Gateway"/>
+<heartbeat address="" data_format_id="" enable="false" enableReset="false" heart_beat_id="ARP (Mandatory)" interval="33" resetPort="ethernet" server_id="" tryBeforeReset="5" type="arp"/>
+<heartbeat address="" data_format_id="Example Heart Beat Data Format" enable="false" enableReset="false" heart_beat_id="Heart Beat to CSL Demo Cloud Server (Demo Only)" interval="60" resetPort="ethernet" server_id="Example CSL Demo Cloud Server" tryBeforeReset="5" type="HTTP POST"/>
+<heartbeat address="8.8.8.8" data_format_id="" enable="false" enableReset="false" heart_beat_id="Ping of DNS Server (Example Only)" interval="30" resetPort="ethernet" server_id="" tryBeforeReset="5" type="ICMP Ping"/>
+<heartbeat address="" data_format_id="" enable="true" enableReset="false" heart_beat_id="arp" interval="35" resetPort="ethernet" server_id="" tryBeforeReset="5" type="arp"/>
+<heartbeat address="" data_format_id="" enable="true" enableReset="false" heart_beat_id="Arping Gateway" interval="30" resetPort="ethernet" server_id="" tryBeforeReset="5" type="arping Gateway"/>
+<heartbeat address="" data_format_id="TrakRF mqtt-rpc Heartbeat Format" enable="true" enableReset="false" heart_beat_id="TrakRF mqtt-rpc Heartbeat" interval="30" resetPort="ethernet" server_id="TrakRF mqtt-rpc MQTT Server" tryBeforeReset="5" type="MQTT"/>
+</HeartBeatList>
+</CSL>

@@ -19,7 +19,9 @@ load_settings() {
   : "${BACKUP_DIR:=$HOME/reader-backups}" "${SECRETS_FILE:=$HOME/.config/trakrf/reader-secrets.env}"
   : "${SERVER_ID:=TrakRF mqtt-rpc MQTT Server}" "${EVENT_ID:=TrakRF mqtt-rpc Event}"   # the daemon's own names
   : "${HEARTBEAT_ID:=TrakRF mqtt-rpc Heartbeat}" "${HEARTBEAT_FORMAT_ID:=TrakRF mqtt-rpc Heartbeat Format}"
-  : "${HEARTBEAT_INTERVAL:=30}"   # seconds; the vendor app refuses less than 30
+  # seconds; the vendor app refuses less than 30. The daemon sets the heartbeat
+  # back to 30 at its next start, so another value here does not last.
+  : "${HEARTBEAT_INTERVAL:=30}"
   : "${OPERATOR_DESC:=Site operator (network and RFID settings)}"
   [ -n "${OUTPUT_METADATA:-}" ] || OUTPUT_METADATA='{"mode":"presence","age_out_seconds":2}'
   # Vendor permission maps (name=level) for the two accounts `setup` creates.

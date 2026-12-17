@@ -216,7 +216,12 @@ func (c *Client) ForceLogout(ctx context.Context) error {
 }
 
 // Logout ends a session. Best-effort: callers defer it and ignore the error.
+// It runs on its own deadline, not the caller's: callers log out on their way out,
+// often because their deadline just passed, and a logout that is never sent leaves
+// the session held, so the next login comes back busy.
 func (c *Client) Logout(ctx context.Context, session string) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), defaultTimeout)
+	defer cancel()
 	params := url.Values{"session_id": {session}, "command": {"logout"}}
 	var ack xmlAck
 	if err := c.do(ctx, params, &ack); err != nil {
