@@ -45,3 +45,9 @@ var (
 		Help: "Parsed reads dropped during derivation, by reason.",
 	}, []string{"reason"}) // no_scan_point, no_asset, conflict, arbitration_hold
 )
+
+// One series for each tracked device; removed when the device stops being tracked.
+var metricDeviceSilent = promauto.NewGaugeVec(prometheus.GaugeOpts{
+	Name: "device_silent",
+	Help: "1 when a tracked device has gone silent, 0 when not.",
+}, []string{"org_id", "org_name", "device_id", "device_name", "device_type"})

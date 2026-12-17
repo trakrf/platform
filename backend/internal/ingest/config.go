@@ -17,6 +17,10 @@ type Config struct {
 	ReaderThreshold  time.Duration // DEVICE_READER_THRESHOLD, default 90s
 }
 
+// brokerWaitTimeout bounds a single-topic subscribe or unsubscribe: paho can
+// leave its token open forever, and the caller holds the registry lock.
+var brokerWaitTimeout = 10 * time.Second
+
 // Enabled reports whether the subscriber should start.
 func (c Config) Enabled() bool { return c.URL != "" }
 
