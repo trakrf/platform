@@ -26,6 +26,10 @@ minute (`storage.ScanGranularity`); the existing PK
 `(timestamp, org_id, asset_id)` does the dedup. No migration, no backfill —
 old full-precision rows age out under the 365-day retention.
 
+Update 2026-12-16: `000069` removed that retention, so asset location history
+is kept indefinitely and the old full-precision rows stay. They are harmless;
+the no-backfill stance is unchanged.
+
 The granularity is a hardcoded constant. An org-level knob (10s–10min) was
 rejected as YAGNI: it costs a migration, config surface, capability check and
 test matrix for a customer that does not exist.

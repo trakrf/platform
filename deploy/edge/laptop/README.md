@@ -90,8 +90,9 @@ sudo reboot
   and re-run to reset that password. Everything is keyed on natural keys (org
   identifier, `external_key`, topic, email), so re-runs are no-ops and the id
   triggers mint ids as usual.
-- **Read history** is capped by the schema's own retention (`tag_scans` 7 days,
-  `asset_scans` 365 days); the journal is capped at 500 MB.
+- **Read history** follows the schema's own retention: raw reads (`tag_scans`)
+  are kept 7 days, asset location history (`asset_scans`) is kept indefinitely
+  at one row per asset per minute. The journal is capped at 500 MB.
 - **Power.** Power key = clean poweroff. Lid on AC = nothing (the demo keeps
   running). Lid on battery = clean poweroff (being packed). BIOS
   `OnByAcAttach` boots the box when power is plugged in. The battery is held
