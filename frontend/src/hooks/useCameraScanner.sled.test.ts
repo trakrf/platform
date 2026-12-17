@@ -66,5 +66,6 @@ describe('a camera read and a sled read of one label', () => {
     const { tags } = useTagStore.getState();
     expect(tags).toHaveLength(1);
     expect(tags[0].count).toBe(2);
+    expect(tags[0].epc).toBe('24600017077');
   });
 });
