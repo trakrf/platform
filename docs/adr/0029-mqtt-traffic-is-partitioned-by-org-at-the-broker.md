@@ -1,0 +1,117 @@
+# ADR 0029 — MQTT traffic is partitioned by org at the broker
+
+Date: 2026-12-17
+Status: Proposed
+Tracking: TRA-857, TRA-1392
+
+## Context
+
+Readers, gateways and output devices of every org connect to one MQTT broker.
+Topics carry the org slug, and the API requires it of a new `publish_topic`
+(`validateTopicPrefix`,
+`backend/internal/handlers/scandevices/scandevices.go`). That is routing, not
+isolation: it constrains what is registered, not what a connected client may
+publish or read.
+
+Partitioning by org is the driving principle of the whole pipeline, not only of
+the broker. Past the broker, each org has its own ingest and presence actors,
+and the org is the sharding key (ADR 0028). In the database, row-level security
+policies scope rows to the org. This ADR applies the same principle at the
+broker, where traffic enters.
+
+## Decision
+
+**The broker partitions MQTT traffic by org, with ACLs.** A device can publish
+and read only its own org's topics.
+
+The rest follows from that:
+
+- An ACL matches on topics, so **the topic names the org**: every org's topics
+  sit under its slug.
+- An ACL has to know who is connecting. The client chooses its client id and
+  its topics, so neither proves anything. **The login names the org.**
+- **One login per org is the minimum granularity, not the maximum.** A login
+  never spans orgs. It may cover less than an org, down to one device.
+
+In detail:
+
+1. **Each org has a device login whose username is the org slug.** Its devices
+   use it unless they have a narrower login of their own.
+
+2. **One ACL rule covers every org:**
+
+   ```
+   pattern readwrite %u/#
+   ```
+
+   The org's login reads and writes under its slug and nowhere else. A new org
+   needs a login, not a new rule. A narrower login is named `<slug>.<name>` and
+   gets an explicit rule for its part of the org's topics. A slug cannot
+   contain a dot, so the name cannot be another org's.
+
+3. **A service is not an org.** The backend, the metrics exporter and the
+   operator tools each have their own login with its own explicit rules.
+   They never use an org's login, and a device never uses theirs.
+
+4. **An org login is never granted anything outside its org's topics.** Two
+   kinds of traffic are outside the slug today:
+   - **Devices on an older base** (`trakrf.id/<id>/…`) move to the slug. Until
+     one does, its org's login gets an explicit rule for that device's base,
+     never for `trakrf.id/#`.
+   - **RPC replies** go to the caller's topic (`trakrf-cloud/<inst>/reply/…`).
+     They move under the device's own base. Granting devices write on
+     `trakrf-cloud/#` instead would let one org forge replies about another
+     org's reader.
+
+5. **A slug that names a service or a shared topic root gets no login.** Slugs
+   come from the org name (`slugifyOrgName`), so an org called "TrakRF Cloud"
+   would get the slug `trakrf-cloud`, and rule 2 would hand it the RPC reply
+   topics. Creating a login refuses the service usernames and shared roots.
+
+6. **Deleting an org deletes all its logins.** Deletion frees the slug for reuse
+   (`SoftDeleteOrganizationWithMangle`), so a login left behind would give the
+   old org's devices the new org's topics. Renaming an org does not change its
+   slug, so it needs nothing here.
+
+7. **A password changes by overlap.** A username has one password, so changing
+   it in place disconnects every device using it at once. Instead the org
+   gets a second login for the duration, also named `<slug>.<name>`, with an
+   explicit rule for all of the org's topics. Devices move one at a time, then
+   the old login is deleted.
+
+8. **A login belongs to one environment.** Each environment's broker has its
+   own password file, holding only its own logins. The org rule grants any
+   login its slug, whichever environment the login was made for, and the same
+   slug can belong to different orgs in preview and prod. With a shared
+   password file, a preview org's login would open that slug on prod.
+
+## Alternatives
+
+- **Requiring a login per device from the start.** Nothing here prevents
+  per-device logins, and they limit a leaked password to one device. Making
+  them the minimum means a login to create, deliver and revoke for every device
+  before any org is isolated.
+- **Client certificates** (TRA-1137). Stronger than a password, and the same
+  rule can key on the certificate's name. GL-S10 gateways make it impractical
+  as the only method.
+- **A broker per org.** The strongest isolation, at an operating cost we
+  cannot carry.
+
+## Consequences
+
+- **Devices sharing an org's login are not protected from each other.** A
+  password taken from one can read that org's traffic and command its other
+  readers and alarm outputs. This is accepted; a narrower login is the remedy where it is
+  not. Replacing that password means updating every device that uses it.
+- **A denied client looks healthy.** Mosquitto accepts the connection and the
+  QoS 0 publish, then drops the message. A check that a login works must see a
+  real message arrive, as `Daemon.RotateCredential` does
+  (`mqtt-rpc/CREDENTIALS.md`).
+- The order is fixed: the backend gets its own login, devices move to org
+  logins, then any login shared between orgs is deleted. Isolation holds only
+  after the last step.
+- The rules were run on Mosquitto 2.0.21, the deployed version, in a throwaway
+  broker: a login could not publish to or read another org's topics, including
+  through `#` and `+` and between slugs where one is a prefix of the other.
+- The broker's configuration and logins live in trakrf/infra. This ADR is the
+  contract they implement.
