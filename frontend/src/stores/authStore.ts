@@ -107,10 +107,7 @@ export const useAuthStore = create<AuthState>()(
             });
 
             // Set Sentry user context
-            Sentry.setUser({
-              id: String(user.id),
-              email: user.email,
-            });
+            Sentry.setUser({ id: String(user.id) });
 
             // Fetch profile to populate org data after login
             await get().fetchProfile();
@@ -179,10 +176,7 @@ export const useAuthStore = create<AuthState>()(
             });
 
             // Set Sentry user context
-            Sentry.setUser({
-              id: String(user.id),
-              email: user.email,
-            });
+            Sentry.setUser({ id: String(user.id) });
 
             // Fetch profile to populate org data after signup
             await get().fetchProfile();
@@ -314,10 +308,7 @@ export const useAuthStore = create<AuthState>()(
 
             // Restore Sentry user context from persisted state
             if (state.user) {
-              Sentry.setUser({
-                id: String(state.user.id),
-                email: state.user.email,
-              });
+              Sentry.setUser({ id: String(state.user.id) });
             }
           } catch (error) {
             console.error('AuthStore: Failed to decode JWT, clearing auth state:', error);
