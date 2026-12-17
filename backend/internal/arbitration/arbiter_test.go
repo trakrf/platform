@@ -209,6 +209,39 @@ func TestSeedNeverHeardHandsOverAfterSilence(t *testing.T) {
 	assert.Equal(t, locB, got.LocationID)
 }
 
+// A seed counts as heard when its stored row was written, not when it is made.
+// A row from days ago, say a kit powered up after a week off, is already past
+// Silence, so the first usable read elsewhere takes the asset.
+func TestStaleSeedGivesWayOnTheFirstRead(t *testing.T) {
+	a := New(testConfig())
+	res := a.Evaluate(org, []Read{rd(spB, locB, -80, 0)}, map[int]Seed{asset: {LocationID: locA, LastSeen: t0.Add(-6 * 24 * time.Hour)}})
+	got := res.Assignments[asset]
+	assert.Equal(t, locB, got.LocationID)
+	assert.Equal(t, spB, got.ScanPointID, "not held")
+	assert.True(t, got.Switched)
+}
+
+// A restart while the asset is being heard finds a row from moments ago: the
+// seed holds as before, and only for what is left of Silence.
+func TestFreshSeedHoldsForTheRestOfSilence(t *testing.T) {
+	a := New(testConfig())
+	a.Apply(a.Evaluate(org, []Read{rd(spB, locB, -40, 0)}, map[int]Seed{asset: {LocationID: locA, LastSeen: at(-20000)}}))
+	assert.Equal(t, locA, step(t, a, rd(spB, locB, -40, 39999)).LocationID)
+	got := step(t, a, rd(spB, locB, -40, 40000))
+	assert.True(t, got.Switched)
+	assert.Equal(t, locB, got.LocationID)
+}
+
+// A stored row later than the read (a scan committed between the lookup's
+// bound and this read's receive time) never stretches the hold past Silence.
+func TestSeedNeverCountsAsHeardAfterTheRead(t *testing.T) {
+	a := New(testConfig())
+	a.Apply(a.Evaluate(org, []Read{rd(spB, locB, -40, 0)}, map[int]Seed{asset: {LocationID: locA, LastSeen: at(30000)}}))
+	got := step(t, a, rd(spB, locB, -40, 60000))
+	assert.True(t, got.Switched)
+	assert.Equal(t, locB, got.LocationID)
+}
+
 func TestEvaluateIsPureUntilApply(t *testing.T) {
 	a := New(testConfig())
 	res := a.Evaluate(org, []Read{rd(spA, locA, -50, 0)}, nil)
