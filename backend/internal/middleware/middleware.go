@@ -331,10 +331,9 @@ func SentryContext(next http.Handler) http.Handler {
 			hub.Scope().SetTag("request_id", GetRequestID(r.Context()))
 
 			if claims := GetUserClaims(r); claims != nil {
-				hub.Scope().SetUser(sentry.User{
-					ID:    strconv.Itoa(claims.UserID),
-					Email: claims.Email,
-				})
+				// ID only: Sentry is a third party, and the ID is enough to
+				// look the user up in our own database.
+				hub.Scope().SetUser(sentry.User{ID: strconv.Itoa(claims.UserID)})
 			}
 		}
 		next.ServeHTTP(w, r)

@@ -92,8 +92,7 @@ func setupRouter(
 
 	r.Use(middleware.RequestID)
 	r.Use(logger.Middleware)
-	r.Use(sentryhttp.New(sentryhttp.Options{Repanic: true}).Handle)
-	r.Use(middleware.Recovery)
+	r.Use(recoverAndReport)
 	r.Use(middleware.CORS)
 	r.Use(middleware.NewHTTPMetrics(prometheus.DefaultRegisterer).Middleware)
 	r.Use(middleware.APIv1DefaultRateLimitHeaders(rl))
@@ -426,4 +425,12 @@ func setupRouter(
 	})
 
 	return r
+}
+
+// recoverAndReport turns a handler panic into a 500 and reports it to Sentry.
+// The order matters: Recovery must wrap sentryhttp. Inside it, Recovery would
+// catch the panic first and sentryhttp would never see it. Here sentryhttp
+// reports and re-panics, and Recovery writes the response.
+func recoverAndReport(next http.Handler) http.Handler {
+	return middleware.Recovery(sentryhttp.New(sentryhttp.Options{Repanic: true}).Handle(next))
 }
