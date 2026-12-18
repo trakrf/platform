@@ -98,19 +98,19 @@ func TestTrackLiveness_AttachesTheTrackerToTheSubscriber(t *testing.T) {
 
 func TestTrackLiveness_DeviceEditChangesTrackedSet(t *testing.T) {
 	g := newSyncRig(t, syncCfg, nil)
-	const dock = "7|Acme|1|dock|gl_s10"
-	const gate = "7|Acme|1|gate|gl_s10"
+	const dock = "7|1|gl_s10|Acme|dock"
+	const gate = "7|1|gl_s10|Acme|gate"
 
 	g.reconcile(t, map[string]storage.ScanRoute{"a/reads": gwRoute(1, "dock", true)})
 	assert.True(t, g.tracked(1))
 	assert.False(t, g.tracked(2))
-	assert.Contains(t, series(t), dock)
+	assert.Contains(t, infoSeries(t), dock)
 
-	// Rename: still tracked, and the series has the new name.
+	// Rename: still tracked, and the info series has the new name.
 	g.reconcile(t, map[string]storage.ScanRoute{"a/reads": gwRoute(1, "gate", true)})
 	assert.True(t, g.tracked(1))
-	assert.Contains(t, series(t), gate)
-	assert.NotContains(t, series(t), dock)
+	assert.Contains(t, infoSeries(t), gate)
+	assert.NotContains(t, infoSeries(t), dock)
 
 	// Add a second device.
 	g.reconcile(t, map[string]storage.ScanRoute{"a/reads": gwRoute(1, "gate", true), "b/reads": gwRoute(2, "yard", true)})
@@ -125,7 +125,8 @@ func TestTrackLiveness_DeviceEditChangesTrackedSet(t *testing.T) {
 	// Active again.
 	g.reconcile(t, map[string]storage.ScanRoute{"a/reads": gwRoute(1, "gate", true)})
 	assert.True(t, g.tracked(1))
-	assert.Contains(t, series(t), gate, "its series is back before its first event")
+	assert.Contains(t, silentSeries(t), "7|1|gl_s10", "its series is back before its first event")
+	assert.Contains(t, infoSeries(t), gate)
 }
 
 func TestTrackLiveness_InactiveDeviceNotTracked(t *testing.T) {

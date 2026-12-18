@@ -61,14 +61,15 @@ func route(orgID, id int, name, orgName string) storage.ScanRoute {
 	}
 }
 
-// series returns every device_silent series as "org_id|org_name|device_id|device_name|device_type" -> value.
-func series(t *testing.T) map[string]float64 {
+// series returns every series of the named gauge as its label values, in the
+// order given and joined by "|", -> value.
+func series(t *testing.T, name string, labels ...string) map[string]float64 {
 	t.Helper()
 	fams, err := prometheus.DefaultGatherer.Gather()
 	require.NoError(t, err)
 	out := map[string]float64{}
 	for _, f := range fams {
-		if f.GetName() != "device_silent" {
+		if f.GetName() != name {
 			continue
 		}
 		for _, m := range f.GetMetric() {
@@ -76,14 +77,27 @@ func series(t *testing.T) map[string]float64 {
 			for _, l := range m.GetLabel() {
 				v[l.GetName()] = l.GetValue()
 			}
-			k := strings.Join([]string{v["org_id"], v["org_name"], v["device_id"], v["device_name"], v["device_type"]}, "|")
-			out[k] = m.GetGauge().GetValue()
+			var k []string
+			for _, l := range labels {
+				k = append(k, v[l])
+			}
+			out[strings.Join(k, "|")] = m.GetGauge().GetValue()
 		}
 	}
 	return out
 }
 
-func TestDeviceSilentMetric_ShowsInMetricsWithFiveLabels(t *testing.T) {
+// silentSeries is "org_id|device_id|device_type" -> value.
+func silentSeries(t *testing.T) map[string]float64 {
+	return series(t, "device_silent", "org_id", "device_id", "device_type")
+}
+
+// infoSeries is "org_id|device_id|device_type|org_name|device_name" -> value.
+func infoSeries(t *testing.T) map[string]float64 {
+	return series(t, "device_info", "org_id", "device_id", "device_type", "org_name", "device_name")
+}
+
+func TestDeviceSilentMetric_ShowsInMetricsWithIDsAndInfoWithNames(t *testing.T) {
 	g := newReportRig(t)
 	g.sync(route(9001, 9101, "gw-a", "Acme"))
 
@@ -92,8 +106,9 @@ func TestDeviceSilentMetric_ShowsInMetricsWithFiveLabels(t *testing.T) {
 		promhttp.Handler().ServeHTTP(rec, httptest.NewRequest("GET", "/metrics", nil))
 		return rec.Body.String()
 	}
-	const labels = `device_silent{device_id="9101",device_name="gw-a",device_type="gl_s10",org_id="9001",org_name="Acme"}`
+	const labels = `device_silent{device_id="9101",device_type="gl_s10",org_id="9001"}`
 	assert.Contains(t, scrape(), labels+" 0", "tracked, never changed")
+	assert.Contains(t, scrape(), `device_info{device_id="9101",device_name="gw-a",device_type="gl_s10",org_id="9001",org_name="Acme"} 1`)
 
 	g.silence(9101)
 	assert.Contains(t, scrape(), labels+" 1")
@@ -102,21 +117,22 @@ func TestDeviceSilentMetric_ShowsInMetricsWithFiveLabels(t *testing.T) {
 	assert.Contains(t, scrape(), labels+" 0")
 }
 
-func TestDeviceSilentMetric_UntrackedDeviceLosesSeries(t *testing.T) {
+func TestDeviceSilentMetric_UntrackedDeviceLosesBothSeries(t *testing.T) {
 	g := newReportRig(t)
 	g.sync(route(9001, 9101, "gw-a", "Acme"), route(9001, 9102, "gw-b", "Acme"))
 	g.silence(9101)
-	require.Equal(t, 1.0, series(t)["9001|Acme|9101|gw-a|gl_s10"])
+	require.Equal(t, 1.0, silentSeries(t)["9001|9101|gl_s10"])
+	require.Len(t, infoSeries(t), 2)
 
 	inactive := route(9001, 9101, "gw-a", "Acme")
 	inactive.IsActive = false
 	g.sync(inactive) // 9101 is inactive, 9102 is gone
 
-	assert.NotContains(t, series(t), "9001|Acme|9101|gw-a|gl_s10")
-	assert.NotContains(t, series(t), "9001|Acme|9102|gw-b|gl_s10")
+	assert.Empty(t, silentSeries(t))
+	assert.Empty(t, infoSeries(t))
 }
 
-func TestDeviceSilentMetric_RenameMovesSeriesAndKeepsState(t *testing.T) {
+func TestDeviceSilentMetric_RenameKeepsSilentSeriesAndMovesInfo(t *testing.T) {
 	cases := map[string]storage.ScanRoute{
 		"device rename": route(9001, 9101, "gw-new", "Acme"),
 		"org rename":    route(9001, 9101, "gw-a", "Acme Inc"),
@@ -129,18 +145,30 @@ func TestDeviceSilentMetric_RenameMovesSeriesAndKeepsState(t *testing.T) {
 
 			g.sync(renamed)
 
-			got := series(t)
-			assert.NotContains(t, got, "9001|Acme|9101|gw-a|gl_s10")
+			assert.Equal(t, map[string]float64{"9001|9101|gl_s10": 1}, silentSeries(t),
+				"the same series, still 1 across the rename")
 			assert.Equal(t, map[string]float64{
-				fmt.Sprintf("9001|%s|9101|%s|gl_s10", renamed.OrgName, renamed.Name): 1,
-			}, got, "silent stays 1 across the rename")
+				fmt.Sprintf("9001|9101|gl_s10|%s|%s", renamed.OrgName, renamed.Name): 1,
+			}, infoSeries(t), "one info series, with the new names")
 
 			g.tr.Heard(9101, g.now)
-			for _, v := range series(t) {
-				assert.Equal(t, 0.0, v)
-			}
+			assert.Equal(t, map[string]float64{"9001|9101|gl_s10": 0}, silentSeries(t))
 		})
 	}
+}
+
+func TestDeviceSilentMetric_TypeChangeMovesSilentSeries(t *testing.T) {
+	g := newReportRig(t)
+	g.sync(route(9001, 9101, "gw-a", "Acme"))
+	g.silence(9101)
+
+	retyped := route(9001, 9101, "gw-a", "Acme")
+	retyped.DeviceType = scandevice.DeviceTypeMK107
+	g.sync(retyped)
+
+	assert.Equal(t, map[string]float64{"9001|9101|moko_mk107": 1}, silentSeries(t),
+		"the old series is gone, the new one keeps the value")
+	assert.Equal(t, map[string]float64{"9001|9101|moko_mk107|Acme|gw-a": 1}, infoSeries(t))
 }
 
 func TestLivenessReporter_LogsEachChange(t *testing.T) {
@@ -167,6 +195,7 @@ func TestLivenessReporter_UnknownDeviceIgnored(t *testing.T) {
 	require.NotPanics(t, func() {
 		g.rep.OnChange(liveness.Event{Device: liveness.Device{ID: 9999, Name: "ghost"}, Silent: true})
 	})
-	assert.Empty(t, series(t))
+	assert.Empty(t, silentSeries(t))
+	assert.Empty(t, infoSeries(t))
 	assert.Empty(t, g.logs.String())
 }

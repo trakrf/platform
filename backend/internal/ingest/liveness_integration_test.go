@@ -16,6 +16,7 @@ import (
 	"time"
 
 	mqtt "github.com/eclipse/paho.mqtt.golang"
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
@@ -109,7 +110,9 @@ func wireLivenessRig(t *testing.T) *livenessRig {
 		r.sub.Stop()
 		r.reg.SetOnReconcile(nil)
 		// Drop the series this test made; the reporter only removes them on a sync.
-		metricDeviceSilent.DeleteLabelValues(r.labels(r.device)...)
+		id := prometheus.Labels{"device_id": strconv.Itoa(r.device.ScanDeviceID)}
+		metricDeviceSilent.DeletePartialMatch(id)
+		metricDeviceInfo.DeletePartialMatch(id)
 	})
 
 	opts := mqtt.NewClientOptions().AddBroker(url).SetClientID(fmt.Sprintf("liveness-test-pub-%d", n))
@@ -134,10 +137,6 @@ func startLivenessRig(t *testing.T) *livenessRig {
 	return r
 }
 
-func (r *livenessRig) labels(d storage.ScanRoute) []string {
-	return []string{strconv.Itoa(d.OrgID), d.OrgName, strconv.Itoa(d.ScanDeviceID), d.Name, d.DeviceType}
-}
-
 // send plays the device: one gateway message on its topic.
 func (r *livenessRig) send(t *testing.T, payload []byte) {
 	t.Helper()
@@ -151,7 +150,7 @@ func (r *livenessRig) send(t *testing.T, payload []byte) {
 func (r *livenessRig) silent() (v float64, ok bool) {
 	rec := httptest.NewRecorder()
 	promhttp.Handler().ServeHTTP(rec, httptest.NewRequest("GET", "/metrics", nil))
-	want := fmt.Sprintf(`device_name=%q`, r.device.Name)
+	want := fmt.Sprintf(`device_id="%d"`, r.device.ScanDeviceID)
 	for _, line := range strings.Split(rec.Body.String(), "\n") {
 		if strings.HasPrefix(line, "device_silent{") && strings.Contains(line, want) {
 			f, err := strconv.ParseFloat(line[strings.LastIndex(line, " ")+1:], 64)
