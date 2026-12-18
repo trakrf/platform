@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/trakrf/platform/backend/internal/models/scandevice"
@@ -217,4 +218,22 @@ func (s *Storage) DeleteScanDevice(ctx context.Context, orgID, id int) (bool, er
 		return false, fmt.Errorf("could not delete scan device: %w", err)
 	}
 	return rowsAffected > 0, nil
+}
+
+// MarkFirstHeartbeat records the device's first heartbeat time. It sets the
+// column only while it is NULL, so a later call changes nothing. A call that
+// matches no live device in the org is not an error.
+func (s *Storage) MarkFirstHeartbeat(ctx context.Context, orgID, deviceID int, at time.Time) error {
+	err := s.WithOrgTx(ctx, orgID, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `
+			UPDATE trakrf.scan_devices
+			   SET first_heartbeat_at = $3
+			 WHERE id = $1 AND org_id = $2 AND deleted_at IS NULL AND first_heartbeat_at IS NULL`,
+			deviceID, orgID, at)
+		return err
+	})
+	if err != nil {
+		return fmt.Errorf("failed to mark first heartbeat: %w", err)
+	}
+	return nil
 }
