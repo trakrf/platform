@@ -38,9 +38,11 @@ func ruleFor(r storage.ScanRoute, cfg Config) rule {
 // whose heartBeatFlag is true. It runs on the MQTT callback for every CS463
 // message, so a cheap byte search comes first. A read has no heartBeatFlag
 // bytes and skips the decode. Known limit: a key written with a JSON Unicode
-// escape is not seen as a heartbeat. The decoder matches keys without regard to
-// case: a key in another case counts only if the exact key is absent, and if
-// both are present the later one wins.
+// escape is not seen as a heartbeat. The byte search is case-sensitive but the
+// decoder matches keys without regard to case, so a flag key in another case
+// counts only if the bytes heartBeatFlag also appear somewhere in the payload.
+// If the exact key and a key in another case are both present, the later one
+// wins.
 func isCS463Heartbeat(payload []byte) bool {
 	if !bytes.Contains(payload, []byte("heartBeatFlag")) {
 		return false
