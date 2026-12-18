@@ -151,6 +151,58 @@ func TestListScanTopics(t *testing.T) {
 	assert.Len(t, topics, 1)
 }
 
+func TestListScanTopics_InactiveDeviceStaysListed(t *testing.T) {
+	db := testutil.SetupTestDBFull(t)
+	ctx := context.Background()
+	orgID := testutil.CreateTestAccount(t, db.AdminPool)
+	active := registerDevice(t, db, orgID, "live-reader")
+	inactive := registerDevice(t, db, orgID, "paused-reader")
+	_, err := db.AdminPool.Exec(ctx,
+		`UPDATE trakrf.scan_devices SET is_active = false WHERE id = $1`, inactive.ID)
+	require.NoError(t, err)
+
+	topics, err := db.Store.ListScanTopics(ctx)
+	require.NoError(t, err)
+
+	// Ingest continues for an inactive device, so it stays in the list.
+	rInactive, ok := topics["trakrf.id/paused-reader/reads"]
+	require.True(t, ok, "inactive device must stay in the list")
+	assert.Equal(t, inactive.ID, rInactive.ScanDeviceID)
+	assert.False(t, rInactive.IsActive)
+	assert.True(t, topics["trakrf.id/live-reader/reads"].IsActive)
+	assert.Equal(t, active.ID, topics["trakrf.id/live-reader/reads"].ScanDeviceID)
+}
+
+func TestListScanTopics_NamesAndFirstHeartbeat(t *testing.T) {
+	db := testutil.SetupTestDBFull(t)
+	ctx := context.Background()
+	orgID := testutil.CreateTestAccount(t, db.AdminPool)
+	dev := registerDevice(t, db, orgID, "named-reader")
+	other := registerGLS10Device(t, db, orgID, "quiet-gateway")
+	var orgName string
+	require.NoError(t, db.AdminPool.QueryRow(ctx,
+		`SELECT name FROM trakrf.organizations WHERE id = $1`, orgID).Scan(&orgName))
+	beat := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	_, err := db.AdminPool.Exec(ctx,
+		`UPDATE trakrf.scan_devices SET first_heartbeat_at = $2 WHERE id = $1`, dev.ID, beat)
+	require.NoError(t, err)
+
+	topics, err := db.Store.ListScanTopics(ctx)
+	require.NoError(t, err)
+
+	r := topics["trakrf.id/named-reader/reads"]
+	assert.Equal(t, "Test Reader", r.Name)
+	assert.NotEmpty(t, orgName)
+	assert.Equal(t, orgName, r.OrgName)
+	require.NotNil(t, r.FirstHeartbeatAt)
+	assert.True(t, beat.Equal(*r.FirstHeartbeatAt))
+
+	q := topics["trakrf.id/quiet-gateway/reads"]
+	assert.Equal(t, other.ID, q.ScanDeviceID)
+	assert.Equal(t, "Test Gateway", q.Name)
+	assert.Nil(t, q.FirstHeartbeatAt)
+}
+
 func TestResolveScanTopic_UnknownTopic(t *testing.T) {
 	db := testutil.SetupTestDBFull(t)
 	ctx := context.Background()
