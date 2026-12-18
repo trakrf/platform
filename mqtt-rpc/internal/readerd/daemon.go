@@ -76,6 +76,13 @@ type Daemon struct {
 
 	credInfo *readerrpc.CredentialInfo // the last rotation, for the status; under statusMu
 	credProb *credential.Pending       // the rotation this start must confirm; under statusMu
+	// The two proofs credProb waits for (credprobation.go); under statusMu.
+	credAnswered, credPublished bool
+	// apiHealthySince is when the reader's API last became healthy, by this
+	// process's clock; zero while it is not. credStartWaits counts the times
+	// the probation was put off for a starting reader. Both under statusMu.
+	apiHealthySince time.Time
+	credStartWaits  int
 }
 
 // CloudServerFault is the golden CloudServer fault for the retained health:
@@ -140,6 +147,21 @@ func (d *Daemon) Start() error {
 				return
 			}
 			d.log.Info().Str("rpc_topic", rpcTopic).Str("status_topic", statusTopic).Msg("connected; rpc subscribed, online published")
+			if d.credentialOnProbation() {
+				// Evidence only: the daemon never acts on a read. A retained
+				// message is not a fresh publish, and proves nothing.
+				reads := ReadsTopic(d.cfg.Broker.BaseTopic)
+				if tok := c.Subscribe(reads, 0, func(_ mqtt.Client, m mqtt.Message) {
+					if !m.Retained() {
+						go d.vendorPublished()
+					}
+				}); tok.Wait() && tok.Error() != nil {
+					d.log.Error().Err(tok.Error()).Str("topic", reads).Msg("subscribe reads failed")
+				}
+				if !d.credentialOnProbation() {
+					c.Unsubscribe(reads) // confirmed while subscribing
+				}
+			}
 			if d.onProbation() {
 				go func() {
 					if err := d.selfTest(); err != nil {

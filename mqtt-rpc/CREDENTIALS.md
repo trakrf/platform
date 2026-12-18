@@ -35,8 +35,9 @@ A request for the login the reader is already on, such as a retry after a
 lost reply, answers `rotated: false` at once and changes nothing.
 
 Listed in `supports[]` only when the daemon has both its key and a way to save
-the reader's login. **No reader has the second yet**, so this build never
-advertises the method and answers it with "unsupported method".
+the reader's login. A CS463 has the second when its broker login comes from the
+reader's CloudServer entry. With `READERD_BROKER_URL` set the login is in the
+environment, and the method is not advertised and answers "unsupported method".
 
 When it can run, the daemon:
 
@@ -75,12 +76,63 @@ reader's log: the reader's own app can echo what it was sent.
 
 ### After the restart
 
-The restarted daemon is on probation, as after an update: it sends itself a
-`Reader.GetCapabilities` through the broker. Answering any rpc confirms the new
-login and deletes `previous`. If nothing is answered within 60 s
-(`READERD_CRED_SWITCH_TIMEOUT`, a Go duration), the daemon saves the old login
-back and restarts onto it. If the new login never landed (the daemon came back
-on the old one), the rotation is recorded as rolled back at once.
+The restarted daemon is on probation, as after an update. Two things confirm
+the new login and delete `previous`:
+
+- the daemon answers an rpc: it sends itself a `Reader.GetCapabilities` through
+  the broker;
+- the reader's own app publishes on it: the daemon subscribes to `<base>/reads`
+  for the length of the probation and waits for one message that is not
+  retained. A tag read counts. So does the app's MQTT heartbeat, which
+  commissioning turns on, every 30 s on the same topic.
+
+If either is missing after 60 s (`READERD_CRED_SWITCH_TIMEOUT`, a Go duration),
+the daemon saves the old login back and restarts onto it; the status
+document's `error` says which. If the new login never landed (the daemon came
+back on the old one), the rotation is recorded as rolled back at once.
+
+The 60 s are not judged while the reader's own app is still starting. After a
+power cut the daemon is up about a minute before the app, which until then can
+neither publish nor take the old login back. The daemon waits until the
+reader's API has been healthy for a full 60 s, then rolls back if a proof is
+still missing. It puts the timeout off at most five times, so a reader whose
+API never settles is judged all the same.
+
+The second proof is the only one that sees a login without write on
+`<base>/reads`: the broker drops each read without an error, and the reader
+logs every publish as sent. A reader with no heartbeat and no tag in range has
+nothing to publish, so its rotation is rolled back.
+
+### How a CS463 saves the login
+
+The daemon changes the username and password of the `TrakRF mqtt-rpc MQTT
+Server` entry through the web UI's own Modify form (`/CloudServerDetail`), as
+its web user, which needs the `CloudServer=3` right. It sends every other field
+back as it was served. Then it reads `/opt/EmbeddedGlassFish/config/CloudServer`
+and counts the write only if the entry carries the new login and nothing else
+in the file changed; otherwise it puts the old login back the same way. If
+that fails too, the reader's login is in doubt: the rotation is refused, the
+old login stays kept aside, and the daemon restarts. Back on the old login it
+records the rotation as rolled back; on the new one the probation above proves
+it or puts the old one back.
+
+The reader's app acts on a Modify by itself: it closes its MQTT client and
+connects with the new login. No restart of the app, event toggle or reboot is
+needed. An edit of the file alone is never picked up.
+
+Measured on a CS463 against a plaintext broker on the same network, with a tag
+in range:
+
+| Step | Time |
+|---|---|
+| Reader's app: old connection closed to connected on the new login | 0.4 to 0.5 s; reads in between are queued and sent |
+| Daemon: off the broker for its restart | about 6 s |
+| Request to `confirmed` | about 12 s |
+| A login without write on `<base>/reads`: reads lost until the rollback | about 68 s (the 60 s probation, then the switch back) |
+
+The form's reply does not wait for the reconnect. A TLS broker adds its
+handshake to the first row: 0.65 s on the same network, about 8 s to a remote
+one.
 
 The retained status document carries the most recent rotation:
 
@@ -95,7 +147,7 @@ never logged, replied or put on the status document.
 ### What the broker must allow a reader's login
 
 The test and the probation prove only what the reader can check alone: read
-`<base>/rpc`, and write and read under `<base>/`. The daemon's update self-test
+`<base>/rpc`, and write and read under `<base>/`, `<base>/reads` included. The daemon's update self-test
 already assumes a login may publish to its own `rpc` topic.
 
 Today the daemon publishes each reply to the caller's topic (`trakrf-cloud/…`,

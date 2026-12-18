@@ -83,7 +83,7 @@ func (d *Daemon) probationLoop() {
 // is the commit criterion.
 func (d *Daemon) answered() {
 	if d.rot != nil {
-		d.confirmCredential()
+		d.credentialAnswered()
 	}
 	if d.updater == nil || !d.updater.OnProbation() {
 		return

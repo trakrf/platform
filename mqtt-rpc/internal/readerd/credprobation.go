@@ -8,11 +8,20 @@ import (
 )
 
 // After a rotation the daemon restarts onto the new login. That start is on
-// probation: it must answer an rpc through the broker (the self-test, or any
-// cloud request) within the switch timeout, or the old login goes back and
-// the daemon restarts again. Answering proves more than connecting does: a
-// login with no read on the rpc topic still connects, and its subscription
-// is still granted, but no request ever arrives.
+// probation: within the switch timeout it must answer an rpc through the
+// broker (the self-test, or any cloud request) and see the reader's own app
+// publish on the reads topic, or the old login goes back and the daemon
+// restarts again. Answering proves more than connecting does: a login with no
+// read on the rpc topic still connects, and its subscription is still
+// granted, but no request ever arrives. The publish proves the half the
+// daemon cannot do itself: a login that may not write reads is dropped by the
+// broker without an error, and the reader's app logs every publish as sent.
+// A tag read counts, and so does the app's MQTT heartbeat, which makes a
+// message when no tag is in range. A reader with neither cannot rotate.
+
+// ReadsTopic is where the reader's own app publishes: the CloudServer entry's
+// topic, which commissioning sets to <base>/reads.
+func ReadsTopic(base string) string { return base + "/reads" }
 
 // DefaultCredentialSwitchTimeout is how long a new login has to answer an rpc.
 const DefaultCredentialSwitchTimeout = 60 * time.Second
@@ -65,7 +74,7 @@ func (d *Daemon) startCredentialProbation() {
 	d.credProb = p
 	d.credInfo = &readerrpc.CredentialInfo{Username: p.To, State: readerrpc.CredentialStatePending, At: p.At.UTC().Format(time.RFC3339)}
 	d.statusMu.Unlock()
-	log.Warn().Dur("timeout", wait).Msg("on the new broker login; it must answer an rpc or the old one goes back")
+	log.Warn().Dur("timeout", wait).Msg("on the new broker login; it must answer an rpc and the reader must publish on it, or the old one goes back")
 	d.after(wait, d.credentialTimedOut)
 }
 
@@ -76,34 +85,109 @@ func (d *Daemon) credentialOnProbation() bool {
 	return d.credProb != nil
 }
 
-// takeProbation ends the probation and returns it; nil when it had already
-// ended. Whoever takes it, the confirmation or the timeout, acts alone.
-func (d *Daemon) takeProbation() *credential.Pending {
+// takeProbation ends the probation and returns it, with what it was still
+// waiting for; nil when it had already ended. Whoever takes it, the
+// confirmation or the timeout, acts alone. With onlyIfProven it is taken only
+// once both proofs are in.
+func (d *Daemon) takeProbation(onlyIfProven bool) (p *credential.Pending, missing string) {
 	d.statusMu.Lock()
 	defer d.statusMu.Unlock()
-	p := d.credProb
+	switch {
+	case !d.credAnswered:
+		missing = "no rpc answered on the new login"
+	case !d.credPublished:
+		missing = "the reader published nothing on the new login (it may lack write on the reads topic; with no tag in range the reader's MQTT heartbeat must be on)"
+	}
+	if d.credProb == nil || (onlyIfProven && missing != "") {
+		return nil, missing
+	}
+	p = d.credProb
 	d.credProb = nil
-	return p
+	return p, missing
 }
 
-// confirmCredential is called when an rpc was answered: the new login works.
+// credentialAnswered is called when an rpc was answered on this login.
+func (d *Daemon) credentialAnswered() {
+	d.statusMu.Lock()
+	d.credAnswered = true
+	d.statusMu.Unlock()
+	d.confirmCredential()
+}
+
+// vendorPublished is called when a message from the reader's own app arrived
+// on the reads topic.
+func (d *Daemon) vendorPublished() {
+	d.statusMu.Lock()
+	d.credPublished = true
+	d.statusMu.Unlock()
+	d.confirmCredential()
+}
+
+// confirmCredential ends the probation once both proofs are in: the new
+// login works for the daemon and for the reader's app.
 func (d *Daemon) confirmCredential() {
-	p := d.takeProbation()
-	if p == nil {
-		return
+	if p, _ := d.takeProbation(true); p != nil {
+		d.credentialConfirmed(p)
+	}
+}
+
+// credentialConfirmed records a proven login. p is the probation its caller took.
+func (d *Daemon) credentialConfirmed(p *credential.Pending) {
+	if d.client != nil {
+		d.client.Unsubscribe(ReadsTopic(d.cfg.Broker.BaseTopic)) // the reads were only evidence
 	}
 	to := p.To
 	if err := d.rot.store.ClearPending(); err != nil {
 		d.log.Error().Err(err).Msg("clear pending rotation failed")
 	}
-	d.log.Info().Str("username", to).Msg("new broker login confirmed: answered an rpc through the broker")
+	d.log.Info().Str("username", to).Msg("new broker login confirmed: answered an rpc through the broker, and the reader published on it")
 	d.setCredentialInfo(readerrpc.CredentialInfo{Username: to, State: readerrpc.CredentialStateConfirmed, At: d.now().UTC().Format(time.RFC3339)})
+}
+
+// maxStartWaits bounds how often the timeout is put off for a reader that is
+// still starting: with the default timeout, about five minutes on top of the
+// first one, against a boot of about two. A reader whose API keeps flapping
+// is then judged anyway, so a login that does not work cannot stay for good.
+const maxStartWaits = 5
+
+// readerStillStarting returns how much longer the probation must wait because
+// the reader's own app has not been up for a full switch timeout; zero when
+// the timeout may be judged. After a boot the daemon runs about a minute
+// before the app serves its API, and until then the app can neither publish
+// nor take the old login back. A daemon with no health monitor never waits.
+func (d *Daemon) readerStillStarting() time.Duration {
+	wait := d.credentialSwitchTimeout()
+	d.statusMu.Lock()
+	defer d.statusMu.Unlock()
+	if d.credProb == nil || d.health == nil || d.credStartWaits >= maxStartWaits {
+		return 0
+	}
+	if !d.apiHealthySince.IsZero() {
+		// Both times are this process's own: the reader's clock is stepped
+		// from its factory date after a power cut, in just this window.
+		up := d.now().Sub(d.apiHealthySince)
+		if up >= wait {
+			return 0
+		}
+		wait -= up
+	}
+	d.credStartWaits++
+	return wait
 }
 
 // credentialTimedOut puts the old login back and restarts onto it.
 func (d *Daemon) credentialTimedOut() {
-	p := d.takeProbation()
+	if wait := d.readerStillStarting(); wait > 0 {
+		d.log.Warn().Dur("wait", wait).Msg("new broker login not proven yet, but the reader's app has not been up for a full timeout; waiting")
+		d.after(wait, d.credentialTimedOut)
+		return
+	}
+	p, missing := d.takeProbation(false)
 	if p == nil {
+		return
+	}
+	if missing == "" {
+		d.credentialConfirmed(p) // the last proof landed as the timer fired
 		return
 	}
 	to := p.To
@@ -118,8 +202,8 @@ func (d *Daemon) credentialTimedOut() {
 	if err := d.rot.store.ClearPending(); err != nil {
 		log.Error().Err(err).Msg("clear pending rotation failed")
 	}
-	log.Error().Dur("timeout", d.credentialSwitchTimeout()).Msg("new broker login answered no rpc in time; old login restored, restarting onto it")
+	log.Error().Dur("timeout", d.credentialSwitchTimeout()).Str("missing", missing).Msg("new broker login not proven in time; old login restored, restarting onto it")
 	d.setCredentialInfo(readerrpc.CredentialInfo{Username: to, State: readerrpc.CredentialStateRolledBack,
-		At: d.now().UTC().Format(time.RFC3339), Error: "no rpc answered on the new login within " + d.credentialSwitchTimeout().String()})
+		At: d.now().UTC().Format(time.RFC3339), Error: missing + " within " + d.credentialSwitchTimeout().String()})
 	d.after(d.powerDelay, d.rot.restart)
 }
