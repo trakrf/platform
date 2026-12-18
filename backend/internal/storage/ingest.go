@@ -23,7 +23,8 @@ type ScanRoute struct {
 	OrgID        int
 	ScanDeviceID int
 	DeviceType   string
-	// Filled by ListScanTopics only; ResolveScanTopic leaves them zero.
+	// Filled by ListScanTopics only; ResolveScanTopic leaves them zero, so on
+	// its routes zero means unknown, not inactive.
 	IsActive         bool
 	Name             string
 	OrgName          string
