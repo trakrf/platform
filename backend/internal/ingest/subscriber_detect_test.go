@@ -47,6 +47,8 @@ type fakeScanStore struct {
 	deviceType   string // routed device type; CS463 when empty
 }
 
+func (*fakeScanStore) MarkFirstHeartbeat(context.Context, int, int, time.Time) error { return nil }
+
 func (*fakeScanStore) InsertRawTagScan(context.Context, string, []byte) (int64, error) {
 	return 1, nil
 }

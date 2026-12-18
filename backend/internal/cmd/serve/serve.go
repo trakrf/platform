@@ -322,6 +322,9 @@ func Run(ctx context.Context, info buildinfo.Info, frontendFS fs.FS) error {
 		}
 		subscriber.SetStages(func() ingest.Stages { return newOrgStages(stageDeps) }, arbCfg)
 		subscriber.SetPresence(presenceEngine)
+		// Device liveness: paused until the broker connects, and synced once
+		// because the first reconcile ran before its hook existed.
+		subscriber.TrackLiveness(log.With().Str("component", "liveness").Logger())
 		if err := subscriber.Start(); err != nil {
 			log.Error().Err(err).Msg("Failed to start MQTT subscriber")
 			return err
