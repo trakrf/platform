@@ -165,6 +165,22 @@ describe('useCameraScanner', () => {
     );
   });
 
+  it('strips a numeric read the way the sled does, and leaves one with letters alone', async () => {
+    getUserMedia.mockResolvedValue(fakeStream('environment').stream);
+    detect.mockResolvedValueOnce([
+      { rawValue: '0024600017077', format: 'ean_13' },
+      { rawValue: '0012-AB', format: 'code_128' },
+    ]);
+    const onRead = vi.fn();
+
+    const video = fakeVideo();
+    renderHook(() => useCameraScanner(video, onRead));
+
+    await waitFor(() => expect(onRead).toHaveBeenCalledTimes(2));
+    expect(onRead).toHaveBeenCalledWith({ barcode: '24600017077', symbology: 'EAN/UPC' });
+    expect(onRead).toHaveBeenCalledWith({ barcode: '0012-AB', symbology: 'Code 128' });
+  });
+
   it('reports a label held in view once', async () => {
     getUserMedia.mockResolvedValue(fakeStream('environment').stream);
     detect.mockResolvedValue([{ rawValue: 'QR-1', format: 'qr_code' }]);
@@ -222,7 +238,7 @@ describe('useCameraScanner', () => {
     renderHook(() => useCameraScanner(video, onRead));
 
     await waitFor(() =>
-      expect(onRead).toHaveBeenCalledWith({ barcode: '0123456789012', symbology: 'EAN/UPC' }),
+      expect(onRead).toHaveBeenCalledWith({ barcode: '123456789012', symbology: 'EAN/UPC' }),
     );
   });
 

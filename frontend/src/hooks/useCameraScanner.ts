@@ -17,6 +17,7 @@ import * as Sentry from '@sentry/react';
 import { loadBarcodeDetector } from '@/lib/camera/zxing';
 import { CAMERA_FORMATS, toSymbology } from '@/lib/camera/symbology';
 import { createRepeatFilter } from '@/lib/camera/repeatFilter';
+import { stripNumericLeadingZeros } from '@/lib/barcode/numeric';
 
 export type CameraStatus =
   | 'starting'
@@ -188,7 +189,7 @@ export function useCameraScanner(
               if (!code.rawValue || !repeats.isNew(code.rawValue)) continue;
               try {
                 onReadRef.current({
-                  barcode: code.rawValue,
+                  barcode: stripNumericLeadingZeros(code.rawValue),
                   symbology: toSymbology(code.format),
                 });
               } catch (err) {
