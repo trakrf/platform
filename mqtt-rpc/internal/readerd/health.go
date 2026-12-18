@@ -64,6 +64,10 @@ type MonitorDeps struct {
 	Probe func(ctx context.Context) (state, detail string)
 	// Reconcile applies the golden config; nil means reconcile is off.
 	Reconcile func(ctx context.Context) error
+	// Heartbeat sets the reader's heartbeat after each successful Reconcile and
+	// is retried by itself, so its failure never re-runs the reconcile (and its
+	// inventory re-arm). nil means there is none.
+	Heartbeat func(ctx context.Context) error
 	Host      Host
 	Store     rebootCounter
 	// Publish receives the health whenever it changes.
@@ -107,6 +111,8 @@ type Monitor struct {
 	step          string    // last recovery action this episode
 	needReconcile bool
 	lastReconcile time.Time
+	needHeartbeat bool
+	lastHeartbeat time.Time
 }
 
 // NewMonitor builds a monitor. It reads the persisted reboot count once so the
@@ -176,6 +182,7 @@ func (m *Monitor) Tick(ctx context.Context) {
 		// The adapter cannot probe; nothing to act on.
 	case readerrpc.APIHealthy:
 		m.healthy(ctx, now, &h)
+		m.heartbeat(ctx, now)
 	default:
 		m.unhealthy(ctx, now, &h)
 	}
@@ -233,8 +240,29 @@ func (m *Monitor) healthy(ctx context.Context, now time.Time, h *readerrpc.Healt
 		return
 	}
 	m.needReconcile = false
+	m.needHeartbeat, m.lastHeartbeat = m.deps.Heartbeat != nil, time.Time{}
 	h.GoldenConfig = readerrpc.GoldenApplied
 	m.log.Info().Msg("golden-config reconcile complete")
+}
+
+// heartbeat runs the heartbeat step once the reconcile is done, and again on the
+// retry interval until it succeeds. It does not change the golden-config status.
+func (m *Monitor) heartbeat(ctx context.Context, now time.Time) {
+	if !m.needHeartbeat || m.needReconcile {
+		return
+	}
+	if !m.lastHeartbeat.IsZero() && now.Sub(m.lastHeartbeat) < m.policy.ReconcileRetry {
+		return
+	}
+	m.lastHeartbeat = now
+	hctx, cancel := context.WithTimeout(ctx, reconcileTimeout)
+	err := m.deps.Heartbeat(hctx)
+	cancel()
+	if err != nil {
+		m.log.Error().Err(err).Dur("retry_in", m.policy.ReconcileRetry).Msg("heartbeat not set on the reader; reads are unaffected; will retry")
+		return
+	}
+	m.needHeartbeat = false
 }
 
 func (m *Monitor) unhealthy(ctx context.Context, now time.Time, h *readerrpc.Health) {

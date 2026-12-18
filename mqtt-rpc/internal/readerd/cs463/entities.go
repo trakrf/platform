@@ -72,6 +72,22 @@ func (c *Client) ListDataFormat(ctx context.Context, session string) (map[string
 	return rowsToMap(doc.Rows, "data_format_id"), nil
 }
 
+// ListHeartBeat returns heartbeats keyed by heart_beat_id.
+func (c *Client) ListHeartBeat(ctx context.Context, session string) (map[string]EntityRow, error) {
+	var doc struct {
+		XMLName xml.Name  `xml:"CSL"`
+		Rows    []xmlRow  `xml:"HeartBeatList>heartbeat"`
+		Error   *xmlError `xml:"Error"`
+	}
+	if err := c.do(ctx, listParams(session, "listHeartBeat"), &doc); err != nil {
+		return nil, err
+	}
+	if doc.Error != nil {
+		return nil, fmt.Errorf("cs463: listHeartBeat failed: %s", doc.Error.Msg)
+	}
+	return rowsToMap(doc.Rows, "heart_beat_id"), nil
+}
+
 // ListTriggeringLogic returns triggering logics keyed by logic_id.
 func (c *Client) ListTriggeringLogic(ctx context.Context, session string) (map[string]EntityRow, error) {
 	var doc struct {
@@ -187,4 +203,10 @@ func (c *Client) AddEvent(ctx context.Context, session string, p url.Values) err
 }
 func (c *Client) ModEvent(ctx context.Context, session string, p url.Values) error {
 	return c.writeEntity(ctx, session, "modEvent", p)
+}
+func (c *Client) AddHeartBeat(ctx context.Context, session string, p url.Values) error {
+	return c.writeEntity(ctx, session, "addHeartBeat", p)
+}
+func (c *Client) ModHeartBeat(ctx context.Context, session string, p url.Values) error {
+	return c.writeEntity(ctx, session, "modHeartBeat", p)
 }

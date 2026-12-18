@@ -25,7 +25,15 @@ const (
 	NameTrigger    = "TrakRF mqtt-rpc Trigger"
 	NameAction     = "TrakRF mqtt-rpc Action"
 	NameEvent      = "TrakRF mqtt-rpc Event"
+	// The heartbeat pair carries the names the commissioning step gives them, so a
+	// reader commissioned before the daemon owned them is adopted, not given a second set.
+	NameHeartbeatFormat = "TrakRF mqtt-rpc Heartbeat Format"
+	NameHeartbeat       = "TrakRF mqtt-rpc Heartbeat"
 )
+
+// GoldenHeartbeatIntervalS is how often the vendor app publishes its heartbeat.
+// The app refuses less than 30.
+const GoldenHeartbeatIntervalS = 30
 
 // Golden tunables (validated TRA-994 bench, cs463-212). Dwell couples to dedup:
 // dwell <= dedup <= dwell*antennas.
@@ -78,6 +86,50 @@ func goldenDataFormatParams() url.Values {
 		p.Set("tagDataField"+n, f.field)
 		p.Set("tagDataLabel"+n, f.label)
 	}
+	return p
+}
+
+// goldenHeartbeatFields are the heartbeat's own format. Under the reads format the
+// app publishes a heartbeat as a read with one empty tag, which the parser would
+// take for a real read; these seven fields have no tag list, so it parses to nothing.
+var goldenHeartbeatFields = []struct{ field, label string }{
+	{"RFIDReaderName", "rfidReaderName"},
+	{"RFIDReaderInternalSerialNumber", "rfidReaderInternalSerialNumber"},
+	{"RFIDReaderSerialNumber", "rfidReaderSerialNumber"},
+	{"HeartBeatFlag", "heartBeatFlag"},
+	{"TimeOfHeartBeat", "timeOfHeartBeat"},
+	{"TimeStampOfHeartBeat", "timeStampOfHeartBeat"},
+	{"TimeZone", "timeZone"},
+}
+
+func goldenHeartbeatFormatParams() url.Values {
+	p := url.Values{}
+	p.Set("data_format_id", NameHeartbeatFormat)
+	p.Set("desc", managedDesc)
+	p.Set("format", "JSON")
+	for i, f := range goldenHeartbeatFields {
+		n := strconv.Itoa(i + 1)
+		p.Set("field"+n, f.field)
+		p.Set("label"+n, f.label)
+	}
+	return p
+}
+
+// goldenHeartbeatParams is an MQTT heartbeat through the golden CloudServer: the
+// client that carries the reads, so it stops when they stop. enableReset does
+// nothing for the MQTT type (only the arping heartbeat resets the network).
+func goldenHeartbeatParams() url.Values {
+	p := url.Values{}
+	p.Set("heart_beat_id", NameHeartbeat)
+	p.Set("type", "MQTT")
+	p.Set("interval", strconv.Itoa(GoldenHeartbeatIntervalS))
+	p.Set("address", "")
+	p.Set("server_id", NameMQTTServer)
+	p.Set("data_format_id", NameHeartbeatFormat)
+	p.Set("enableReset", "false")
+	p.Set("resetPort", "ethernet")
+	p.Set("tryBeforeReset", "5")
+	p.Set("enable", "true")
 	return p
 }
 
@@ -165,6 +217,29 @@ func dataFormatDrift(cur EntityRow) bool {
 	}
 	return !pairsMatch(cur, "field", "label", goldenDataFields) ||
 		!pairsMatch(cur, "tagDataField", "tagDataLabel", goldenTagDataFields)
+}
+
+// heartbeatFormatDrift: any field other than the seven, or a tag list, is drift. A
+// tag list is what turns a heartbeat into a fake read.
+func heartbeatFormatDrift(cur EntityRow) bool {
+	if !strings.EqualFold(cur["format"], "JSON") {
+		return true
+	}
+	return !pairsMatch(cur, "field", "label", goldenHeartbeatFields) ||
+		!pairsMatch(cur, "tagDataField", "tagDataLabel", nil)
+}
+
+// heartbeatDrift covers what stops the heartbeat arriving, or arriving as itself,
+// plus the interval. Nothing else owns the interval, the payload does not carry it
+// and the reader has no upper limit, so a later "no heartbeat" alert can only
+// assume one value. address, enableReset, resetPort and tryBeforeReset do nothing
+// for the MQTT type and are not compared: that would risk a rewrite on every start.
+func heartbeatDrift(cur EntityRow) bool {
+	return !strings.EqualFold(cur["type"], "MQTT") ||
+		cur["server_id"] != NameMQTTServer ||
+		cur["data_format_id"] != NameHeartbeatFormat ||
+		!strings.EqualFold(cur["enable"], "true") ||
+		cur["interval"] != strconv.Itoa(GoldenHeartbeatIntervalS)
 }
 
 // pairsMatch verifies the reader's numbered field/label pairs equal golden's, with

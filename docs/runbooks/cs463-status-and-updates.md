@@ -31,6 +31,11 @@ the API is healthy. Read the whole document with `mqtt-rpcctl status -base
 failed; will retry`. The daemon retries every 5 minutes, so after fixing the
 password in `/opt/trakrf/mqtt-rpcd.env` either restart it or wait.
 
+**`golden=applied` does not cover the heartbeat.** A reader that refuses it
+still reads and still shows `applied`; the journal has `heartbeat not set on
+the reader`. The usual cause is the daemon's web user lacking the heartbeat
+right: give it `HeartBeatNotification=3`, then restart the daemon.
+
 **The recovery ladder, in full.** `/API` unhealthy for 6 minutes marks the
 reader wedged. The daemon stops the vendor app, kills what is left of it and
 starts it again; one recorded restart took about 2 minutes to serve. If `/API`

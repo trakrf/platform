@@ -28,6 +28,7 @@ type rig struct {
 	now       time.Time
 	probe     string
 	reconcile []error // results to return, in order; nil entries succeed
+	heartbeat []error // the same, for the heartbeat step
 	events    []string
 	published []readerrpc.Health
 	store     RebootStore
@@ -92,6 +93,15 @@ func newRig(t *testing.T, p HealthPolicy, reconcile bool) *rig {
 			}
 			err := r.reconcile[0]
 			r.reconcile = r.reconcile[1:]
+			return err
+		}
+		deps.Heartbeat = func(context.Context) error {
+			r.events = append(r.events, "heartbeat")
+			if len(r.heartbeat) == 0 {
+				return nil
+			}
+			err := r.heartbeat[0]
+			r.heartbeat = r.heartbeat[1:]
 			return err
 		}
 	}
@@ -173,6 +183,36 @@ func TestMonitor_ReconcileFailureRetriedOnInterval(t *testing.T) {
 	}
 }
 
+// A heartbeat that cannot be set (the reader was slow, the session slot busy) is
+// retried by itself. Re-running the reconcile would stop and restart inventory
+// on a reader whose read config is already applied.
+func TestMonitor_HeartbeatFailureRetriedWithoutReconcile(t *testing.T) {
+	r := newRig(t, DefaultHealthPolicy(), true)
+	r.heartbeat = []error{context.DeadlineExceeded, nil}
+	r.run(H, 4*time.Minute)
+	if r.count("heartbeat") != 1 || r.last().GoldenConfig != readerrpc.GoldenApplied {
+		t.Fatalf("heartbeats in 4 min = %d, golden = %q; want 1, applied", r.count("heartbeat"), r.last().GoldenConfig)
+	}
+	r.run(H, 10*time.Minute)
+	if r.count("heartbeat") != 2 || r.count("reconcile") != 1 {
+		t.Fatalf("heartbeats = %d, reconciles = %d; want 2 and 1 (events %q)", r.count("heartbeat"), r.count("reconcile"), r.events)
+	}
+}
+
+// A failed reconcile leaves the heartbeat alone until the reconcile succeeds.
+func TestMonitor_HeartbeatWaitsForReconcile(t *testing.T) {
+	r := newRig(t, DefaultHealthPolicy(), true)
+	r.reconcile = []error{errors.New("reader busy"), nil}
+	r.run(H, 4*time.Minute)
+	if r.count("heartbeat") != 0 {
+		t.Fatalf("heartbeat ran before the reconcile succeeded: %q", r.events)
+	}
+	r.run(H, 2*time.Minute)
+	if r.count("heartbeat") != 1 {
+		t.Fatalf("heartbeats after the reconcile = %d, want 1 (events %q)", r.count("heartbeat"), r.events)
+	}
+}
+
 // An app restart stops inventory, so recovering from an outage re-runs the
 // reconcile, which re-arms the golden event.
 func TestMonitor_ReconcileAgainAfterRecovery(t *testing.T) {
@@ -201,8 +241,8 @@ func TestMonitor_WedgeLadder(t *testing.T) {
 	r := newRig(t, p, true)
 	r.run(H, time.Minute)
 
-	r.run(D, p.WedgeAfter) // the ticks up to, not including, WedgeAfter
-	if r.last().Wedged || len(r.events) != 1 {
+	r.run(D, p.WedgeAfter)                     // the ticks up to, not including, WedgeAfter
+	if r.last().Wedged || len(r.events) != 2 { // the reconcile and its heartbeat, nothing else
 		t.Fatalf("acted before the grace window: %q, %+v", r.events, r.last())
 	}
 

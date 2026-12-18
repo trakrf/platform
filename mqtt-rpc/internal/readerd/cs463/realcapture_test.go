@@ -23,6 +23,7 @@ func serveCapture(t *testing.T, name string) *entFake {
 		"listTriggeringLogic": string(data),
 		"listResultantAction": string(data),
 		"listEvent":           string(data),
+		"listHeartBeat":       string(data),
 	})
 }
 
@@ -101,5 +102,57 @@ func TestRealCapture_ListTriggeringLogic(t *testing.T) {
 	}
 	if tr["capture_point"] == "" {
 		t.Error("real trigger missing capture_point (concatenated form triggerDrift normalizes against)")
+	}
+}
+
+// Captured from a bench reader that the commissioning step had set up, so this is
+// the row the daemon meets on a reader commissioned before it owned the heartbeat.
+func TestRealCapture_ListHeartBeat(t *testing.T) {
+	f := serveCapture(t, "cs463-84020a_listHeartBeat.xml")
+	defer f.close()
+	rows, err := f.client().ListHeartBeat(context.Background(), "sid")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 7 {
+		t.Fatalf("want the 7 heartbeats in the capture, got %d", len(rows))
+	}
+	hb, ok := rows[NameHeartbeat]
+	if !ok {
+		t.Fatalf("%q not parsed from the capture", NameHeartbeat)
+	}
+	if hb["interval"] != "30" {
+		t.Errorf("commissioned interval = %q, want 30", hb["interval"])
+	}
+	// interval included: heartbeatDrift compares it, and the commissioned 30 matches.
+	if heartbeatDrift(hb) {
+		t.Errorf("the commissioned heartbeat must be adopted as it is, not rewritten: %v", hb)
+	}
+	if !heartbeatDrift(rows["Ping of DNS Server (Example Only)"]) {
+		t.Error("a factory ICMP heartbeat must read as drift")
+	}
+}
+
+// Same reader, same moment: the format the commissioning step made for the heartbeat.
+func TestRealCapture_ListHeartbeatFormat(t *testing.T) {
+	f := serveCapture(t, "cs463-84020a_listDataFormat.xml")
+	defer f.close()
+	rows, err := f.client().ListDataFormat(context.Background(), "sid")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hf, ok := rows[NameHeartbeatFormat]
+	if !ok {
+		t.Fatalf("%q not parsed from the capture; got %d rows", NameHeartbeatFormat, len(rows))
+	}
+	if heartbeatFormatDrift(hf) {
+		t.Errorf("the commissioned heartbeat format must be adopted as it is: %v", hf)
+	}
+	reads, ok := rows[NameDataFormat]
+	if !ok {
+		t.Fatalf("%q not parsed from the capture", NameDataFormat)
+	}
+	if !heartbeatFormatDrift(reads) {
+		t.Error("the reads format has a tag list and must read as drift for a heartbeat")
 	}
 }
