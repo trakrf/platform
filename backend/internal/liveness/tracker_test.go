@@ -428,6 +428,16 @@ func TestTracker_ConcurrentCallsKeepLastReportEqualToState(t *testing.T) {
 	)
 	tr.Sync(devs)
 
+	// One deterministic silent + heard-again pair, so reports > 0 does not
+	// depend on how the goroutines below are scheduled.
+	gm.Lock()
+	g := gens[1]
+	gm.Unlock()
+	tick.Add(10) // past device 1's deadline
+	tr.Expire(1, g)
+	tr.Heard(1, clock())
+	require.Equal(t, 2, reports)
+
 	const n = 2000
 	var wg sync.WaitGroup
 	run := func(f func(i int)) {
@@ -457,7 +467,6 @@ func TestTracker_ConcurrentCallsKeepLastReportEqualToState(t *testing.T) {
 	run(func(i int) { tr.Snapshot(1 + i%3) })
 	wg.Wait()
 
-	assert.Positive(t, reports)
 	// Device 3 is skipped: a removed device sends no report, so a consumer must
 	// drop its last report on removal.
 	for _, id := range []int{1, 2} {
