@@ -52,12 +52,16 @@ type subscribeClient struct {
 	events *eventLog
 	err    error
 	closed bool // the connection dropped after the subscribe
+	hung   bool // the broker never acks the subscribe
 }
 
 func (c subscribeClient) IsConnectionOpen() bool { return !c.closed }
 
 func (c subscribeClient) SubscribeMultiple(map[string]byte, mqtt.MessageHandler) mqtt.Token {
 	c.events.add("subscribe")
+	if c.hung {
+		return hungToken{}
+	}
 	return doneToken{err: c.err}
 }
 
@@ -74,8 +78,9 @@ type doneToken struct {
 	err error
 }
 
-func (t doneToken) Wait() bool   { return true }
-func (t doneToken) Error() error { return t.err }
+func (t doneToken) Wait() bool                     { return true }
+func (t doneToken) WaitTimeout(time.Duration) bool { return true }
+func (t doneToken) Error() error                   { return t.err }
 
 func newLivenessSubscriber(t *testing.T, topics routes) (*Subscriber, *recordedLiveness) {
 	t.Helper()
@@ -168,6 +173,27 @@ func TestOnConnect_ResumesEvenWhenTheSubscribeFails(t *testing.T) {
 	s.onConnect(subscribeClient{events: l.events, err: errors.New("refused")})
 
 	assert.Equal(t, []string{"subscribe", "resume"}, l.events.events, "a bad filter fails every connect: the devices must still be able to go silent")
+}
+
+func TestOnConnect_ResumesWhenTheBrokerNeverAcksTheSubscribe(t *testing.T) {
+	old := brokerWaitTimeout
+	brokerWaitTimeout = time.Millisecond
+	t.Cleanup(func() { brokerWaitTimeout = old })
+	s, l := newLivenessSubscriber(t, routes{"t1": {OrgID: 1, ScanDeviceID: 1, DeviceType: scandevice.DeviceTypeCS463}})
+	var buf lockedBuffer
+	s.log = zerolog.New(&buf)
+
+	done := make(chan struct{})
+	go func() { s.onConnect(subscribeClient{events: l.events, hung: true}); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("onConnect still waits for the broker")
+	}
+
+	assert.Equal(t, []string{"subscribe", "resume"}, l.events.events, "no ack must not leave every device paused")
+	assert.Contains(t, buf.String(), `"error":"context deadline exceeded"`)
+	assert.Contains(t, buf.String(), `"message":"bulk subscribe failed"`)
 }
 
 func TestStop_PausesTheTracker(t *testing.T) {

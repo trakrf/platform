@@ -1,6 +1,7 @@
 package ingest
 
 import (
+	"cmp"
 	"context"
 	"time"
 
@@ -59,9 +60,9 @@ func (s *Subscriber) onConnect(c mqtt.Client) {
 		for _, t := range topics {
 			filters[t] = 1
 		}
-		if tok := c.SubscribeMultiple(filters, s.handleMessage); tok.Wait() && tok.Error() != nil {
+		if tok := c.SubscribeMultiple(filters, s.handleMessage); !tok.WaitTimeout(brokerWaitTimeout) || tok.Error() != nil {
 			// Resume anyway: paused timers would hide that no read arrives.
-			s.log.Error().Err(tok.Error()).Int("count", len(topics)).Msg("bulk subscribe failed")
+			s.log.Error().Err(cmp.Or(tok.Error(), context.DeadlineExceeded)).Int("count", len(topics)).Msg("bulk subscribe failed")
 		} else {
 			s.log.Info().Int("count", len(topics)).Msg("subscribed to registered topics")
 		}
