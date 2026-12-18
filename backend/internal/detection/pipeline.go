@@ -12,6 +12,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promauto"
 	"github.com/rs/zerolog"
 
+	"github.com/trakrf/platform/backend/internal/errtrack"
 	"github.com/trakrf/platform/backend/internal/storage"
 )
 
@@ -94,6 +95,7 @@ func (r *Run) Detect(ctx context.Context, tx pgx.Tx, in storage.DetectInput) err
 func detectSafely(ctx context.Context, tx pgx.Tx, st Stage, in storage.DetectInput) (pending Pending, err error) {
 	defer func() {
 		if p := recover(); p != nil {
+			errtrack.CapturePanic(ctx, "detection.stage", p, map[string]string{"stage": st.Name()})
 			err = fmt.Errorf("stage panicked: %v\n%s", p, debug.Stack())
 		}
 	}()

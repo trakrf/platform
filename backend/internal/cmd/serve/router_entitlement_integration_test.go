@@ -76,7 +76,7 @@ func setupRealRouter(t *testing.T, store *storage.Storage) *chi.Mux {
 	notificationRecipientsHandler := notificationrecipientshandler.NewHandler(store, "US")
 	lookupHandler := lookuphandler.NewHandler(store)
 	healthHandler := healthhandler.NewHandler(nil, buildinfo.Info{Version: "test"}, time.Now())
-	frontendHandler := frontendhandler.NewHandler(fstest.MapFS{}, "frontend/dist", "")
+	frontendHandler := frontendhandler.NewHandler(fstest.MapFS{}, "frontend/dist", frontendhandler.AppConfig{})
 	readstreamHandler := readstreamhandler.NewHandler(readstreamsvc.New())
 	testHandler := testhandler.NewHandler(store)
 	readerConfigHandler := readerconfighandler.NewHandler(store, nil)
