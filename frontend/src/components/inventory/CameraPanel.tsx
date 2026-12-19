@@ -5,11 +5,12 @@ import { createReadFeedback } from '@/lib/camera/readFeedback';
 import { routeBarcodeRead } from '@/lib/device/barcode-bridge';
 
 /**
- * Camera mode's panel on the Scan and Kits screens: viewfinder and decoding.
+ * The camera viewfinder and decoding: Camera mode on the Scan and Kits screens,
+ * and the camera button on the Asset form.
  *
  * Reads go through routeBarcodeRead, so they land wherever a sled barcode read
- * would. The panel is only rendered in Camera mode; unmounting it is what
- * releases the camera.
+ * would, unless onRead takes them. The panel is only rendered while the camera
+ * is wanted; unmounting it is what releases the camera.
  *
  * Each new read beeps, vibrates, and flashes the viewfinder, and its value
  * replaces the distance hint: on a phone the read list is below the fold.
@@ -20,7 +21,7 @@ const HIGHLIGHT_MS = 400;
 const FAILURE_COPY: Partial<Record<CameraStatus, { title: string; detail: string }>> = {
   denied: {
     title: 'Camera access is blocked',
-    detail: 'Allow camera access for this site in your browser settings, then switch to Camera mode again.',
+    detail: 'Allow camera access for this site in your browser settings, then turn the camera on again.',
   },
   'no-camera': {
     title: 'No camera found',
@@ -32,20 +33,25 @@ const FAILURE_COPY: Partial<Record<CameraStatus, { title: string; detail: string
   },
   error: {
     title: 'The camera could not start',
-    detail: 'It may be in use by another app. Close that app, then switch to Camera mode again.',
+    detail: 'It may be in use by another app. Close that app, then turn the camera on again.',
   },
   'scan-error': {
     title: 'Camera scanning is not working',
-    detail: 'Reload the page and switch to Camera mode again. If it keeps happening, use a reader or a barcode sled instead.',
+    detail: 'Reload the page and turn the camera on again. If it keeps happening, use a reader or a barcode sled instead.',
   },
 };
 
 interface CameraPanelProps {
   /** Turns the beep off. The vibration and the highlight stay. */
   muted?: boolean;
+  /**
+   * Takes each read instead of the barcode bridge, for a form that wants the
+   * value itself. Without it, a read goes wherever a sled read would.
+   */
+  onRead?: (read: CameraRead) => void;
 }
 
-export function CameraPanel({ muted = false }: CameraPanelProps) {
+export function CameraPanel({ muted = false, onRead }: CameraPanelProps) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const [lastRead, setLastRead] = useState<string | null>(null);
   const [highlighted, setHighlighted] = useState(false);
@@ -66,7 +72,8 @@ export function CameraPanel({ muted = false }: CameraPanelProps) {
 
   const handleRead = (read: CameraRead) => {
     // First, so feedback is only ever given for a read that was recorded.
-    routeBarcodeRead(read);
+    if (onRead) onRead(read);
+    else routeBarcodeRead(read);
     feedback.signal({ sound: !muted });
     setLastRead(read.barcode);
     setHighlighted(true);

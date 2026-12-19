@@ -43,6 +43,17 @@ describe('CameraPanel', () => {
     expect(routeBarcodeRead).toHaveBeenCalledWith(read);
   });
 
+  it('hands reads to onRead instead of the barcode bridge when one is given', () => {
+    vi.mocked(routeBarcodeRead).mockClear();
+    const onRead = vi.fn();
+    render(<CameraPanel onRead={onRead} />);
+    const read = { barcode: 'LABEL-2', symbology: 'Code 128' };
+    act(() => scanner.onRead?.(read));
+    expect(onRead).toHaveBeenCalledTimes(1);
+    expect(onRead).toHaveBeenCalledWith(read);
+    expect(routeBarcodeRead).not.toHaveBeenCalled();
+  });
+
   it('says so while the camera is starting', () => {
     scanner.status = 'starting';
     render(<CameraPanel />);
