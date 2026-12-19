@@ -90,6 +90,9 @@ sudo reboot
   and re-run to reset that password. Everything is keyed on natural keys (org
   identifier, `external_key`, topic, email), so re-runs are no-ops and the id
   triggers mint ids as usual.
+  A kit with other devices (demo-2: three GL-S10s, no CS463) keeps its own org
+  SQL on the box and passes it as `ORG_SLUG=demo-2 ORG_SQL=/srv/trakrf/secrets/org.sql`,
+  so its device MACs stay out of this repo too.
 - **Read history** follows the schema's own retention: raw reads (`tag_scans`)
   are kept 7 days, asset location history (`asset_scans`) is kept indefinitely
   at one row per asset per minute. The journal is capped at 500 MB.
