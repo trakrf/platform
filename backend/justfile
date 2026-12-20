@@ -117,6 +117,8 @@ test *args:
     fi
 
 # Run tests with the integration build tag (needs live Postgres)
+# The ingest liveness tests also need an MQTT broker in TRAKRF_TEST_MQTT_URL;
+# the start command is on brokerURLEnv in internal/ingest/liveness_integration_test.go.
 # -p 1 serializes packages: they share the trakrf_test DB name, so running
 # concurrently causes migration / schema collisions.
 test-integration *args:
