@@ -100,6 +100,28 @@ func TestStageSeedsFromTheStoredLocationIncludingThisMinute(t *testing.T) {
 		"seeded location not heard yet: hold")
 }
 
+// The stored row's time reaches the arbiter: a row from days ago does not hold
+// the asset, a row from moments ago does.
+func TestStageSeedsWithTheStoredRowsTime(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		age  time.Duration
+		want storage.ArbitratedLocation
+	}{
+		{"days old", 6 * 24 * time.Hour, storage.ArbitratedLocation{LocationID: locB, ScanPointID: spB}},
+		{"moments old", 30 * time.Second, storage.ArbitratedLocation{LocationID: locA, Hold: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := &fakeSeedStore{prev: map[int]storage.PreviousLocation{asset: {LocationID: ptr(locA), LastSeen: recv.Add(-tc.age)}}}
+			got, err := NewStage(New(testConfig()), store).Begin(scandevice.DeviceTypeGLS10).Arbitrate(context.Background(), scanTx{}, storage.ArbitrateInput{
+				OrgID: org, ReceivedAt: recv, Reads: []storage.ResolvedRead{resolved(spB, locB, -80)},
+			})
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got[asset])
+		})
+	}
+}
+
 func TestStageAssignsAndAppliesOnlyOnCommit(t *testing.T) {
 	store := &fakeSeedStore{}
 	st := NewStage(New(testConfig()), store)

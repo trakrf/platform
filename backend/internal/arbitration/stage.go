@@ -94,7 +94,7 @@ func (r *Run) Arbitrate(ctx context.Context, tx pgx.Tx, in storage.ArbitrateInpu
 		seeds = make(map[int]Seed, len(prev))
 		for id, p := range prev {
 			if p.LocationID != nil {
-				seeds[id] = Seed{LocationID: *p.LocationID}
+				seeds[id] = Seed{LocationID: *p.LocationID, LastSeen: p.LastSeen}
 			}
 		}
 	}

@@ -32,8 +32,12 @@ type Read struct {
 }
 
 // Seed is an asset's last stored location, for an asset the arbiter holds no
-// state for (a restart, or one idle long enough to be evicted).
-type Seed struct{ LocationID int }
+// state for (a restart, or one idle long enough to be evicted). LastSeen is
+// when that location was stored; zero means unknown.
+type Seed struct {
+	LocationID int
+	LastSeen   time.Time
+}
 
 // Assignment is where an asset is after a message. ScanPointID is the strongest
 // scan point of that location, or 0 while a seeded location has not been heard
@@ -125,7 +129,13 @@ func (a *Arbiter) Evaluate(org int, reads []Read, seeds map[int]Seed) Result {
 		}
 		st := &assetState{signal: presence.NewSignal()}
 		if s, ok := seeds[r.AssetID]; ok && s.LocationID != 0 {
+			// Heard when it was stored, so a row from days ago is already past
+			// Silence. Never later than this read, and the read's time when the
+			// row's is unknown.
 			st.location, st.lastHeard = s.LocationID, r.At
+			if !s.LastSeen.IsZero() && s.LastSeen.Before(r.At) {
+				st.lastHeard = s.LastSeen
+			}
 		}
 		res.next[r.AssetID] = st
 	}
@@ -220,9 +230,9 @@ func (a *Arbiter) decide(st *assetState, now time.Time) bool {
 	// Unheard is not gone: a gateway can skip a tag it hears well for minutes.
 	// The unheard location yields at once only to one heard about as strongly as
 	// it last was, which means the asset turned up somewhere comparable. Anything
-	// weaker waits out Silence. A seed has no level, and counts as heard when it
-	// is made, so a restart never hands the asset to whichever gateway happens
-	// to publish first.
+	// weaker waits out Silence. A seed has no level, and counts as heard when
+	// its row was stored, so a restart never hands a recently heard asset to
+	// whichever gateway happens to publish first.
 	if !heard {
 		st.challenger = 0
 		if now.Sub(st.lastHeard) >= a.cfg.Silence ||
