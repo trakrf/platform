@@ -98,8 +98,9 @@ func main() {
 	// half-configured reader is worse than not serving. With systemd
 	// Restart=always, the daemon recovers once the operator creates it. Anything
 	// else (reader busy, a transient error) is retried by the monitor.
-	var reconcile func(context.Context) error
+	var reconcile, heartbeat func(context.Context) error
 	if cfg.Reconcile {
+		heartbeat = adapter.ReconcileHeartbeat
 		reconcile = func(ctx context.Context) error {
 			err := adapter.Reconcile(ctx)
 			if errors.Is(err, cs463.ErrMissingCloudServer) {
@@ -131,6 +132,7 @@ func main() {
 	monitor := readerd.NewMonitor(policy, readerd.MonitorDeps{
 		Probe:          adapter.ProbeHealth,
 		Reconcile:      reconcile,
+		Heartbeat:      heartbeat,
 		Host:           host,
 		Store:          readerd.RebootStore{Path: readerd.DefaultRebootStorePath},
 		Publish:        d.SetHealth,

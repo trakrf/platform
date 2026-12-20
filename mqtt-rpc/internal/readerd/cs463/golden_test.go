@@ -163,3 +163,81 @@ func TestActionDrift(t *testing.T) {
 		t.Error("drift expected when server_id differs")
 	}
 }
+
+func TestGoldenHeartbeatParams(t *testing.T) {
+	p := goldenHeartbeatParams()
+	for k, want := range map[string]string{
+		"heart_beat_id": "TrakRF mqtt-rpc Heartbeat", "type": "MQTT", "interval": "30",
+		"server_id": NameMQTTServer, "data_format_id": "TrakRF mqtt-rpc Heartbeat Format",
+		"enableReset": "false", "enable": "true",
+	} {
+		if p.Get(k) != want {
+			t.Errorf("heartbeat param %s = %q, want %q", k, p.Get(k), want)
+		}
+	}
+}
+
+func TestHeartbeatFormatDrift(t *testing.T) {
+	matching := EntityRow{"format": "JSON"}
+	q := goldenHeartbeatFormatParams()
+	for k := range q {
+		if strings.HasPrefix(k, "field") || strings.HasPrefix(k, "label") {
+			matching[k] = q.Get(k)
+		}
+	}
+	if len(matching) != 15 {
+		t.Fatalf("want 7 field/label pairs plus format, got %d keys", len(matching))
+	}
+	if heartbeatFormatDrift(matching) {
+		t.Error("no drift expected for the golden heartbeat format")
+	}
+	// A tag list makes the app publish the heartbeat as a read with one empty tag.
+	withTags := cloneRow(matching)
+	withTags["tagDataField1"], withTags["tagDataLabel1"] = "EPC", "epc"
+	if !heartbeatFormatDrift(withTags) {
+		t.Error("drift expected when the heartbeat format has a tag list")
+	}
+	extra := cloneRow(matching)
+	extra["field8"], extra["label8"] = "TagDataList", "tags"
+	if !heartbeatFormatDrift(extra) {
+		t.Error("drift expected when an eighth field is present")
+	}
+	renamed := cloneRow(matching)
+	renamed["label4"] = "heartbeat"
+	if !heartbeatFormatDrift(renamed) {
+		t.Error("drift expected when a label differs")
+	}
+}
+
+func TestHeartbeatDrift(t *testing.T) {
+	matching := EntityRow{
+		"type": "MQTT", "interval": "30", "address": "", "server_id": NameMQTTServer,
+		"data_format_id": NameHeartbeatFormat, "enableReset": "false", "resetPort": "ethernet",
+		"tryBeforeReset": "5", "enable": "true",
+	}
+	for _, tc := range []struct {
+		name, key, val string
+		drift          bool
+	}{
+		{"matching", "type", "MQTT", false},
+		{"type ignores case", "type", "mqtt", false},
+		{"enable ignores case", "enable", "TRUE", false},
+		{"type", "type", "ICMP", true},
+		{"server", "server_id", "Some Other Server", true},
+		{"format", "data_format_id", "Example Heart Beat Data Format", true},
+		{"reads format", "data_format_id", NameDataFormat, true},
+		{"disabled", "enable", "false", true},
+		{"interval 60", "interval", "60", true},
+		{"interval with no alert in reach", "interval", "999999999", true},
+		{"address", "address", "192.0.2.1", false},
+		{"enableReset", "enableReset", "true", false},
+		{"resetPort", "resetPort", "wifi", false},
+		{"tryBeforeReset", "tryBeforeReset", "9", false},
+	} {
+		row := cloneRow(matching)
+		row[tc.key] = tc.val
+		if got := heartbeatDrift(row); got != tc.drift {
+			t.Errorf("%s: %s=%q drift = %v, want %v", tc.name, tc.key, tc.val, got, tc.drift)
+		}
+	}
+}
