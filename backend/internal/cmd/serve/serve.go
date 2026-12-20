@@ -267,7 +267,10 @@ func Run(ctx context.Context, info buildinfo.Info, frontendFS fs.FS) error {
 		presence.NewFeed(presence.RealClock{}, time.Second).WithLog(log.With().Str("component", "presence").Logger()), log)
 	defer presenceEngine.Stop() // after the subscriber stops: defers run last-first
 
-	mqttCfg := ingest.ConfigFromEnv()
+	mqttCfg, err := ingest.ConfigFromEnv()
+	if err != nil {
+		return err
+	}
 	var alarmDispatcher alarm.Dispatcher
 	// TRA-993: cloud reader-control RPC client. Only constructed when the broker
 	// is configured; nil otherwise so the reader-config endpoints report 503.
