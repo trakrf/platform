@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import type { Asset, CreateAssetRequest, UpdateAssetRequest, TagInput } from '@/types/assets';
 import { validateDateRange } from '@/lib/asset/validators';
 import { isPersonAsset, withPersonFlag } from '@/lib/asset/person';
@@ -38,6 +38,8 @@ export function AssetForm({ mode, asset, onSubmit, onCancel, loading = false, er
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [tagInputs, setTagInputs] = useState<TagInput[]>([]);
+  const tagInputsRef = useRef(tagInputs); // for a camera read handler from an earlier render
+  tagInputsRef.current = tagInputs;
 
   // Barcode scanning for RFID tags
   const isConnected = useDeviceStore((s) => s.isConnected);
@@ -130,17 +132,18 @@ export function AssetForm({ mode, asset, onSubmit, onCancel, loading = false, er
 
   // A camera read fills the first blank row, or a new one, then the camera
   // closes. No row needs focus: tapping Camera takes it away on a phone.
-  const handleCameraRead = ({ barcode }: CameraRead) => {
+  const handleCameraRead = ({ barcode }: CameraRead): boolean => {
     const value = barcode.trim();
-    const placed = value ? placeScannedTag(tagInputs, value) : null;
+    const placed = value ? placeScannedTag(tagInputsRef.current, value) : null;
     if (!placed) {
       // Left open, so the right label can be scanned next.
       if (value) toast.error('This tag is already in the list');
-      return;
+      return false;
     }
-    setTagInputs(placed.rows);
+    setTagInputs((prev) => placeScannedTag(prev, value)?.rows ?? prev);
     setCameraOpen(false);
     void runConflictCheck(placed.index, value);
+    return true;
   };
 
   const applyConflict = (index: number, message: string | undefined) => {
@@ -429,9 +432,7 @@ export function AssetForm({ mode, asset, onSubmit, onCancel, loading = false, er
           disabled={loading}
         />
 
-        {cameraOpen && (
-          <TagCamera onRead={handleCameraRead} onClose={() => setCameraOpen(false)} />
-        )}
+        {cameraOpen && <TagCamera onRead={handleCameraRead} onClose={() => setCameraOpen(false)} />}
 
         {isScanning && <ReaderScanningHint />}
 

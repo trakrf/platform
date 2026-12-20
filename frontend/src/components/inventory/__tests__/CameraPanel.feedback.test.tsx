@@ -127,6 +127,27 @@ describe('CameraPanel read feedback', () => {
     expect(highlight()).not.toBeInTheDocument();
   });
 
+  it('gives no feedback for a read the form refuses', async () => {
+    const onRead = vi.fn(() => false);
+    render(<CameraPanel onRead={onRead} />);
+    inView('SAME-1');
+    await wait(500);
+    expect(onRead).toHaveBeenCalledTimes(1);
+    expect(FakeAudioContext.beeps).toBe(0);
+    expect(highlight()).not.toBeInTheDocument();
+    expect(screen.getByRole('status')).not.toHaveTextContent('SAME-1');
+  });
+
+  it('gives feedback for a read the form takes', async () => {
+    const onRead = vi.fn(() => true);
+    render(<CameraPanel onRead={onRead} />);
+    inView('NEW-1');
+    await wait(150);
+    expect(FakeAudioContext.beeps).toBe(1);
+    expect(highlight()).toBeInTheDocument();
+    expect(screen.getByRole('status')).toHaveTextContent('NEW-1');
+  });
+
   it('closes the sound when Camera mode is left', async () => {
     const { unmount } = render(<CameraPanel />);
     inView('LABEL-1');

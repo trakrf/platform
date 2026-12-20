@@ -46,9 +46,10 @@ interface CameraPanelProps {
   muted?: boolean;
   /**
    * Takes each read instead of the barcode bridge, for a form that wants the
-   * value itself. Without it, a read goes wherever a sled read would.
+   * value itself. Without it, a read goes wherever a sled read would. Returns
+   * false for a read the form refuses, which then gets no beep or highlight.
    */
-  onRead?: (read: CameraRead) => void;
+  onRead?: (read: CameraRead) => boolean;
 }
 
 export function CameraPanel({ muted = false, onRead }: CameraPanelProps) {
@@ -72,8 +73,11 @@ export function CameraPanel({ muted = false, onRead }: CameraPanelProps) {
 
   const handleRead = (read: CameraRead) => {
     // First, so feedback is only ever given for a read that was recorded.
-    if (onRead) onRead(read);
-    else routeBarcodeRead(read);
+    if (onRead) {
+      if (!onRead(read)) return;
+    } else {
+      routeBarcodeRead(read);
+    }
     feedback.signal({ sound: !muted });
     setLastRead(read.barcode);
     setHighlighted(true);

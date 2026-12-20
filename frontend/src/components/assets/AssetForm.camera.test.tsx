@@ -113,6 +113,46 @@ describe('AssetForm - camera scanning', () => {
 
     expect(tagFields()).toHaveLength(1);
     expect(screen.getByTestId('camera-viewfinder')).toBeInTheDocument();
+    // No success feedback for it: no highlight and no last read.
+    expect(screen.queryByTestId('camera-read-highlight')).not.toBeInTheDocument();
+    expect(screen.getByTestId('camera-panel')).not.toHaveTextContent('Last read');
+  });
+
+  it('places only the first of two labels read in the same frame', async () => {
+    render(<AssetForm mode="create" onSubmit={vi.fn()} onCancel={vi.fn()} />);
+    openCamera();
+    act(() => {
+      scanner.onRead?.({ barcode: 'FIRST-1', symbology: 'Code 128' });
+      scanner.onRead?.({ barcode: 'SECOND-2', symbology: 'Code 128' });
+    });
+
+    expect(tagFields().map((f) => (f as HTMLInputElement).value)).toEqual(['FIRST-1']);
+    expect(screen.queryByTestId('camera-viewfinder')).not.toBeInTheDocument();
+    await waitFor(() => expect(checkTagConflict).toHaveBeenCalledWith('FIRST-1', undefined));
+    expect(checkTagConflict).not.toHaveBeenCalledWith('SECOND-2', undefined);
+  });
+
+  it('keeps a tag typed after the camera took its read handler', () => {
+    render(<AssetForm mode="create" onSubmit={vi.fn()} onCancel={vi.fn()} />);
+    openCamera();
+    // The scanner can call the handler from an earlier render.
+    const earlierHandler = scanner.onRead;
+    fireEvent.change(tagFields()[0], { target: { value: 'TYPED-1' } });
+    act(() => {
+      earlierHandler?.({ barcode: 'SCANNED-2', symbology: 'Code 128' });
+    });
+
+    expect(tagFields().map((f) => (f as HTMLInputElement).value)).toEqual(['TYPED-1', 'SCANNED-2']);
+  });
+
+  it('takes one read again after the camera is opened again', () => {
+    render(<AssetForm mode="create" onSubmit={vi.fn()} onCancel={vi.fn()} />);
+    openCamera();
+    read('FIRST-1');
+    openCamera();
+    read('SECOND-2');
+
+    expect(tagFields().map((f) => (f as HTMLInputElement).value)).toEqual(['FIRST-1', 'SECOND-2']);
   });
 
   it('saves the asset with the scanned tag', async () => {

@@ -45,7 +45,7 @@ describe('CameraPanel', () => {
 
   it('hands reads to onRead instead of the barcode bridge when one is given', () => {
     vi.mocked(routeBarcodeRead).mockClear();
-    const onRead = vi.fn();
+    const onRead = vi.fn(() => true);
     render(<CameraPanel onRead={onRead} />);
     const read = { barcode: 'LABEL-2', symbology: 'Code 128' };
     act(() => scanner.onRead?.(read));

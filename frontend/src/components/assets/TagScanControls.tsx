@@ -1,3 +1,4 @@
+import { useRef } from 'react';
 import { Camera, Loader2, Plus, QrCode, X } from 'lucide-react';
 import { CameraPanel } from '@/components/inventory/CameraPanel';
 import type { CameraRead } from '@/hooks/useCameraScanner';
@@ -105,7 +106,8 @@ export function ReaderScanningHint() {
 }
 
 interface TagCameraProps {
-  onRead: (read: CameraRead) => void;
+  /** Returns false for a read the form refuses. */
+  onRead: (read: CameraRead) => boolean;
   onClose: () => void;
 }
 
@@ -114,9 +116,18 @@ interface TagCameraProps {
  * a modal, and the tag rows it fills stay in view just below.
  */
 export function TagCamera({ onRead, onClose }: TagCameraProps) {
+  // One read per opening. The form closes the camera after it, but other
+  // codes decoded in the same frame still arrive and must not replace it.
+  const taken = useRef(false);
+  const takeFirstRead = (read: CameraRead) => {
+    if (taken.current) return false;
+    taken.current = onRead(read);
+    return taken.current;
+  };
+
   return (
     <div className="mb-4 space-y-2">
-      <CameraPanel onRead={onRead} />
+      <CameraPanel onRead={takeFirstRead} />
       <div className="flex justify-end">
         <button
           type="button"
