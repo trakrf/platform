@@ -56,3 +56,14 @@ func TestRecoverAndReport_ReportsHandlerPanicOnce(t *testing.T) {
 	require.Len(t, events, 1, "the panic is reported once, not again as a 500")
 	assert.Contains(t, events[0].Message, "handler blew up")
 }
+
+func TestWarnIfFrontendSentryOff(t *testing.T) {
+	var buf bytes.Buffer
+	log := zerolog.New(&buf).Level(zerolog.WarnLevel)
+
+	warnIfFrontendSentryOff(&log, "https://public@o1.ingest.sentry.io/2")
+	assert.Empty(t, buf.String(), "a set DSN is not worth a warning")
+
+	warnIfFrontendSentryOff(&log, "")
+	assert.Contains(t, buf.String(), "Frontend Sentry disabled: FRONTEND_SENTRY_DSN is not set")
+}

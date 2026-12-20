@@ -22,7 +22,9 @@ import (
 // without it are keyed by their exception or message text.
 const keyTag = "dedupe_key"
 
-// maxKeys bounds the limiter's memory. Past it, expired keys are pruned.
+// maxKeys bounds the limiter's memory. Past it, expired keys are pruned, and
+// if the map is still full the event is dropped: a burst of distinct errors
+// must not grow the map, or slow every send, without limit.
 const maxKeys = 1000
 
 // Limiter drops an event whose key was already sent within the window. It is
@@ -54,6 +56,9 @@ func (l *Limiter) Allow(key string) bool {
 			if now.Sub(at) >= l.window {
 				delete(l.last, k)
 			}
+		}
+		if len(l.last) >= maxKeys {
+			return false
 		}
 	}
 	l.last[key] = now
@@ -105,10 +110,15 @@ func CapturePanic(ctx context.Context, site string, recovered any, tags map[stri
 // route pattern and error type, so one failing route is one event per window
 // whatever ids are in its path.
 //
+// The event carries no error detail: a 5xx cause is often err.Error() text
+// with row values, device addresses and the like, which the client never
+// sees and a third party should not either. The request id tag leads to the
+// full cause in our own logs.
+//
 // Only requests that carry a Sentry hub are reported. sentryhttp puts one on
 // every request it wraps, and the outer panic recovery sits outside it: the
 // 500 that recovery writes is for a panic sentryhttp has already sent.
-func CaptureServerError(r *http.Request, status int, errType, detail string) {
+func CaptureServerError(r *http.Request, status int, errType, requestID string) {
 	hub := sentry.GetHubFromContext(r.Context())
 	if hub == nil || hub.Client() == nil {
 		return
@@ -118,9 +128,12 @@ func CaptureServerError(r *http.Request, status int, errType, detail string) {
 		scope.SetTag("http.status", strconv.Itoa(status))
 		scope.SetTag("route", route)
 		scope.SetTag("error_type", errType)
+		if requestID != "" {
+			scope.SetTag("request_id", requestID)
+		}
 		scope.SetTag(keyTag, fmt.Sprintf("%d %s %s", status, errType, route))
 		scope.SetLevel(sentry.LevelError)
-		hub.CaptureMessage(fmt.Sprintf("HTTP %d %s on %s: %s", status, errType, route, detail))
+		hub.CaptureMessage(fmt.Sprintf("HTTP %d %s on %s", status, errType, route))
 	})
 }
 
@@ -130,7 +143,8 @@ func routePattern(r *http.Request) string {
 			return p
 		}
 	}
-	return r.URL.Path
+	// Never the raw path: its ids would make every request a new key.
+	return "(unrouted)"
 }
 
 // hubFor returns the request's hub when ctx has one, else a clone of the

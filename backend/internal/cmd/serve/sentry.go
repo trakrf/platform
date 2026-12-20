@@ -36,3 +36,11 @@ func initSentry(log *zerolog.Logger, dsn, appEnv, release string) {
 	// Log() has no level, so the line survives prod's warn threshold.
 	log.Log().Str("environment", appEnv).Msg("Sentry initialized")
 }
+
+// warnIfFrontendSentryOff says so at startup when the SPA will run without
+// error reporting. Without this line an unset frontend DSN is silent.
+func warnIfFrontendSentryOff(log *zerolog.Logger, dsn string) {
+	if dsn == "" {
+		log.Warn().Msg("Frontend Sentry disabled: FRONTEND_SENTRY_DSN is not set, so browser errors are not reported")
+	}
+}

@@ -100,7 +100,7 @@ func WriteJSONError(w http.ResponseWriter, r *http.Request, status int, errType 
 			"detail", rawDetail,
 			"request_id", requestID,
 			"path", r.URL.Path)
-		errtrack.CaptureServerError(r, status, string(errType), rawDetail)
+		errtrack.CaptureServerError(r, status, string(errType), requestID)
 		resp.Error.Detail = genericServerErrorDetail
 	} else {
 		resp.Error.Detail = detail

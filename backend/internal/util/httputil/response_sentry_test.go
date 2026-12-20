@@ -28,15 +28,16 @@ func hubRequest(t *testing.T, path string) (*sentry.MockTransport, func(status i
 	}
 }
 
-func TestWriteJSONError_5xxIsReportedWithTheRawCause(t *testing.T) {
+func TestWriteJSONError_5xxIsReportedWithoutItsDetail(t *testing.T) {
 	transport, write := hubRequest(t, "/api/v1/assets")
 
-	write(500, apierrors.ErrInternal, "connection refused")
+	write(500, apierrors.ErrInternal, "output device unreachable: http://10.0.0.7/relay")
 
 	events := transport.Events()
 	require.Len(t, events, 1)
-	assert.Contains(t, events[0].Message, "connection refused", "Sentry gets the cause the client does not")
+	assert.NotContains(t, events[0].Message, "10.0.0.7", "the cause stays in our logs, not a third party's")
 	assert.Equal(t, "500", events[0].Tags["http.status"])
+	assert.Equal(t, "req-1", events[0].Tags["request_id"], "the request id leads to the cause in our logs")
 }
 
 func TestWriteJSONError_4xxIsNotReported(t *testing.T) {

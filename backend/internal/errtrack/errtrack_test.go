@@ -3,6 +3,7 @@ package errtrack
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -58,6 +59,17 @@ func TestLimiter_PrunesOldKeys(t *testing.T) {
 	assert.LessOrEqual(t, len(l.last), 1, "expired keys are pruned once the map is full")
 }
 
+func TestLimiter_DropsNewKeysWhileFullOfLiveKeys(t *testing.T) {
+	clock := &fakeClock{t: time.Unix(1_000_000, 0)}
+	l := NewLimiter(time.Minute, clock.now)
+	for i := 0; i < maxKeys; i++ {
+		require.True(t, l.Allow(fmt.Sprintf("key-%d", i)))
+	}
+
+	assert.False(t, l.Allow("one-too-many"), "a full map of live keys drops the event")
+	assert.Len(t, l.last, maxKeys, "the map does not grow past its bound")
+}
+
 func TestCapturePanic_SendsOncePerSiteAndValue(t *testing.T) {
 	clock := &fakeClock{t: time.Unix(1_000_000, 0)}
 	hub, transport := newTestHub(t, clock)
@@ -102,7 +114,7 @@ func TestCaptureServerError_KeyedByRoutePattern(t *testing.T) {
 
 	r := chi.NewRouter()
 	r.Get("/api/v1/assets/{id}", func(w http.ResponseWriter, req *http.Request) {
-		CaptureServerError(req, http.StatusInternalServerError, "internal_error", "db exploded: "+chi.URLParam(req, "id"))
+		CaptureServerError(req, http.StatusInternalServerError, "internal_error", "req-"+chi.URLParam(req, "id"))
 		w.WriteHeader(http.StatusInternalServerError)
 	})
 
@@ -117,7 +129,8 @@ func TestCaptureServerError_KeyedByRoutePattern(t *testing.T) {
 	assert.Equal(t, sentry.LevelError, events[0].Level)
 	assert.Equal(t, "500", events[0].Tags["http.status"])
 	assert.Equal(t, "GET /api/v1/assets/{id}", events[0].Tags["route"])
-	assert.Contains(t, events[0].Message, "db exploded: 1")
+	assert.Equal(t, "HTTP 500 internal_error on GET /api/v1/assets/{id}", events[0].Message, "no error detail leaves for a third party")
+	assert.Equal(t, "req-1", events[0].Tags["request_id"])
 }
 
 func TestCaptureServerError_SkipsRequestsWithoutHub(t *testing.T) {
@@ -126,6 +139,6 @@ func TestCaptureServerError_SkipsRequestsWithoutHub(t *testing.T) {
 	clock := &fakeClock{t: time.Unix(1_000_000, 0)}
 	_, transport := newTestHub(t, clock)
 	req := httptest.NewRequest(http.MethodGet, "/x", nil)
-	CaptureServerError(req, http.StatusInternalServerError, "internal_error", "boom")
+	CaptureServerError(req, http.StatusInternalServerError, "internal_error", "req-1")
 	assert.Empty(t, transport.Events())
 }

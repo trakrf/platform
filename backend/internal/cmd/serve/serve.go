@@ -385,9 +385,11 @@ func Run(ctx context.Context, info buildinfo.Info, frontendFS fs.FS) error {
 	// TRA-924: Live Reads is now served by the org-enforced SSE endpoint, so the
 	// browser no longer receives broker URL/creds — the readerFeed runtime config
 	// is gone.
+	frontendSentryDSN := os.Getenv("FRONTEND_SENTRY_DSN")
+	warnIfFrontendSentryOff(log, frontendSentryDSN)
 	frontendHandler := frontendhandler.NewHandler(frontendFS, "frontend/dist", frontendhandler.AppConfig{
 		EnvironmentLabel:  os.Getenv("ENVIRONMENT_LABEL"),
-		SentryDSN:         os.Getenv("FRONTEND_SENTRY_DSN"),
+		SentryDSN:         frontendSentryDSN,
 		SentryEnvironment: os.Getenv("APP_ENV"),
 	})
 	readstreamHandler := readstreamhandler.NewHandler(readBroadcaster)
