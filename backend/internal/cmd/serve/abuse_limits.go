@@ -1,0 +1,56 @@
+package serve
+
+import (
+	"time"
+
+	authhandler "github.com/trakrf/platform/backend/internal/handlers/auth"
+	"github.com/trakrf/platform/backend/internal/ratelimit"
+)
+
+// abuseLimits holds the limiters for routes a person calls rather than an
+// integration. They are in-process, like the API-key limiter: correct at one
+// backend replica, per-pod and porous beyond that until rate limiting is
+// distributed. A restart starts every bucket full.
+type abuseLimits struct {
+	auth      authhandler.AbuseLimits
+	orgCreate *ratelimit.Limiter
+}
+
+// newAbuseLimits builds the limits for appEnv. Environments that allow test
+// affordances (local, CI, preview) get none: e2e suites sign up and log in
+// from one address far more often than a person would. Production and any
+// unrecognised environment get all of them.
+func newAbuseLimits(appEnv string) abuseLimits {
+	if testAffordancesAllowed(appEnv) {
+		return abuseLimits{}
+	}
+	return abuseLimits{
+		auth: authhandler.AbuseLimits{
+			// Throwaway accounts from one address.
+			Signup: windowLimiter(10, 24*time.Hour, 10),
+			// Password guessing from one address. Room for an office behind one
+			// NAT signing in at the start of the day.
+			Login: ratelimit.NewLimiter(ratelimit.Config{
+				RatePerMinute: 10,
+				Burst:         20,
+				IdleTTL:       time.Hour,
+				SweepInterval: 10 * time.Minute,
+			}),
+			ForgotPassword: windowLimiter(5, time.Hour, 5),
+			ResetEmails:    windowLimiter(3, time.Hour, 3),
+		},
+		orgCreate: windowLimiter(3, 24*time.Hour, 3),
+	}
+}
+
+// windowLimiter allows burst at once and refills quota per window. A bucket
+// idle for a whole window is full again, so dropping it then loses nothing.
+func windowLimiter(quota int, window time.Duration, burst int) *ratelimit.Limiter {
+	return ratelimit.NewLimiter(ratelimit.Config{
+		Quota:         quota,
+		Window:        window,
+		Burst:         burst,
+		IdleTTL:       window,
+		SweepInterval: 10 * time.Minute,
+	})
+}
