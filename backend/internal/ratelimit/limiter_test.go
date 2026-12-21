@@ -235,3 +235,39 @@ func TestLimiter_SweptKeyReturnsWithFullBucket(t *testing.T) {
 	require.True(t, d.Allowed)
 	require.Equal(t, 119, d.Remaining, "fresh bucket after eviction, one token consumed")
 }
+
+func TestLimiter_WindowedQuotaRefillsOverTheWindow(t *testing.T) {
+	clock := NewFakeClock(time.Date(2026, 4, 20, 12, 0, 0, 0, time.UTC))
+	lim := NewLimiter(Config{
+		Quota:         10,
+		Window:        24 * time.Hour,
+		Burst:         10,
+		IdleTTL:       24 * time.Hour,
+		SweepInterval: 24 * time.Hour,
+		Clock:         clock,
+	})
+	defer lim.Close()
+
+	for i := 0; i < 10; i++ {
+		require.Truef(t, lim.Allow("ip").Allowed, "request %d is within the daily quota", i+1)
+	}
+	d := lim.Allow("ip")
+	require.False(t, d.Allowed, "the 11th request in a day is denied")
+	require.Equal(t, 10, d.PolicyQuota)
+	require.Equal(t, 86400, d.PolicyWindowSec)
+	require.InDelta(t, (144 * time.Minute).Seconds(), d.RetryAfter.Seconds(), 1,
+		"one token refills every 24h/10 = 2h24m")
+
+	clock.Advance(144 * time.Minute)
+	require.True(t, lim.Allow("ip").Allowed, "one token is back after a tenth of the window")
+	require.False(t, lim.Allow("ip").Allowed)
+}
+
+func TestLimiter_RatePerMinuteStillAdvertisesSixtySecondWindow(t *testing.T) {
+	lim := NewLimiter(Config{RatePerMinute: 30, Burst: 5, SweepInterval: 0})
+	defer lim.Close()
+
+	d := lim.AnonDecision()
+	require.Equal(t, 30, d.PolicyQuota)
+	require.Equal(t, 60, d.PolicyWindowSec)
+}
