@@ -19,6 +19,10 @@ const (
 	ChannelInApp Channel = "in_app"
 )
 
+// TargetsMember reports whether a delivery on this channel goes to an org
+// member (UserID) rather than a contact (RecipientID).
+func (c Channel) TargetsMember() bool { return c == ChannelInApp }
+
 type State string
 
 const (
