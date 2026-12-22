@@ -1,6 +1,7 @@
 package logger
 
 import (
+	"log/slog"
 	"os"
 	"time"
 
@@ -42,6 +43,11 @@ func Initialize(cfg *Config) *zerolog.Logger {
 
 	globalLogger = &logger
 	log.Logger = logger
+	// log/slog callers get the same profile as zerolog callers.
+	// Limit: with IncludeCaller (dev profile) the caller field of a slog line
+	// names zerolog's slog.go, not the call site. A handler that reads
+	// Record.PC is the upgrade path.
+	slog.SetDefault(slog.New(zerolog.NewSlogHandler(logger)))
 
 	return &logger
 }
