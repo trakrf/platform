@@ -22,6 +22,7 @@ This cross-builds a static armv7 binary and installs:
 | `/etc/systemd/system/mqtt-rpcd-guard.{service,timer}` | guard tick every 5 min |
 | `/opt/trakrf/update/` | update state shared by the daemon and the guard |
 | `/opt/trakrf/recovery/auto-reboots.json` | the daemon's automatic-reboot count for a wedged vendor app (created on first use; see `/mqtt-rpc/README.md` "Reader-API health and wedge recovery") |
+| `/run/mqtt-rpcd/episode.json` | the open unhealthy window and its recovery step, so a daemon restart does not start the wedge timer again. In RAM: the daemon creates it at an unhealthy probe and deletes it at the first healthy one, and a reboot clears it |
 | `/opt/trakrf/credential/key` | the daemon's private key for sealed broker credentials (created on first start; see `/mqtt-rpc/CREDENTIALS.md`) |
 | `/opt/trakrf/credential/key.pub` | its public key, base64, rewritten on every start: read it over SSH to record the reader's key |
 | `/opt/trakrf/credential/previous` | the old broker login during a rotation, until the new one is confirmed (mode 0600; holds a password) |

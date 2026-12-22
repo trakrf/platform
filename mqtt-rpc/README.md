@@ -321,6 +321,18 @@ before NTP corrected it, and a timestamp window would then expire every entry.
 Past the cap, or if the file cannot be read, the daemon stays up and reports
 `auto_reboots_exhausted: true`, and a person decides.
 
+**A daemon restart does not start the 6 min again.** At each unhealthy probe
+the daemon saves the start of the window and the step reached in
+`/run/mqtt-rpcd/episode.json`, and a new daemon process goes on from there. The
+time the daemon was down counts as unhealthy time. `/run` is RAM under
+systemd, and the file carries the boot id for a reader where it is not, so a
+reboot always starts with a full window. Its times are seconds of uptime, not
+wall-clock time. The first healthy probe deletes it.
+A new process starts a new window instead when the file cannot be read, is from
+another boot, or has had no unhealthy probe for longer than
+`READERD_WEDGE_AFTER`. If the file cannot be written, recovery still runs, as
+long as the daemon stays up for it.
+
 Every unhealthy → healthy transition (two or more failed probes) re-runs the
 golden-config reconcile, because an app restart stops inventory and the
 reconcile re-arms it.

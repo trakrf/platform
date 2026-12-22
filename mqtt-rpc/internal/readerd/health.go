@@ -70,6 +70,9 @@ type MonitorDeps struct {
 	Heartbeat func(ctx context.Context) error
 	Host      Host
 	Store     rebootCounter
+	// Episode keeps the unhealthy window and its recovery step across a daemon
+	// restart. nil keeps them in this process only.
+	Episode *EpisodeStore
 	// Publish receives the health whenever it changes.
 	Publish func(readerrpc.Health)
 	// GoingDown claims the going-down state for an automatic reboot and
@@ -138,6 +141,19 @@ func NewMonitor(p HealthPolicy, deps MonitorDeps) *Monitor {
 	if n, err := deps.Store.Count(); err == nil {
 		m.h.AutoReboots = n
 	}
+	if deps.Episode != nil {
+		// Go on with the episode an earlier process of this boot left open.
+		// Nothing is done on it here: only an unhealthy probe acts.
+		badFor, step, ok, err := deps.Episode.Load()
+		if err != nil {
+			m.log.Warn().Err(err).Msg("starting a new unhealthy window")
+		}
+		if ok {
+			m.badSince, m.step = deps.Now().Add(-badFor), step
+			m.h.Wedged, m.h.Recovery = step != "", step
+			m.log.Info().Dur("unhealthy_for", badFor).Str("step", step).Msg("continuing the unhealthy window from before the daemon restart")
+		}
+	}
 	return m
 }
 
@@ -167,6 +183,11 @@ func (m *Monitor) Tick(ctx context.Context) {
 	pctx, cancel := context.WithTimeout(ctx, probeTimeout)
 	state, detail := m.deps.Probe(pctx)
 	cancel()
+	if ctx.Err() != nil {
+		// The daemon is stopping, and that cut the probe short. Its result says
+		// nothing about /API, so it must not be saved or acted on.
+		return
+	}
 	now := m.deps.Now()
 
 	h := m.Health()
@@ -212,6 +233,12 @@ func (m *Monitor) healthy(ctx context.Context, now time.Time, h *readerrpc.Healt
 			m.log.Info().Str("after", m.step).Msg("reader api recovered")
 		}
 		m.goodSince = now
+		// Before the reconcile, which can exit the daemon.
+		if m.deps.Episode != nil {
+			if err := m.deps.Episode.Clear(); err != nil {
+				m.log.Error().Err(err).Msg("the unhealthy window is over, but its file stays")
+			}
+		}
 	}
 	m.badSince, m.failures, m.step = time.Time{}, 0, ""
 	h.Wedged, h.Recovery, h.AutoRebootsExhausted = false, "", false
@@ -275,6 +302,7 @@ func (m *Monitor) unhealthy(ctx context.Context, now time.Time, h *readerrpc.Hea
 	if m.badSince.IsZero() {
 		m.badSince = now
 	}
+	m.saveEpisode()
 	if now.Sub(m.badSince) < m.policy.WedgeAfter {
 		return
 	}
@@ -294,8 +322,20 @@ func (m *Monitor) unhealthy(ctx context.Context, now time.Time, h *readerrpc.Hea
 	m.reboot(now, h)
 }
 
+// saveEpisode records the window and the step for the next daemon process. A
+// save that fails costs only that: recovery in this process goes on.
+func (m *Monitor) saveEpisode() {
+	if m.deps.Episode == nil {
+		return
+	}
+	if err := m.deps.Episode.Save(m.deps.Now().Sub(m.badSince), m.step); err != nil {
+		m.log.Error().Err(err).Msg("a daemon restart will start a new unhealthy window")
+	}
+}
+
 func (m *Monitor) restartApp(ctx context.Context, h *readerrpc.Health) {
 	m.step = readerrpc.RecoveryAppRestart
+	m.saveEpisode() // before the action: a daemon killed during it must not restart the app again
 	h.Recovery = m.step
 	m.set(*h) // report the wedge before a restart that can take a minute
 	m.log.Warn().Msg("auto-recovery: restarting the reader app")
@@ -335,6 +375,7 @@ func (m *Monitor) reboot(now time.Time, h *readerrpc.Health) {
 		return
 	}
 	m.step = readerrpc.RecoveryReboot
+	m.saveEpisode() // before the action; it matters when systemd refuses the reboot and the reader stays up
 	h.Recovery, h.AutoReboots = m.step, n+1
 	m.set(*h)
 	m.log.Warn().Int("auto_reboots", n+1).Int("max", m.policy.MaxAutoReboots).Msg("auto-recovery: rebooting the reader")

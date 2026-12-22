@@ -42,7 +42,10 @@ starts it again; one recorded restart took about 2 minutes to serve. If `/API`
 is still unhealthy 6 minutes after that, the daemon reboots the reader cleanly.
 So the first automatic reboot comes at least 12 minutes into a wedge. It makes
 at most 2 automatic reboots until `/API` has stayed healthy for 1 hour; the
-count is kept on the reader and survives the reboots it counts.
+count is kept on the reader and survives the reboots it counts. A daemon
+restart does not start the 6 minutes again: the window and the step are kept in
+`/run/mqtt-rpcd/episode.json` until the first healthy probe or a reboot, and the
+time the daemon was down counts as unhealthy.
 
 **Time to the broker after a boot.** The daemon is on the broker within about
 half a minute of power-on (18 to 27 s measured on one bench reader), because it
