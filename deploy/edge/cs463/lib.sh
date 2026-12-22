@@ -107,11 +107,13 @@ alias_set() {
 import re, sys
 path, host, ip = sys.argv[1:4]
 s = open(path).read()
-# ssh reads a keyword in any letter case and with any indent, so a block edited
-# by hand is found too. Only its HostName value changes.
+# ssh reads a keyword in any letter case and with any indent, and a Host line can
+# hold more names and a comment, so a block edited by hand is found too. Only its
+# HostName value changes.
 # shortcut: a block with no HostName line gets a second block, which ssh then reads.
+# limit: a key in quotes or inside a pattern ("cs463-*") is not found.
 block = re.compile(r'''
-    (^[ \t]*(?i:host)[ \t=]+%s[ \t]*\n           # the reader's Host line
+    (^[ \t]*(?i:host)[ \t=]+(?:[^#\n]*[ \t])?%s(?:[ \t].*)?\n   # the reader's Host line: the key is one of its names
      (?:(?![ \t]*(?i:host|match)[ \t=]).*\n)*?   # the lines of its block: none starts the next Host or Match
      [ \t]*(?i:hostname)[ \t=]+)                 # its HostName keyword
     \S+                                          # the address

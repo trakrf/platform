@@ -40,8 +40,8 @@ bench router:
    The login's current org must be the one `ORG_SLUG` names. Both files are
    readable only by the stack's own user, so read them with `sudo`.
 6. The lease table is readable only by root, so `DHCP_LEASES_CMD` reads it with
-   `sudo cat`. Run `sudo -v` just before `first`. Without it `first` ends in "no
-   DHCP lease after 90 s" with the real error hidden.
+   `sudo cat`. Run `sudo -v` just before `first`, or `sudo` asks for the password
+   in the middle of it.
 
 `just test-commission` runs the scripts' own checks, with no reader attached.
 

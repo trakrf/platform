@@ -95,6 +95,12 @@ SSH_CONFIG=$T/hand_config alias_set cs463-aabbcc 192.168.8.150 >/dev/null
 eq "a hand-edited block stays one block" "$(grep -c '^Host cs463-aabbcc$' "$T/hand_config")" 1
 eq "ssh reads the new address" "$(ssh -G -F "$T/hand_config" cs463-aabbcc 2>/dev/null | awk '$1 == "hostname" {print $2}')" 192.168.8.150
 eq "the next reader's block is untouched" "$(ssh -G -F "$T/hand_config" cs463-ddeeff 2>/dev/null | awk '$1 == "hostname" {print $2}')" 192.168.8.7
+# a Host line with a second name is the reader's block too; a block that names the reader only in a comment is not
+printf 'Host cs463-aabbcc dock3\n    HostName 192.168.25.160\nHost dock1 # was cs463-aabbcc\n    HostName 192.168.8.9\n' > "$T/names_config"
+SSH_CONFIG=$T/names_config alias_set cs463-aabbcc 192.168.8.150 >/dev/null
+eq "a Host line with a second name gets no second block" "$(grep -c '^Host' "$T/names_config")" 2
+eq "ssh reads the new address through it" "$(ssh -G -F "$T/names_config" cs463-aabbcc 2>/dev/null | awk '$1 == "hostname" {print $2}')" 192.168.8.150
+eq "a block with the key in a comment is untouched" "$(ssh -G -F "$T/names_config" dock1 2>/dev/null | awk '$1 == "hostname" {print $2}')" 192.168.8.9
 
 # platform steps: an API failure stops the step where it happens, with no write after it
 # shellcheck source=deploy/edge/cs463/platform.sh
