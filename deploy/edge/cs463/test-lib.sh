@@ -112,6 +112,8 @@ curl() {   # stands in for the platform; STUB picks what is broken
     "list-down:GET /api/v1/scan-devices"*) printf 'error code: 502\n502' ;;
     *":GET /api/v1/scan-devices?"*) printf '{"data":[]}\n200' ;;
     "create-conflict:POST /api/v1/scan-devices") printf '{"title":"publish_topic already in use"}\n409' ;;
+    "reads:GET /api/v1/reads/stream"*) printf 'event: upsert\ndata: {}\n\n' ;;
+    "gpo-acked:GET http://localhost/API") printf '<Ack>OK</Ack>' ;;
     *) printf '{"data":{"id":7}}\n201' ;;
   esac
 }
@@ -126,7 +128,40 @@ eq "no create after a failed lookup" "$(grep -c '^POST /api/v1/scan-devices' "$C
 STUB=create-conflict; : > "$CALLS"
 out=$( (step_register dock-1) 2>&1 ); eq "register stops when the create is refused" $? 2
 eq "nothing after the refused create" "$(tail -1 "$CALLS")" "POST /api/v1/scan-devices"
-unset -f curl
+
+# health and poweroff end in an error when they found one. Stand-ins: ssh for the
+# reader, mosquitto_sub for the broker, and the curl above for the platform.
+# shellcheck disable=SC2317  # called by commission.sh, not from here
+ssh() {   # the script `remote` sends is swallowed; SSH_STUB=run runs it here, under bash. Only for a script that is safe to run here
+  local cmd; for cmd; do :; done
+  if [ "${SSH_STUB:-}" = run ]; then eval "${cmd//sh -/bash -}"; else cat > /dev/null; fi
+}
+# shellcheck disable=SC2317
+mosquitto_sub() { printf '%s' "${BROKER_SAYS:-}"; }
+# shellcheck disable=SC2317
+systemctl() { :; }
+export -f curl ssh mosquitto_sub systemctl; export STUB CALLS
+health() { bash "$HERE/commission.sh" health cs463-0a1b2c dock-1 2>&1 < /dev/null; }
+a_read=$'{"tags":[{"epc":"E280"}]}\n'
+sed 's|^API_URL=.*|API_URL=http://api.example|' "$T/commission.env" > "$T/api.env"
+STUB=none
+out=$(health); eq "health fails with no reads on the broker" $? 2
+out=$(BROKER_SAYS=$'{"heartBeatFlag":true}\n' health); eq "a heartbeat alone is not a read" $? 2
+out=$(BROKER_SAYS=$a_read health); eq "health passes with one read" $? 0
+out=$(BROKER_SAYS=$a_read COMMISSION_ENV=$T/api.env health); eq "health fails with no tag update in the platform" $? 2
+STUB=reads
+out=$(BROKER_SAYS=$a_read COMMISSION_ENV=$T/api.env health); eq "health passes with reads in both" $? 0
+# a wrapper may read these two lines: their text stays as it is
+eq "broker line" "$(grep -oE 'reads on the broker in 20 s: [0-9]+' <<<"$out")" "reads on the broker in 20 s: 1"
+eq "platform line" "$(grep -oE 'platform: [0-9]+ tag updates' <<<"$out")" "platform: 1 tag updates"
+# `check` only: it never reaches the power-off line, so this is safe to run here
+poweroff_check() { SSH_STUB=run bash "$HERE/commission.sh" poweroff cs463-0a1b2c check 2>&1 < /dev/null; }
+STUB=gpo-acked
+out=$(poweroff_check); eq "poweroff check passes when every OFF is acked" $? 0
+STUB=none
+out=$(poweroff_check); eq "poweroff fails when an OFF is not acked" $? 1
+case "$out" in *"NOT powering off"*) ;; *) echo "FAIL poweroff: '$out' does not say NOT powering off"; fail=1 ;; esac
+unset -f curl ssh mosquitto_sub systemctl
 
 # the dispatcher refuses a bad step or reader before it reads settings or touches the network
 out=$(COMMISSION_ENV=/nonexistent bash "$HERE/commission.sh" 2>&1); eq "no args exit" $? 2
@@ -148,6 +183,7 @@ ssh() { echo try >> "$T/ssh-tries"; [ -n "${SSH_UP:-}" ]; }   # the reader answe
 sleep() { :; }
 export -f ssh sleep; export T
 one() { : > "$T/steps"; : > "$T/ssh-tries"; timeout 10 bash "$T/one/commission-one.sh" cs463-0a1b2c dock-1 dock Dock 2>&1; }
+eq "the usage ends with the resume example" "$(bash "$HERE/commission-one.sh" | tail -1)" '#   FROM=install ./commission-one.sh cs463-aabbcc dock-door-3 dock "Dock"'
 out=$(FROM="first link" one < /dev/null); eq "a FROM that names two steps is refused" $? 1
 case "$out" in *"FROM must be one of"*) ;; *) echo "FAIL bad FROM: '$out' does not list the steps"; fail=1 ;; esac
 eq "and no step ran" "$(cat "$T/steps")" ""
