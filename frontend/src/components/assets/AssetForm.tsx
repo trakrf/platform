@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import type { Asset, CreateAssetRequest, UpdateAssetRequest, TagInput } from '@/types/assets';
 import { validateDateRange } from '@/lib/asset/validators';
 import { isPersonAsset, withPersonFlag } from '@/lib/asset/person';
@@ -7,9 +7,11 @@ import { useDeviceStore } from '@/stores';
 import { useScanToInput } from '@/hooks/useScanToInput';
 import { ReaderMode } from '@/worker/types/reader';
 import { checkTagConflict } from '@/lib/tags/conflictCheck';
-import { Plus, QrCode, Loader2 } from 'lucide-react';
+import { placeScannedTag } from '@/lib/tags/placeScannedTag';
+import type { CameraRead } from '@/hooks/useCameraScanner';
 import toast from 'react-hot-toast';
 import { TagInputRow } from './TagInputRow';
+import { ReaderScanningHint, TagCamera, TagSectionHeader } from './TagScanControls';
 
 interface AssetFormProps {
   mode: 'create' | 'edit';
@@ -36,12 +38,15 @@ export function AssetForm({ mode, asset, onSubmit, onCancel, loading = false, er
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [tagInputs, setTagInputs] = useState<TagInput[]>([]);
+  const tagInputsRef = useRef(tagInputs); // for a camera read handler from an earlier render
+  tagInputsRef.current = tagInputs;
 
   // Barcode scanning for RFID tags
   const isConnected = useDeviceStore((s) => s.isConnected);
   const [isScanning, setIsScanning] = useState(false);
   const [focusedTagIndex, setFocusedTagIndex] = useState<number | null>(null);
   const [autoFocusIndex, setAutoFocusIndex] = useState<number | null>(null);
+  const [cameraOpen, setCameraOpen] = useState(false);
 
   const { startBarcodeScan, stopScan, setFocused } = useScanToInput({
     onScan: (epc) => handleBarcodeScan(epc),
@@ -123,6 +128,22 @@ export function AssetForm({ mode, asset, onSubmit, onCancel, loading = false, er
     const newIndex = tagInputs.length;
     setTagInputs([...tagInputs, { type: 'rfid', value: epc }]);
     void runConflictCheck(newIndex, epc);
+  };
+
+  // A camera read fills the first blank row, or a new one, then the camera
+  // closes. No row needs focus: tapping Camera takes it away on a phone.
+  const handleCameraRead = ({ barcode }: CameraRead): boolean => {
+    const value = barcode.trim();
+    const placed = value ? placeScannedTag(tagInputsRef.current, value) : null;
+    if (!placed) {
+      // Left open, so the right label can be scanned next.
+      if (value) toast.error('This tag is already in the list');
+      return false;
+    }
+    setTagInputs((prev) => placeScannedTag(prev, value)?.rows ?? prev);
+    setCameraOpen(false);
+    void runConflictCheck(placed.index, value);
+    return true;
   };
 
   const applyConflict = (index: number, message: string | undefined) => {
@@ -395,69 +416,25 @@ export function AssetForm({ mode, asset, onSubmit, onCancel, loading = false, er
 
       {/* RFID Tags Section */}
       <div className="border-t border-gray-200 dark:border-gray-700 pt-6">
-        <div className="flex items-center justify-between mb-4">
-          <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
-            RFID Tags
-          </label>
-          <div className="flex items-center gap-2">
-            {isConnected && (
-              <button
-                type="button"
-                onMouseDown={(e) => {
-                  // Prevent blur from firing before click - keeps focus in tag input
-                  if (focusedTagIndex !== null) {
-                    e.preventDefault();
-                  }
-                }}
-                onClick={isScanning ? handleStopScan : handleStartScan}
-                disabled={loading || (!isScanning && focusedTagIndex === null)}
-                className={`flex items-center gap-1 px-3 py-1.5 text-sm font-medium rounded-lg transition-colors disabled:opacity-50 ${
-                  isScanning
-                    ? 'text-red-600 hover:text-red-700 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-900/20'
-                    : focusedTagIndex !== null
-                      ? 'text-green-600 hover:text-green-700 dark:text-green-400 hover:bg-green-50 dark:hover:bg-green-900/20'
-                      : 'text-gray-400 dark:text-gray-500 cursor-not-allowed'
-                }`}
-                title={focusedTagIndex === null && !isScanning ? 'Click in a tag field first' : undefined}
-              >
-                {isScanning ? (
-                  <>
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                    Cancel
-                  </>
-                ) : (
-                  <>
-                    <QrCode className="w-4 h-4" />
-                    Scan
-                  </>
-                )}
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={() => {
-                const newIndex = tagInputs.length;
-                setTagInputs([...tagInputs, { type: 'rfid', value: '' }]);
-                setAutoFocusIndex(newIndex);
-              }}
-              disabled={loading}
-              className="flex items-center gap-1 px-3 py-1.5 text-sm font-medium text-blue-600 hover:text-blue-700 dark:text-blue-400 dark:hover:text-blue-300 hover:bg-blue-50 dark:hover:bg-blue-900/20 rounded-lg transition-colors disabled:opacity-50"
-            >
-              <Plus className="w-4 h-4" />
-              Add Tag
-            </button>
-          </div>
-        </div>
+        <TagSectionHeader
+          readerConnected={isConnected}
+          isScanning={isScanning}
+          rowFocused={focusedTagIndex !== null}
+          onStartScan={handleStartScan}
+          onStopScan={handleStopScan}
+          cameraOpen={cameraOpen}
+          onToggleCamera={() => setCameraOpen((open) => !open)}
+          onAddTag={() => {
+            const newIndex = tagInputs.length;
+            setTagInputs([...tagInputs, { type: 'rfid', value: '' }]);
+            setAutoFocusIndex(newIndex);
+          }}
+          disabled={loading}
+        />
 
-        {/* Scanning feedback */}
-        {isScanning && (
-          <div className="flex items-center gap-2 mb-4 p-3 bg-blue-50 dark:bg-blue-900/20 rounded-lg">
-            <Loader2 className="w-4 h-4 animate-spin text-blue-600 dark:text-blue-400" />
-            <span className="text-sm text-blue-600 dark:text-blue-400">
-              Scanning barcode... Point at tag barcode
-            </span>
-          </div>
-        )}
+        {cameraOpen && <TagCamera onRead={handleCameraRead} onClose={() => setCameraOpen(false)} />}
+
+        {isScanning && <ReaderScanningHint />}
 
         {tagInputs.length === 0 ? (
           <p className="text-sm text-gray-500 dark:text-gray-400 italic">
