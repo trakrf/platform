@@ -13,6 +13,7 @@ import { TimeRangeFilter } from '@/components/reports/TimeRangeFilter';
 import { ShareButton } from '@/components/ShareButton';
 import { ExportModal } from '@/components/export';
 import { useCurrentLocations, useReportsFilters } from '@/hooks/reports';
+import { useAssets } from '@/hooks/assets';
 import { useReportHydration } from '@/hooks/reports/useReportHydration';
 import { useExport } from '@/hooks/useExport';
 import { getFreshnessStatus, isSeenToday } from '@/lib/reports/utils';
@@ -45,12 +46,22 @@ export default function ReportsScreen() {
     totalCount,
     isLoading,
     error,
+    fetchAllFiltered,
     hasActiveFilters,
     clearFilters,
     activeFilterDescription,
   } = useReportsFilters({ pageSize, currentPage });
 
   const { isModalOpen: isExportModalOpen, selectedFormat, openExport, closeExport } = useExport();
+  // The export covers every row that matches the filters, so the rows are
+  // fetched on click and not taken from the page on the screen.
+  const [exportRows, setExportRows] = useState<CurrentLocationItem[]>([]);
+  const [isPreparingExport, setIsPreparingExport] = useState(false);
+
+  // Load all assets into the asset store, so the name of each exported row
+  // comes from the store. Without this, only the rows on the screen get a
+  // name, and the other exported rows show the asset key.
+  const { isLoading: isLoadingAssets } = useAssets();
 
   // Reset to page 1 when filters change
   useEffect(() => {
@@ -62,7 +73,8 @@ export default function ReportsScreen() {
     fetchAll: true,
   });
 
-  // Hydrate names for the rows currently visible (or about to be exported).
+  // Hydrate names for the rows currently visible. Do not add the export rows:
+  // this hook sends one request for each asset that is not in the store.
   const hydrationIds = useMemo(
     () => ({
       assetIds: filteredData.map((d) => d.asset_id),
@@ -108,23 +120,39 @@ export default function ReportsScreen() {
     };
   }, [allData]);
 
-  // Generate export based on filtered data
+  // Generate export from the rows fetched for it
   const generateExport = useCallback(
     (format: ExportFormat): ExportResult => {
       const opts = { getAssetName: assetNameOf, getLocationName: locationNameOf };
       switch (format) {
         case 'csv':
-          return generateCurrentLocationsCSV(filteredData, opts);
+          return generateCurrentLocationsCSV(exportRows, opts);
         case 'xlsx':
-          return generateCurrentLocationsExcel(filteredData, opts);
+          return generateCurrentLocationsExcel(exportRows, opts);
         case 'pdf':
-          return generateCurrentLocationsPDF(filteredData, opts);
+          return generateCurrentLocationsPDF(exportRows, opts);
         default:
           throw new Error(`Unsupported format: ${format}`);
       }
     },
-    [filteredData, assetNameOf, locationNameOf]
+    [exportRows, assetNameOf, locationNameOf]
   );
+
+  const handleExport = useCallback(
+    async (format: ExportFormat) => {
+      setIsPreparingExport(true);
+      try {
+        setExportRows(await fetchAllFiltered());
+        openExport(format);
+      } catch {
+        toast.error('Failed to load the rows for export');
+      } finally {
+        setIsPreparingExport(false);
+      }
+    },
+    [fetchAllFiltered, openExport]
+  );
+  const exportDisabled = filteredData.length === 0 || isPreparingExport || isLoadingAssets;
 
   // Show error toast
   useEffect(() => {
@@ -239,15 +267,15 @@ export default function ReportsScreen() {
               {/* Share Button - icon only on mobile, full on desktop */}
               <div className="md:hidden">
                 <ShareButton
-                  onFormatSelect={openExport}
-                  disabled={filteredData.length === 0}
+                  onFormatSelect={handleExport}
+                  disabled={exportDisabled}
                   iconOnly
                 />
               </div>
               <div className="hidden md:block">
                 <ShareButton
-                  onFormatSelect={openExport}
-                  disabled={filteredData.length === 0}
+                  onFormatSelect={handleExport}
+                  disabled={exportDisabled}
                 />
               </div>
             </div>
@@ -343,7 +371,7 @@ export default function ReportsScreen() {
         isOpen={isExportModalOpen}
         onClose={closeExport}
         selectedFormat={selectedFormat}
-        itemCount={filteredData.length}
+        itemCount={exportRows.length}
         itemLabel="assets"
         generateExport={generateExport}
         shareTitle="Locations History"

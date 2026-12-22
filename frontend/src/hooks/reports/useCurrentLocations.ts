@@ -22,7 +22,7 @@ export interface UseCurrentLocationsOptions extends CurrentLocationsParams {
   timeRange?: TimeRangeFilter;
 }
 
-async function fetchAllPages(
+export async function fetchAllPages(
   params: CurrentLocationsParams
 ): Promise<CurrentLocationsResponse> {
   const { limit: _ignoredLimit, offset: _ignoredOffset, ...rest } = params;
