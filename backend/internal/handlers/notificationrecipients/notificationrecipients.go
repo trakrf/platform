@@ -7,12 +7,14 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-playground/validator/v10"
 	"github.com/trakrf/platform/backend/internal/middleware"
 	modelerrors "github.com/trakrf/platform/backend/internal/models/errors"
 	"github.com/trakrf/platform/backend/internal/models/notificationrecipient"
+	"github.com/trakrf/platform/backend/internal/notification/inbox"
 	"github.com/trakrf/platform/backend/internal/notification/phone"
 	"github.com/trakrf/platform/backend/internal/storage"
 	"github.com/trakrf/platform/backend/internal/util/httputil"
@@ -28,6 +30,10 @@ var validate = func() *validator.Validate {
 type Handler struct {
 	storage     *storage.Storage
 	phoneRegion string
+	inbox       *inbox.Broker // nil: no inbox stream route
+	members     orgMembers
+	// writeTimeout bounds each inbox stream write; a test shortens it.
+	writeTimeout time.Duration
 }
 
 // NewHandler takes the region assumed for phone numbers entered without a
@@ -83,6 +89,11 @@ func (h *Handler) RegisterRoutes(r chi.Router, paidGate func(http.Handler) http.
 	r.With(paidGate).Patch("/api/v1/assets/{asset_id}/notification-subscriptions/{subscription_id}", h.UpdateSubscription)
 
 	r.Get("/api/v1/notification-alerts", h.ListAlerts)
+
+	// A read, like the other streams: open to every member, not paid-gated.
+	if h.inbox != nil {
+		r.Get("/api/v1/notification-inbox/stream", h.InboxStream)
+	}
 }
 
 func (h *Handler) ListRecipients(w http.ResponseWriter, r *http.Request) {

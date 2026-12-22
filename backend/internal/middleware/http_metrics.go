@@ -20,13 +20,14 @@ const (
 // noise. The SSE streams stay open for minutes, so they would land entirely in
 // the +Inf bucket and pin http_requests_in_flight for their whole lifetime.
 var excludedMetricsPaths = map[string]bool{
-	"/healthz":                 true,
-	"/readyz":                  true,
-	"/health":                  true,
-	"/health.json":             true,
-	"/metrics":                 true,
-	"/api/v1/reads/stream":     true,
-	"/api/v1/mustering/stream": true,
+	"/healthz":                          true,
+	"/readyz":                           true,
+	"/health":                           true,
+	"/health.json":                      true,
+	"/metrics":                          true,
+	"/api/v1/reads/stream":              true,
+	"/api/v1/mustering/stream":          true,
+	"/api/v1/notification-inbox/stream": true,
 }
 
 // knownMethods bounds the method label: the method is client-controlled, so

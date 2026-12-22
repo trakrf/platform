@@ -44,6 +44,7 @@ import (
 	"github.com/trakrf/platform/backend/internal/logger"
 	"github.com/trakrf/platform/backend/internal/mustering"
 	"github.com/trakrf/platform/backend/internal/notification"
+	"github.com/trakrf/platform/backend/internal/notification/inbox"
 	"github.com/trakrf/platform/backend/internal/notification/outbox"
 	"github.com/trakrf/platform/backend/internal/notification/resend"
 	"github.com/trakrf/platform/backend/internal/notification/routing"
@@ -384,7 +385,11 @@ func Run(ctx context.Context, info buildinfo.Info, frontendFS fs.FS) error {
 	// 2s test-fire pulse: long enough for an operator to see the strobe, short
 	// enough not to leave the relay latched after a confidence check.
 	outputDevicesHandler := outputdeviceshandler.NewHandler(store, alarmDispatcher, 2*time.Second)
-	notificationRecipientsHandler := notificationrecipientshandler.NewHandler(store, routingConfig.PhoneRegion)
+	// One broker per process: the in-app adapter and the view endpoints will
+	// publish to it, and each member's open inbox streams subscribe.
+	inboxBroker := inbox.NewBroker()
+	notificationRecipientsHandler := notificationrecipientshandler.NewHandler(store, routingConfig.PhoneRegion).
+		WithInboxStream(inboxBroker, store)
 	// TRA-993: pass a true-nil RPCClient interface when reader control is disabled
 	// so the handler's nil check (→503) fires rather than a non-nil interface
 	// wrapping a nil *Client.
@@ -427,6 +432,9 @@ func Run(ctx context.Context, info buildinfo.Info, frontendFS fs.FS) error {
 		WriteTimeout: 10 * time.Second,
 		IdleTimeout:  120 * time.Second,
 	}
+	// Shutdown does not cancel request contexts: closing the broker ends the
+	// open inbox streams, which would otherwise hold Shutdown to its timeout.
+	server.RegisterOnShutdown(inboxBroker.Close)
 
 	serverErr := make(chan error, 1)
 	go func() {
