@@ -189,7 +189,7 @@ export function InventoryTableRow({ tag, hasReconciliation, onAssetUpdated }: In
       mode={tag.assetId ? 'edit' : 'create'}
       asset={asset ?? undefined}
       onClose={handleAssetFormClose}
-      initialIdentifier={!tag.assetId ? (tag.displayEpc || tag.epc) : undefined}
+      initialTagValue={!tag.assetId ? tag.epc : undefined}
     />
   </>
   );
