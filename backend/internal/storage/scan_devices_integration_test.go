@@ -5,6 +5,7 @@ package storage_test
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	"github.com/trakrf/platform/backend/internal/models/scandevice"
@@ -107,4 +108,80 @@ func TestScanDevice_OrgIsolation(t *testing.T) {
 	list, err := db.Store.ListScanDevices(ctx, orgB, 50, 0)
 	require.NoError(t, err)
 	require.Empty(t, list)
+}
+
+func TestScanDevice_MarkFirstHeartbeat(t *testing.T) {
+	db := testutil.SetupTestDBFull(t)
+	ctx := context.Background()
+	orgID := testutil.CreateTestAccount(t, db.AdminPool)
+
+	topic := "trakrf.id/hb/reads"
+	dev, err := db.Store.CreateScanDevice(ctx, orgID, scandevice.CreateScanDeviceRequest{
+		Name: "HB", Type: scandevice.DeviceTypeCS463, PublishTopic: &topic,
+	})
+	require.NoError(t, err)
+
+	// first_heartbeat_at is not on the model; read it with the admin pool.
+	readFirst := func() *time.Time {
+		var got *time.Time
+		require.NoError(t, db.AdminPool.QueryRow(ctx,
+			`SELECT first_heartbeat_at FROM trakrf.scan_devices WHERE id = $1`, dev.ID).Scan(&got))
+		return got
+	}
+	require.Nil(t, readFirst())
+
+	first := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	require.NoError(t, db.Store.MarkFirstHeartbeat(ctx, orgID, dev.ID, first))
+	got := readFirst()
+	require.NotNil(t, got)
+	require.True(t, first.Equal(*got), "want %s got %s", first, *got)
+
+	// A second call with a later time changes nothing and is not an error.
+	require.NoError(t, db.Store.MarkFirstHeartbeat(ctx, orgID, dev.ID, first.Add(time.Hour)))
+	got = readFirst()
+	require.NotNil(t, got)
+	require.True(t, first.Equal(*got), "want %s got %s", first, *got)
+}
+
+func TestScanDevice_MarkFirstHeartbeat_WrongOrg(t *testing.T) {
+	db := testutil.SetupTestDBFull(t)
+	ctx := context.Background()
+	orgA := testutil.CreateTestAccount(t, db.AdminPool)
+	var orgB int
+	require.NoError(t, db.AdminPool.QueryRow(ctx, `
+		INSERT INTO trakrf.organizations (name, identifier, is_active)
+		VALUES ('Org B', 'test-org-b', true) RETURNING id`).Scan(&orgB))
+
+	topic := "trakrf.id/hb-wrong/reads"
+	dev, err := db.Store.CreateScanDevice(ctx, orgA, scandevice.CreateScanDeviceRequest{
+		Name: "HB", Type: scandevice.DeviceTypeCS463, PublishTopic: &topic,
+	})
+	require.NoError(t, err)
+
+	require.NoError(t, db.Store.MarkFirstHeartbeat(ctx, orgB, dev.ID, time.Now()))
+	var got *time.Time
+	require.NoError(t, db.AdminPool.QueryRow(ctx,
+		`SELECT first_heartbeat_at FROM trakrf.scan_devices WHERE id = $1`, dev.ID).Scan(&got))
+	require.Nil(t, got)
+}
+
+func TestScanDevice_MarkFirstHeartbeat_SoftDeleted(t *testing.T) {
+	db := testutil.SetupTestDBFull(t)
+	ctx := context.Background()
+	orgID := testutil.CreateTestAccount(t, db.AdminPool)
+
+	topic := "trakrf.id/hb-deleted/reads"
+	dev, err := db.Store.CreateScanDevice(ctx, orgID, scandevice.CreateScanDeviceRequest{
+		Name: "HB", Type: scandevice.DeviceTypeCS463, PublishTopic: &topic,
+	})
+	require.NoError(t, err)
+	deleted, err := db.Store.DeleteScanDevice(ctx, orgID, dev.ID)
+	require.NoError(t, err)
+	require.True(t, deleted)
+
+	require.NoError(t, db.Store.MarkFirstHeartbeat(ctx, orgID, dev.ID, time.Now()))
+	var got *time.Time
+	require.NoError(t, db.AdminPool.QueryRow(ctx,
+		`SELECT first_heartbeat_at FROM trakrf.scan_devices WHERE id = $1`, dev.ID).Scan(&got))
+	require.Nil(t, got)
 }

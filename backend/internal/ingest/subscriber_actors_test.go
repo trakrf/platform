@@ -89,6 +89,8 @@ func (a *actorStore) PersistReadsArbitrated(context.Context, int, int, int64, ti
 	panic("no arbiter in these tests")
 }
 
+func (a *actorStore) MarkFirstHeartbeat(context.Context, int, int, time.Time) error { return nil }
+
 func (a *actorStore) stall(org int) chan struct{} {
 	a.mu.Lock()
 	defer a.mu.Unlock()

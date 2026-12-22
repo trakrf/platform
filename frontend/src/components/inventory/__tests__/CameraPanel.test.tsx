@@ -1,16 +1,16 @@
 import '@testing-library/jest-dom';
 import { describe, it, expect, afterEach, vi } from 'vitest';
-import { render, screen, cleanup } from '@testing-library/react';
-import type { CameraStatus } from '@/hooks/useCameraScanner';
+import { render, screen, cleanup, act } from '@testing-library/react';
+import type { CameraRead, CameraStatus } from '@/hooks/useCameraScanner';
 
 const scanner = vi.hoisted(() => ({
   status: 'scanning' as CameraStatus,
   mirrored: false,
-  onRead: undefined as unknown,
+  onRead: undefined as ((read: CameraRead) => void) | undefined,
 }));
 
 vi.mock('@/hooks/useCameraScanner', () => ({
-  useCameraScanner: (_ref: unknown, onRead: unknown) => {
+  useCameraScanner: (_ref: unknown, onRead: (read: CameraRead) => void) => {
     scanner.onRead = onRead;
     return { status: scanner.status, mirrored: scanner.mirrored };
   },
@@ -18,6 +18,8 @@ vi.mock('@/hooks/useCameraScanner', () => ({
 
 import { CameraPanel } from '../CameraPanel';
 import { routeBarcodeRead } from '@/lib/device/barcode-bridge';
+
+vi.mock('@/lib/device/barcode-bridge', () => ({ routeBarcodeRead: vi.fn() }));
 
 afterEach(() => {
   cleanup();
@@ -35,7 +37,21 @@ describe('CameraPanel', () => {
 
   it('sends reads through the barcode bridge', () => {
     render(<CameraPanel />);
-    expect(scanner.onRead).toBe(routeBarcodeRead);
+    const read = { barcode: 'LABEL-1', symbology: 'Code 128' };
+    act(() => scanner.onRead?.(read));
+    expect(routeBarcodeRead).toHaveBeenCalledTimes(1);
+    expect(routeBarcodeRead).toHaveBeenCalledWith(read);
+  });
+
+  it('hands reads to onRead instead of the barcode bridge when one is given', () => {
+    vi.mocked(routeBarcodeRead).mockClear();
+    const onRead = vi.fn(() => true);
+    render(<CameraPanel onRead={onRead} />);
+    const read = { barcode: 'LABEL-2', symbology: 'Code 128' };
+    act(() => scanner.onRead?.(read));
+    expect(onRead).toHaveBeenCalledTimes(1);
+    expect(onRead).toHaveBeenCalledWith(read);
+    expect(routeBarcodeRead).not.toHaveBeenCalled();
   });
 
   it('says so while the camera is starting', () => {

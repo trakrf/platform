@@ -23,6 +23,12 @@ type ScanRoute struct {
 	OrgID        int
 	ScanDeviceID int
 	DeviceType   string
+	// Filled by ListScanTopics only; ResolveScanTopic leaves them zero, so on
+	// its routes zero means unknown, not inactive.
+	IsActive         bool
+	Name             string
+	OrgName          string
+	FirstHeartbeatAt *time.Time
 }
 
 // ResolveScanTopic maps an MQTT topic to its owning org + device via the
@@ -47,7 +53,9 @@ func (s *Storage) ResolveScanTopic(ctx context.Context, topic string) (ScanRoute
 // hood, so no org context is needed — same as ResolveScanTopic.
 func (s *Storage) ListScanTopics(ctx context.Context) (map[string]ScanRoute, error) {
 	rows, err := s.pool.Query(ctx,
-		`SELECT org_id, scan_device_id, device_type, publish_topic FROM trakrf.list_active_scan_topics()`)
+		`SELECT org_id, scan_device_id, device_type, publish_topic,
+		        is_active, device_name, org_name, first_heartbeat_at
+		 FROM trakrf.list_active_scan_topics()`)
 	if err != nil {
 		return nil, fmt.Errorf("list scan topics: %w", err)
 	}
@@ -56,7 +64,8 @@ func (s *Storage) ListScanTopics(ctx context.Context) (map[string]ScanRoute, err
 	for rows.Next() {
 		var r ScanRoute
 		var topic string
-		if err := rows.Scan(&r.OrgID, &r.ScanDeviceID, &r.DeviceType, &topic); err != nil {
+		if err := rows.Scan(&r.OrgID, &r.ScanDeviceID, &r.DeviceType, &topic,
+			&r.IsActive, &r.Name, &r.OrgName, &r.FirstHeartbeatAt); err != nil {
 			return nil, fmt.Errorf("scan scan-topic row: %w", err)
 		}
 		out[topic] = r

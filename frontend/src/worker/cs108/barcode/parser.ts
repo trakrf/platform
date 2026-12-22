@@ -3,6 +3,8 @@
  * Parsers for barcode-specific data formats
  */
 
+import { stripNumericLeadingZeros } from '../../../lib/barcode/numeric';
+
 /**
  * Barcode Data Parser
  * Parses CS108 barcode notification (0x9100)
@@ -91,21 +93,11 @@ export const parseBarcodeData = (data: Uint8Array): {
   // Final cleanup - trim whitespace
   const cleanBarcodeText = workingString.trim();
 
-  // Handle the case where the barcode might have leading zeros
-  // A barcode with leading zeros should be recognized without them
-  let finalBarcode = cleanBarcodeText;
-
-  // Remove leading zeros for numeric barcodes
-  if (/^\d+$/.test(finalBarcode) && finalBarcode.startsWith('0')) {
-    // Keep removing leading zeros but preserve at least one digit
-    while (finalBarcode.length > 1 && finalBarcode.startsWith('0')) {
-      finalBarcode = finalBarcode.substring(1);
-    }
-  }
-
   return {
     symbology: barcodeType,
-    data: finalBarcode,
+    // A numeric barcode is recognized without its leading zeros; the camera
+    // applies the same rule.
+    data: stripNumericLeadingZeros(cleanBarcodeText),
     rawData: data
   };
 };

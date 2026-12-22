@@ -1,6 +1,7 @@
 package ingest
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"os"
@@ -43,6 +44,15 @@ type LiveObserver interface {
 	Observe(presence.Observation)
 }
 
+// Liveness is told when the broker connection drops and returns, so device
+// timers do not run while no message can arrive, and is told of each message
+// whose signal counts. *liveness.Tracker satisfies it.
+type Liveness interface {
+	Heard(id int, now time.Time)
+	Pause()
+	Resume(now time.Time)
+}
+
 // scanStore is the storage surface the pipeline needs; *storage.Storage
 // satisfies it. Narrowed so unit tests can drive a message without a database.
 type scanStore interface {
@@ -51,6 +61,7 @@ type scanStore interface {
 	PersistReads(ctx context.Context, orgID, scanDeviceID int, tagScanID int64, receivedAt time.Time, reads []scanread.Read) (storage.PersistResult, error)
 	PersistReadsDetect(ctx context.Context, orgID, scanDeviceID int, tagScanID int64, receivedAt time.Time, reads []scanread.Read, detect storage.DetectFunc) (storage.PersistResult, error)
 	PersistReadsArbitrated(ctx context.Context, orgID, scanDeviceID int, tagScanID int64, receivedAt time.Time, reads []scanread.Read, arbitrate storage.ArbitrateFunc, detect storage.DetectFunc) (storage.PersistResult, error)
+	MarkFirstHeartbeat(ctx context.Context, orgID, deviceID int, at time.Time) error
 }
 
 // Subscriber consumes MQTT reads and derives asset_scans (TRA-900). It is the
@@ -69,6 +80,7 @@ type Subscriber struct {
 	newStages func() Stages        // optional; nil runs no detector and no arbiter
 	arbCfg    arbitration.Config   // which device types the arbiter decides for
 	live      LiveObserver         // optional; nil disables the live tier
+	liveness  Liveness             // optional; nil leaves device timers alone
 	mailbox   int                  // each mailbox's capacity; 0 means defaultMailbox
 	maxLag    time.Duration        // oldest a message may be at dequeue; 0 means defaultMaxLag
 	log       zerolog.Logger
@@ -77,6 +89,7 @@ type Subscriber struct {
 	mu       sync.Mutex
 	orgs     map[int]*orgPipeline
 	fallback *actor.Actor[message] // registry misses: audit, then resolve
+	marking  map[int]bool          // readers whose first heartbeat is being saved
 	stopped  bool
 }
 
@@ -105,6 +118,10 @@ func (s *Subscriber) SetStages(newStages func() Stages, arbCfg arbitration.Confi
 // Start.
 func (s *Subscriber) SetPresence(p LiveObserver) { s.live = p }
 
+// SetLiveness pauses l when the broker connection is lost and resumes it when
+// the broker is connected. Call it before Start.
+func (s *Subscriber) SetLiveness(l Liveness) { s.liveness = l }
+
 // Subscribe adds a single topic to the live broker subscription (TRA-922).
 // Called by the registry when a scan device is created/updated. While
 // disconnected it is a no-op — OnConnect bulk-subscribes the full registry set
@@ -113,8 +130,8 @@ func (s *Subscriber) Subscribe(topic string) {
 	if s.client == nil || !s.client.IsConnected() {
 		return
 	}
-	if tok := s.client.Subscribe(topic, 1, s.handleMessage); tok.Wait() && tok.Error() != nil {
-		s.log.Error().Err(tok.Error()).Str("topic", topic).Msg("subscribe failed")
+	if tok := s.client.Subscribe(topic, 1, s.handleMessage); !tok.WaitTimeout(brokerWaitTimeout) || tok.Error() != nil {
+		s.log.Error().Err(cmp.Or(tok.Error(), context.DeadlineExceeded)).Str("topic", topic).Msg("subscribe failed")
 		return
 	}
 	s.log.Info().Str("topic", topic).Msg("subscribed")
@@ -125,8 +142,8 @@ func (s *Subscriber) Unsubscribe(topic string) {
 	if s.client == nil || !s.client.IsConnected() {
 		return
 	}
-	if tok := s.client.Unsubscribe(topic); tok.Wait() && tok.Error() != nil {
-		s.log.Error().Err(tok.Error()).Str("topic", topic).Msg("unsubscribe failed")
+	if tok := s.client.Unsubscribe(topic); !tok.WaitTimeout(brokerWaitTimeout) || tok.Error() != nil {
+		s.log.Error().Err(cmp.Or(tok.Error(), context.DeadlineExceeded)).Str("topic", topic).Msg("unsubscribe failed")
 		return
 	}
 	s.log.Info().Str("topic", topic).Msg("unsubscribed")
@@ -150,29 +167,8 @@ func (s *Subscriber) Start() error {
 		SetAutoReconnect(true).
 		SetConnectRetry(true).
 		SetConnectRetryInterval(5 * time.Second).
-		SetOnConnectHandler(func(c mqtt.Client) {
-			// TRA-922: subscribe to exactly the registered publish_topics, not a
-			// static filter. Fires on initial connect AND every reconnect, so the
-			// full set is (re)subscribed for free. Add/remove between connects is
-			// handled incrementally by Subscribe/Unsubscribe via the registry.
-			topics := s.registry.Topics()
-			if len(topics) == 0 {
-				s.log.Info().Msg("connected; no registered topics to subscribe")
-				return
-			}
-			filters := make(map[string]byte, len(topics))
-			for _, t := range topics {
-				filters[t] = 1
-			}
-			if tok := c.SubscribeMultiple(filters, s.handleMessage); tok.Wait() && tok.Error() != nil {
-				s.log.Error().Err(tok.Error()).Int("count", len(topics)).Msg("bulk subscribe failed")
-				return
-			}
-			s.log.Info().Int("count", len(topics)).Msg("subscribed to registered topics")
-		}).
-		SetConnectionLostHandler(func(_ mqtt.Client, err error) {
-			s.log.Warn().Err(err).Msg("mqtt connection lost; auto-reconnecting")
-		})
+		SetOnConnectHandler(s.onConnect).
+		SetConnectionLostHandler(s.onConnectionLost)
 
 	s.client = mqtt.NewClient(opts)
 	// Do NOT wait on the connect token: with ConnectRetry the token only
@@ -185,8 +181,17 @@ func (s *Subscriber) Start() error {
 }
 
 // Stop disconnects the client, then stops every actor, dropping what is
-// queued: reads are QoS 0, and nothing replays them. Idempotent.
+// queued: reads are QoS 0, and nothing replays them. Idempotent. It pauses the
+// device timers first: paho does not call the connection-lost handler for
+// Disconnect, and a timer must not log a device silent while the disconnect
+// waits or after the subscriber is gone.
 func (s *Subscriber) Stop() {
+	s.mu.Lock()
+	s.stopped = true // with the pause, under mu: see resumeUnlessStopped
+	if s.liveness != nil {
+		s.liveness.Pause()
+	}
+	s.mu.Unlock()
 	if s.client != nil && s.client.IsConnected() {
 		s.client.Disconnect(250)
 		s.log.Info().Msg("mqtt subscriber disconnected")
@@ -205,8 +210,10 @@ func (s *Subscriber) handleMessage(_ mqtt.Client, m mqtt.Message) {
 	msg := message{topic: m.Topic(), payload: m.Payload(), receivedAt: time.Now()}
 	// A registry miss detours through the fallback before reaching its org, so a
 	// later message for that org which hits the registry can overtake it. Misses
-	// only happen in the Subscribe/registry race, so this is accepted.
+	// only happen in the Subscribe/registry race, so this is accepted. A miss is
+	// not heard: its route is known only after the fallback's database lookup.
 	if route, ok := s.registry.Lookup(msg.topic); ok {
+		s.heard(route, msg)
 		s.enqueue(job{message: msg, route: route})
 		return
 	}

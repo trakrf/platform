@@ -4,7 +4,9 @@
 #
 #   deploy/edge/laptop/seed.sh
 #
-# 1. seed/demo-org.sql: the org, Doorway 1, the CS463 and the alarm plug.
+# 1. $ORG_SQL, default seed/demo-org.sql: the org, Doorway 1, the CS463 and
+#    the alarm plug. A kit with other devices passes its own box-only file,
+#    e.g. ORG_SQL=/srv/trakrf/secrets/org.sql: device MACs stay out of this repo.
 # 2. seed/login.sql, once per line of $LOGINS:  email|name|role|superadmin
 #    The logins file is box-only (people's addresses don't go in a public
 #    repo). Missing, it is created with the kiosk login alone.
@@ -21,6 +23,7 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 SECRETS=/srv/trakrf/secrets
 ORG_SLUG="${ORG_SLUG:-$(hostname -s)}"            # trakrf-demo-1
 ORG_NAME="${ORG_NAME:-TrakRF Demo (${ORG_SLUG#trakrf-})}"
+ORG_SQL="${ORG_SQL:-$HERE/seed/demo-org.sql}"
 LOGINS="${LOGINS:-$SECRETS/logins.conf}"
 PASSWORDS="${PASSWORDS:-$SECRETS/logins.passwords}"
 
@@ -33,7 +36,7 @@ umask 077
   "${ORG_SLUG#trakrf-}@trakrf.id" > "$LOGINS"
 touch "$PASSWORDS"
 
-psql_m -v org_slug="$ORG_SLUG" -v org_name="$ORG_NAME" < "$HERE/seed/demo-org.sql"
+psql_m -v org_slug="$ORG_SLUG" -v org_name="$ORG_NAME" < "$ORG_SQL"
 
 while IFS='|' read -r email name role superadmin; do
   case "$email" in ''|'#'*) continue ;; esac

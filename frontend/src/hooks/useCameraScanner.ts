@@ -17,6 +17,7 @@ import * as Sentry from '@sentry/react';
 import { loadBarcodeDetector } from '@/lib/camera/zxing';
 import { CAMERA_FORMATS, toSymbology } from '@/lib/camera/symbology';
 import { createRepeatFilter } from '@/lib/camera/repeatFilter';
+import { stripNumericLeadingZeros } from '@/lib/barcode/numeric';
 
 export type CameraStatus =
   | 'starting'
@@ -88,10 +89,10 @@ export function useCameraScanner(
   // long the tab was hidden.
   const [repeats] = useState(() => createRepeatFilter());
 
+  // Set during render, not in an effect: a decode tick can fire between a
+  // commit and its effects, and must not call the previous render's handler.
   const onReadRef = useRef(onRead);
-  useEffect(() => {
-    onReadRef.current = onRead;
-  }, [onRead]);
+  onReadRef.current = onRead;
 
   useEffect(() => {
     const onVisibility = () => setVisible(!document.hidden);
@@ -188,7 +189,7 @@ export function useCameraScanner(
               if (!code.rawValue || !repeats.isNew(code.rawValue)) continue;
               try {
                 onReadRef.current({
-                  barcode: code.rawValue,
+                  barcode: stripNumericLeadingZeros(code.rawValue),
                   symbology: toSymbology(code.format),
                 });
               } catch (err) {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -21,6 +22,12 @@ type fakeReco struct {
 	holderIP  string
 	enableSeq []bool // EnableEvent enable flags in call order
 
+	// injected list failures and a call counter (for the failure-isolation tests)
+	eventListErr     error
+	heartbeatListErr error
+	heartbeatAddErr  error
+	heartbeatLists   int
+
 	// profile-create tracking (for ensureProfile tests)
 	createProfileCalls int
 	createProfilePort  int
@@ -29,7 +36,7 @@ type fakeReco struct {
 
 func newFakeReco() *fakeReco {
 	return &fakeReco{
-		rows:     map[string]map[string]EntityRow{"dataformat": {}, "trigger": {}, "action": {}, "event": {}},
+		rows:     map[string]map[string]EntityRow{"dataformat": {}, "trigger": {}, "action": {}, "event": {}, "heartbeat": {}},
 		servers:  map[string]EntityRow{},
 		profiles: map[string]bool{},
 		adds:     map[string]int{},
@@ -64,6 +71,16 @@ func newMatchingFake(antennaCount int) *fakeReco {
 		"operProfile_id": NameProfile, "triggering_logic": NameTrigger,
 		"resultant_action": NameAction, "exclusivity": "Non-exclusive",
 		"duplicateEliminationWindow": "500", "antennaDifferentiation": "true", "enable": "true",
+	}
+	f.rows["dataformat"][NameHeartbeatFormat] = EntityRow{"format": "JSON"}
+	for i, g := range goldenHeartbeatFields {
+		n := strconv.Itoa(i + 1)
+		f.rows["dataformat"][NameHeartbeatFormat]["field"+n] = g.field
+		f.rows["dataformat"][NameHeartbeatFormat]["label"+n] = g.label
+	}
+	f.rows["heartbeat"][NameHeartbeat] = EntityRow{
+		"type": "MQTT", "interval": "30", "server_id": NameMQTTServer,
+		"data_format_id": NameHeartbeatFormat, "enable": "true",
 	}
 	return f
 }
@@ -125,7 +142,7 @@ func (f *fakeReco) ListResultantAction(ctx context.Context, s string) (map[strin
 	return f.rows["action"], nil
 }
 func (f *fakeReco) ListEvent(ctx context.Context, s string) (map[string]EntityRow, error) {
-	return f.rows["event"], nil
+	return f.rows["event"], f.eventListErr
 }
 
 // DirectIOOutput satisfies readerOps; the reconcile path never drives a GPO.
@@ -164,6 +181,21 @@ func (f *fakeReco) ModEvent(ctx context.Context, s string, p url.Values) error {
 	f.mods["event"]++
 	return nil
 }
+func (f *fakeReco) ListHeartBeat(ctx context.Context, s string) (map[string]EntityRow, error) {
+	f.heartbeatLists++
+	return f.rows["heartbeat"], f.heartbeatListErr
+}
+func (f *fakeReco) AddHeartBeat(ctx context.Context, s string, p url.Values) error {
+	if f.heartbeatAddErr != nil {
+		return f.heartbeatAddErr
+	}
+	f.adds["heartbeat"]++
+	return nil
+}
+func (f *fakeReco) ModHeartBeat(ctx context.Context, s string, p url.Values) error {
+	f.mods["heartbeat"]++
+	return nil
+}
 
 func TestReconcileCreatesWhenAbsent(t *testing.T) {
 	f := newFakeReco()
@@ -177,7 +209,29 @@ func TestReconcileCreatesWhenAbsent(t *testing.T) {
 		}
 	}
 	if f.totalWrites() != 4 {
-		t.Errorf("expected exactly 4 writes (one add each), got %d", f.totalWrites())
+		t.Errorf("expected exactly 4 writes (one add each, no heartbeat), got %d", f.totalWrites())
+	}
+}
+
+func TestReconcileHeartbeatCreatesWhenAbsent(t *testing.T) {
+	f := newFakeReco()
+	changed, err := reconcileHeartbeat(context.Background(), "sid", f)
+	if err != nil || !changed {
+		t.Fatalf("want changed=true err=nil, got changed=%v err=%v", changed, err)
+	}
+	if f.adds["dataformat"] != 1 || f.adds["heartbeat"] != 1 || f.totalWrites() != 2 {
+		t.Errorf("expected the format and the heartbeat added and nothing else, got adds=%v mods=%v", f.adds, f.mods)
+	}
+}
+
+func TestReconcileHeartbeatNoOpWhenMatches(t *testing.T) {
+	f := newMatchingFake(2)
+	changed, err := reconcileHeartbeat(context.Background(), "sid", f)
+	if err != nil || changed {
+		t.Fatalf("want changed=false err=nil, got changed=%v err=%v", changed, err)
+	}
+	if f.totalWrites() != 0 {
+		t.Fatalf("a matching heartbeat pair must produce zero writes, got adds=%v mods=%v", f.adds, f.mods)
 	}
 }
 
@@ -282,8 +336,8 @@ func TestAdapterReconcileNoOpStillRearms(t *testing.T) {
 	if err := a.Reconcile(context.Background()); err != nil {
 		t.Fatalf("Reconcile: %v", err)
 	}
-	if f.totalWrites() != 0 {
-		t.Fatalf("no-op reconcile must not write entities, got %d", f.totalWrites())
+	if f.totalWrites() != 0 || f.heartbeatLists != 0 { // the heartbeat is its own step
+		t.Fatalf("no-op reconcile must not write entities or touch the heartbeat, got %d writes, %d heartbeat lists", f.totalWrites(), f.heartbeatLists)
 	}
 	if len(f.enableSeq) != 2 || f.enableSeq[0] != false || f.enableSeq[1] != true {
 		t.Fatalf("startup reconcile must always re-arm (disable, enable); got %v", f.enableSeq)
@@ -345,5 +399,101 @@ func TestEnsureProfileArmsTheConfiguredAntenna(t *testing.T) {
 	}
 	if len(f.servletPorts) != 1 || f.servletPorts[0] != 4 {
 		t.Errorf("servlet must enable only port 4, got %v", f.servletPorts)
+	}
+}
+
+func TestReconcileTurnsADisabledHeartbeatBackOn(t *testing.T) {
+	f := newMatchingFake(2)
+	f.rows["heartbeat"][NameHeartbeat]["enable"] = "false"
+	changed, err := reconcileHeartbeat(context.Background(), "sid", f)
+	if err != nil || !changed {
+		t.Fatalf("want changed=true, got changed=%v err=%v", changed, err)
+	}
+	if f.mods["heartbeat"] != 1 || f.totalWrites() != 1 {
+		t.Fatalf("expected one heartbeat mod and nothing else, got mods=%v adds=%v", f.mods, f.adds)
+	}
+}
+
+func TestAdapterReconcileWritesTheReadChainAndTheHeartbeat(t *testing.T) {
+	f := newFakeReco()
+	f.servers[NameMQTTServer] = EntityRow{"server_id": NameMQTTServer, "type": "MQTT"}
+	f.profiles[NameProfile] = true
+	a := &Adapter{cfg: AdapterConfig{AntennaCount: 2}, rec: f, ops: f}
+	if err := a.Reconcile(context.Background()); err != nil {
+		t.Fatalf("Reconcile: %v", err)
+	}
+	if err := a.ReconcileHeartbeat(context.Background()); err != nil {
+		t.Fatalf("ReconcileHeartbeat: %v", err)
+	}
+	// two data formats: the reads format and the heartbeat's own
+	for k, want := range map[string]int{"dataformat": 2, "trigger": 1, "action": 1, "event": 1, "heartbeat": 1} {
+		if f.adds[k] != want {
+			t.Errorf("expected %d add(s) for %s, got %d", want, k, f.adds[k])
+		}
+	}
+}
+
+func TestAdapterReconcileHeartbeatRefusedKeepsReads(t *testing.T) {
+	// A web user without the heartbeat right: the heartbeat list is refused.
+	f := newFakeReco()
+	f.servers[NameMQTTServer] = EntityRow{"server_id": NameMQTTServer, "type": "MQTT"}
+	f.profiles[NameProfile] = true
+	f.heartbeatListErr = errors.New("cs463: listHeartBeat failed: Error: No authorization access right!")
+	a := &Adapter{cfg: AdapterConfig{AntennaCount: 2}, rec: f, ops: f}
+	if err := a.Reconcile(context.Background()); err != nil {
+		t.Fatalf("Reconcile: %v", err)
+	}
+	if err := a.ReconcileHeartbeat(context.Background()); err != nil {
+		t.Fatalf("a refused heartbeat is logged, not returned (a retry cannot grant the right), got %v", err)
+	}
+	if len(f.enableSeq) != 2 || f.enableSeq[0] != false || f.enableSeq[1] != true {
+		t.Fatalf("the event must still be re-armed (disable, enable); got %v", f.enableSeq)
+	}
+	for _, k := range []string{"trigger", "action", "event"} {
+		if f.adds[k] != 1 {
+			t.Errorf("read chain must still be written: expected one add for %s, got %d", k, f.adds[k])
+		}
+	}
+	if f.adds["heartbeat"] != 0 || f.mods["heartbeat"] != 0 {
+		t.Errorf("no heartbeat write expected after a refused list, got adds=%v mods=%v", f.adds, f.mods)
+	}
+}
+
+func TestAdapterReconcileHeartbeatWriteRefusedKeepsReads(t *testing.T) {
+	f := newMatchingFake(2)
+	delete(f.rows["heartbeat"], NameHeartbeat) // absent, so the reconcile tries an add
+	f.heartbeatAddErr = errors.New("cs463: addHeartBeat failed: Error: No authorization access right!")
+	a := &Adapter{cfg: AdapterConfig{AntennaCount: 2}, rec: f, ops: f}
+	if err := a.ReconcileHeartbeat(context.Background()); err != nil {
+		t.Fatalf("a refused heartbeat write is logged, not returned, got %v", err)
+	}
+}
+
+func TestAdapterReconcileHeartbeatTimeoutIsReturnedWithoutRearm(t *testing.T) {
+	// The context ends during the heartbeat calls: not a refusal, so the caller
+	// must see an error and retry, with inventory left alone. (The fake ignores ctx.)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	f := newMatchingFake(2)
+	f.heartbeatListErr = ctx.Err()
+	a := &Adapter{cfg: AdapterConfig{AntennaCount: 2}, rec: f, ops: f}
+	if err := a.ReconcileHeartbeat(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("a heartbeat failure on a dead context must be returned, got %v", err)
+	}
+	if len(f.enableSeq) != 0 {
+		t.Fatalf("the heartbeat step must never touch the event; got %v", f.enableSeq)
+	}
+}
+
+func TestAdapterReconcileReadChainFailureSkipsHeartbeat(t *testing.T) {
+	f := newMatchingFake(2)
+	f.eventListErr = errors.New("boom")
+	a := &Adapter{cfg: AdapterConfig{AntennaCount: 2}, rec: f, ops: f}
+	err := a.Reconcile(context.Background())
+	if err == nil || !errors.Is(err, f.eventListErr) {
+		t.Fatalf("a read-chain failure must be returned, got %v", err)
+	}
+	if f.heartbeatLists != 0 || len(f.enableSeq) != 0 {
+		t.Fatalf("nothing may follow a read-chain failure, got heartbeat lists=%d enableSeq=%v", f.heartbeatLists, f.enableSeq)
 	}
 }

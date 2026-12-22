@@ -43,6 +43,11 @@ type Registry struct {
 	routes      map[string]storage.ScanRoute
 	mgr         SubscriptionManager
 	entitlement EntitlementChecker
+	// reconcileMu makes Reconcile run one at a time: an old read cannot replace a
+	// newer one, and the hook sees the routes its own reconcile applied. Cost:
+	// reconciles queue behind a slow one. Routes, Topics and Lookup use mu only.
+	reconcileMu sync.Mutex
+	onReconcile func()
 }
 
 // NewRegistry builds an empty registry. Call Reconcile to populate it.
@@ -70,6 +75,26 @@ func (r *Registry) SetEntitlementChecker(c EntitlementChecker) {
 	r.mu.Unlock()
 }
 
+// SetOnReconcile sets a hook that runs after each successful Reconcile, with
+// the registry lock released, so it may call Routes().
+func (r *Registry) SetOnReconcile(f func()) {
+	r.mu.Lock()
+	r.onReconcile = f
+	r.mu.Unlock()
+}
+
+// Routes returns a copy of all known routes; the caller may read and change it
+// without the registry's lock.
+func (r *Registry) Routes() []storage.ScanRoute {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	out := make([]storage.ScanRoute, 0, len(r.routes))
+	for _, rt := range r.routes {
+		out = append(out, rt)
+	}
+	return out
+}
+
 // Lookup returns the route for a topic from the in-memory map (message path).
 func (r *Registry) Lookup(topic string) (storage.ScanRoute, bool) {
 	r.mu.RLock()
@@ -94,6 +119,8 @@ func (r *Registry) Topics() []string {
 // map-only), on scan-device CRUD, and on a periodic ticker — it converges the
 // live subscription set to the registered topics either way.
 func (r *Registry) Reconcile(ctx context.Context) error {
+	r.reconcileMu.Lock()
+	defer r.reconcileMu.Unlock()
 	fresh, err := r.lister.ListScanTopics(ctx)
 	if err != nil {
 		return err
@@ -116,6 +143,7 @@ func (r *Registry) Reconcile(ctx context.Context) error {
 	}
 	mgr := r.mgr
 	entitlement := r.entitlement
+	hook := r.onReconcile
 	r.mu.Unlock()
 
 	if mgr != nil {
@@ -128,6 +156,9 @@ func (r *Registry) Reconcile(ctx context.Context) error {
 	}
 	if entitlement != nil {
 		r.warnCutoffs(ctx, entitlement, removed)
+	}
+	if hook != nil {
+		hook()
 	}
 	if len(toSub) > 0 || len(toUnsub) > 0 {
 		r.log.Info().Int("added", len(toSub)).Int("removed", len(toUnsub)).Msg("topic registry reconciled")

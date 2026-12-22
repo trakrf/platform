@@ -267,7 +267,10 @@ func Run(ctx context.Context, info buildinfo.Info, frontendFS fs.FS) error {
 		presence.NewFeed(presence.RealClock{}, time.Second).WithLog(log.With().Str("component", "presence").Logger()), log)
 	defer presenceEngine.Stop() // after the subscriber stops: defers run last-first
 
-	mqttCfg := ingest.ConfigFromEnv()
+	mqttCfg, err := ingest.ConfigFromEnv()
+	if err != nil {
+		return err
+	}
 	var alarmDispatcher alarm.Dispatcher
 	// TRA-993: cloud reader-control RPC client. Only constructed when the broker
 	// is configured; nil otherwise so the reader-config endpoints report 503.
@@ -319,6 +322,9 @@ func Run(ctx context.Context, info buildinfo.Info, frontendFS fs.FS) error {
 		}
 		subscriber.SetStages(func() ingest.Stages { return newOrgStages(stageDeps) }, arbCfg)
 		subscriber.SetPresence(presenceEngine)
+		// Device liveness: paused until the broker connects, and synced once
+		// because the first reconcile ran before its hook existed.
+		subscriber.TrackLiveness(log.With().Str("component", "liveness").Logger())
 		if err := subscriber.Start(); err != nil {
 			log.Error().Err(err).Msg("Failed to start MQTT subscriber")
 			return err

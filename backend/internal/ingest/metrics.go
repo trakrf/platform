@@ -45,3 +45,18 @@ var (
 		Help: "Parsed reads dropped during derivation, by reason.",
 	}, []string{"reason"}) // no_scan_point, no_asset, conflict, arbitration_hold
 )
+
+// One series of each for every tracked device; removed when the device stops
+// being tracked. Names live only on device_info, so a rename does not start a
+// new device_silent series; join them on device_id.
+var (
+	metricDeviceSilent = promauto.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "device_silent",
+		Help: "1 when a tracked device has gone silent, 0 when not.",
+	}, []string{"org_id", "device_id", "device_type"})
+
+	metricDeviceInfo = promauto.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "device_info",
+		Help: "Always 1: the current names of a tracked device and its org.",
+	}, []string{"org_id", "device_id", "device_type", "org_name", "device_name"})
+)
