@@ -89,10 +89,10 @@ export function useCameraScanner(
   // long the tab was hidden.
   const [repeats] = useState(() => createRepeatFilter());
 
+  // Set during render, not in an effect: a decode tick can fire between a
+  // commit and its effects, and must not call the previous render's handler.
   const onReadRef = useRef(onRead);
-  useEffect(() => {
-    onReadRef.current = onRead;
-  }, [onRead]);
+  onReadRef.current = onRead;
 
   useEffect(() => {
     const onVisibility = () => setVisible(!document.hidden);
