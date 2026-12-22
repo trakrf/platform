@@ -44,6 +44,9 @@ export function AssetHistoryTab() {
   // The export covers every stay in the date range, so it is fetched on click
   // rather than taken from the timeline's loaded pages.
   const [exportRows, setExportRows] = useState<AssetHistoryItem[]>([]);
+  // The asset of the click. The selector stays active during the fetch, so
+  // the file must not take its name and key from a later selection.
+  const [exportAsset, setExportAsset] = useState<typeof selectedAsset>(null);
   const [isPreparingExport, setIsPreparingExport] = useState(false);
 
   const hydrationIds = useMemo(
@@ -62,8 +65,8 @@ export function AssetHistoryTab() {
 
   const generateExport = useCallback(
     (format: ExportFormat): ExportResult => {
-      const assetName = selectedAsset?.name || 'asset';
-      const assetKey = selectedAsset?.identifier || '';
+      const assetName = exportAsset?.name || 'asset';
+      const assetKey = exportAsset?.identifier || '';
       const opts = { assetName, assetKey, getLocationName: locationNameOf };
       switch (format) {
         case 'csv':
@@ -76,7 +79,7 @@ export function AssetHistoryTab() {
           throw new Error(`Unsupported format: ${format}`);
       }
     },
-    [exportRows, selectedAsset, locationNameOf]
+    [exportRows, exportAsset, locationNameOf]
   );
 
   const handleExport = useCallback(
@@ -85,6 +88,7 @@ export function AssetHistoryTab() {
       setIsPreparingExport(true);
       try {
         setExportRows(await fetchAllAssetHistory(selectedAssetId, { from: fromISO, to: toISO }));
+        setExportAsset(selectedAsset);
         openExport(format);
       } catch {
         toast.error('Failed to load movement history for export');
@@ -92,7 +96,7 @@ export function AssetHistoryTab() {
         setIsPreparingExport(false);
       }
     },
-    [selectedAssetId, fromISO, toISO, openExport]
+    [selectedAssetId, selectedAsset, fromISO, toISO, openExport]
   );
   const exportDisabled = !selectedAssetId || timelineData.length === 0 || isPreparingExport;
 
@@ -183,7 +187,7 @@ export function AssetHistoryTab() {
         itemCount={exportRows.length}
         itemLabel="movements"
         generateExport={generateExport}
-        shareTitle={selectedAsset ? `${selectedAsset.name} History` : 'Asset History'}
+        shareTitle={exportAsset ? `${exportAsset.name} History` : 'Asset History'}
       />
     </div>
   );

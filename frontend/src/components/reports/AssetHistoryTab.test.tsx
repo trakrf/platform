@@ -66,6 +66,7 @@ function serveHistory(_assetId: number, params: AssetHistoryParams = {}) {
 }
 
 const forklift = { id: 42, name: 'Forklift 7', identifier: 'FL-007' };
+const pallet = { id: 43, name: 'Pallet 9', identifier: 'PL-009' };
 const tabState = {
   selectedAssetId: 42,
   setSelectedAssetId: vi.fn(),
@@ -102,6 +103,7 @@ async function chooseFormat(label: string) {
 describe('AssetHistoryTab export', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    Object.assign(tabState, { selectedAssetId: forklift.id, selectedAsset: forklift });
     vi.mocked(reportsApi.listAssetHistory).mockImplementation(serveHistory);
   });
 
@@ -123,6 +125,33 @@ describe('AssetHistoryTab export', () => {
     }
     expect(generateAssetHistoryCSV).toHaveBeenCalledTimes(1);
     expect(vi.mocked(generateAssetHistoryCSV).mock.calls[0][0]).toHaveLength(TOTAL);
+  });
+
+  it('labels the export with the asset of the click when the selection changes during the fetch', async () => {
+    let finishFetch = () => {};
+    vi.mocked(reportsApi.listAssetHistory).mockReturnValue(
+      new Promise((resolve) => {
+        finishFetch = () =>
+          resolve({ data: { data: rows(3, 0), limit: 200, offset: 0, total_count: 3 } });
+      }) as ReturnType<typeof reportsApi.listAssetHistory>
+    );
+    const { rerender } = renderTab();
+    await chooseFormat('CSV');
+    await waitFor(() => expect(reportsApi.listAssetHistory).toHaveBeenCalledTimes(1));
+
+    // The user selects another asset before the fetch ends.
+    Object.assign(tabState, { selectedAssetId: pallet.id, selectedAsset: pallet });
+    rerender(<AssetHistoryTab />);
+    finishFetch();
+
+    expect(await screen.findByText('3 movements ready')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /^download$/i }));
+
+    expect(vi.mocked(reportsApi.listAssetHistory).mock.calls[0][0]).toBe(forklift.id);
+    expect(vi.mocked(generateAssetHistoryCSV).mock.calls[0][1]).toMatchObject({
+      assetName: 'Forklift 7',
+      assetKey: 'FL-007',
+    });
   });
 
   it('shows an error and no export dialog when the history cannot be fetched', async () => {
