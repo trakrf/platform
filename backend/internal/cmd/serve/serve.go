@@ -41,6 +41,7 @@ import (
 	usershandler "github.com/trakrf/platform/backend/internal/handlers/users"
 	webhookshandler "github.com/trakrf/platform/backend/internal/handlers/webhooks"
 	"github.com/trakrf/platform/backend/internal/ingest"
+	"github.com/trakrf/platform/backend/internal/liveness"
 	"github.com/trakrf/platform/backend/internal/logger"
 	"github.com/trakrf/platform/backend/internal/mustering"
 	"github.com/trakrf/platform/backend/internal/notification"
@@ -275,6 +276,8 @@ func Run(ctx context.Context, info buildinfo.Info, frontendFS fs.FS) error {
 	// TRA-993: cloud reader-control RPC client. Only constructed when the broker
 	// is configured; nil otherwise so the reader-config endpoints report 503.
 	var readerClient *readercontrol.Client
+	// Device liveness for the scan devices API; nil when ingestion is off.
+	var deviceLiveness *liveness.Tracker
 	if mqttCfg.Enabled() {
 		// TRA-993: dedicated RPC client (own clientID/reply namespace) on the same
 		// broker; drives the on-reader daemon for live get/set config, and the
@@ -324,7 +327,7 @@ func Run(ctx context.Context, info buildinfo.Info, frontendFS fs.FS) error {
 		subscriber.SetPresence(presenceEngine)
 		// Device liveness: paused until the broker connects, and synced once
 		// because the first reconcile ran before its hook existed.
-		subscriber.TrackLiveness(log.With().Str("component", "liveness").Logger())
+		deviceLiveness = subscriber.TrackLiveness(log.With().Str("component", "liveness").Logger())
 		if err := subscriber.Start(); err != nil {
 			log.Error().Err(err).Msg("Failed to start MQTT subscriber")
 			return err
@@ -379,7 +382,7 @@ func Run(ctx context.Context, info buildinfo.Info, frontendFS fs.FS) error {
 	// owners' alerts are recorded inside the save transaction.
 	inventoryHandler := inventoryhandler.NewHandler(store, assetEventEvaluator, assetevent.NewManualSave(store, recorder).Record)
 	reportsHandler := reportshandler.NewHandler(store)
-	scanDevicesHandler := scandeviceshandler.NewHandler(store, topicRegistry)
+	scanDevicesHandler := scandeviceshandler.NewHandler(store, topicRegistry).WithLiveness(deviceLiveness)
 	scanPointsHandler := scanpointshandler.NewHandler(store)
 	// 2s test-fire pulse: long enough for an operator to see the strobe, short
 	// enough not to leave the relay latched after a confidence check.
