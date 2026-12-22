@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/trakrf/platform/backend/internal/middleware"
@@ -53,6 +54,8 @@ type ListCurrentLocationsResponse struct {
 // @Param asset_external_key    query []string false "filter by asset external_key (may repeat); mutually exclusive with asset_id (400 ambiguous_fields if both supplied)" collectionFormat(multi)
 // @Param q                     query string false "substring search (case-insensitive) on asset name, external_key, and active tag values"
 // @Param include_deleted       query bool   false "include rows for soft-deleted assets" default(false)
+// @Param seen_after            query string false "keep rows with asset_last_seen later than this RFC 3339 timestamp (exclusive)" format(date-time)
+// @Param seen_before           query string false "keep rows with asset_last_seen at or before this RFC 3339 timestamp (inclusive)" format(date-time)
 // @Param sort                  query []string false "comma-separated sort fields; prefix '-' for DESC" collectionFormat(csv) Enums(asset_last_seen, -asset_last_seen, asset_external_key, -asset_external_key, location_external_key, -location_external_key)
 // @Success 200 {object} reports.ListCurrentLocationsResponse
 // @Header  200 {integer} X-RateLimit-Limit     "Steady-state requests/min for this API key"
@@ -77,7 +80,7 @@ func (h *Handler) ListCurrentLocations(w http.ResponseWriter, r *http.Request) {
 	}
 
 	params, err := httputil.ParseListParams(r, httputil.ListAllowlist{
-		Filters:     []string{"location_id", "location_external_key", "asset_id", "asset_external_key", "q", "include_deleted"},
+		Filters:     []string{"location_id", "location_external_key", "asset_id", "asset_external_key", "q", "include_deleted", "seen_after", "seen_before"},
 		BoolFilters: []string{"include_deleted"},
 		// TRA-641 / BB21 §2.6: sort keys renamed to match the spec convention
 		// used elsewhere — natural-key columns are addressed as
@@ -169,6 +172,22 @@ func (h *Handler) ListCurrentLocations(w http.ResponseWriter, r *http.Request) {
 	}
 	if vs, ok := params.Filters["include_deleted"]; ok && len(vs) > 0 {
 		filter.IncludeDeleted = vs[0] == "true"
+	}
+	if vs, ok := params.Filters["seen_after"]; ok && len(vs) > 0 {
+		t, err := time.Parse(time.RFC3339Nano, vs[0])
+		if err != nil {
+			respondInvalidTimestamp(w, r, "seen_after", reqID)
+			return
+		}
+		filter.SeenAfter = &t
+	}
+	if vs, ok := params.Filters["seen_before"]; ok && len(vs) > 0 {
+		t, err := time.Parse(time.RFC3339Nano, vs[0])
+		if err != nil {
+			respondInvalidTimestamp(w, r, "seen_before", reqID)
+			return
+		}
+		filter.SeenBefore = &t
 	}
 	for _, s := range params.Sorts {
 		filter.Sorts = append(filter.Sorts, report.CurrentLocationSort{Field: s.Field, Desc: s.Desc})

@@ -5702,6 +5702,20 @@ paths:
                   schema:
                     default: false
                     type: boolean
+                - description: keep rows with asset_last_seen later than this RFC 3339 timestamp (exclusive)
+                  in: query
+                  name: seen_after
+                  schema:
+                    example: "2025-04-29T12:34:56.000Z"
+                    format: date-time
+                    type: string
+                - description: keep rows with asset_last_seen at or before this RFC 3339 timestamp (inclusive)
+                  in: query
+                  name: seen_before
+                  schema:
+                    example: "2025-04-29T12:34:56.000Z"
+                    format: date-time
+                    type: string
                 - description: comma-separated sort fields; prefix '-' for DESC
                   explode: false
                   in: query
