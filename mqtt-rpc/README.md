@@ -320,6 +320,7 @@ clock. It is not a wall-clock window, because the CS463 RTC has booted at 2019
 before NTP corrected it, and a timestamp window would then expire every entry.
 Past the cap, or if the file cannot be read, the daemon stays up and reports
 `auto_reboots_exhausted: true`, and a person decides.
+A new daemon process reports `false` until its own reboot step is due again.
 
 **A daemon restart does not start the 6 min again.** At each unhealthy probe
 the daemon saves the start of the window and the step reached in

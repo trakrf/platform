@@ -167,6 +167,32 @@ func TestMonitor_HealthyProbeClearsTheSavedEpisode(t *testing.T) {
 	}
 }
 
+// The reconcile can end the daemon: main exits when the golden CloudServer is
+// missing. The saved episode must be gone before the reconcile runs. If it
+// stays, one unhealthy probe of the next process acts on the old window.
+func TestMonitor_SavedEpisodeIsClearedBeforeTheReconcile(t *testing.T) {
+	p := DefaultHealthPolicy()
+	r := newEpisodeRig(t, p)
+	r.run(D, p.WedgeAfter-p.Interval)
+	if !r.saved() {
+		t.Fatal("no episode saved during an unhealthy window")
+	}
+	reconciles, savedAtReconcile := 0, false
+	r.m.deps.Reconcile = func(context.Context) error {
+		reconciles++
+		savedAtReconcile = savedAtReconcile || r.saved()
+		return nil
+	}
+
+	r.run(H, p.Interval)
+	if reconciles != 1 {
+		t.Fatalf("reconciles = %d, want 1; the test proves nothing", reconciles)
+	}
+	if savedAtReconcile {
+		t.Fatal("the episode was still saved when the reconcile ran")
+	}
+}
+
 // The first status of a new process already says what the last one did.
 func TestMonitor_RestoredStepShowsWedgedAtStart(t *testing.T) {
 	p := DefaultHealthPolicy()
