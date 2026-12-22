@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import {
   getFreshnessStatus,
   isSeenToday,
-  matchesTimeRange,
+  timeRangeBounds,
   formatDuration,
   formatRelativeTime,
   type TimeRangeFilter,
@@ -76,11 +76,25 @@ describe('time range filtering', () => {
   });
 
   // The ranges nest: Live is inside Today, which is inside Last 7 days.
-  describe('matchesTimeRange', () => {
+  describe('timeRangeBounds', () => {
+    // The predicate the server applies: seen_after is exclusive, seen_before
+    // is inclusive.
+    const serverKeeps = (lastSeen: string, filter: TimeRangeFilter) => {
+      const { seen_after, seen_before } = timeRangeBounds(filter);
+      const t = new Date(lastSeen).getTime();
+      return (
+        (seen_after === undefined || t > new Date(seen_after).getTime()) &&
+        (seen_before === undefined || t <= new Date(seen_before).getTime())
+      );
+    };
+
     const cases: [string, string, Record<TimeRangeFilter, boolean>][] = [
       ['5 minutes ago', fiveMinAgo, { all: true, live: true, today: true, week: true, stale: false }],
+      ['exactly 15 minutes ago', '2025-01-27T11:45:00Z', { all: true, live: false, today: true, week: true, stale: false }],
       ['2 hours ago', twoHoursAgo, { all: true, live: false, today: true, week: true, stale: false }],
+      ['exactly 24 hours ago', '2025-01-26T12:00:00Z', { all: true, live: false, today: false, week: true, stale: false }],
       ['3 days ago', threeDaysAgo, { all: true, live: false, today: false, week: true, stale: false }],
+      ['exactly 7 days ago', '2025-01-20T12:00:00Z', { all: true, live: false, today: false, week: false, stale: true }],
       ['2 weeks ago', twoWeeksAgo, { all: true, live: false, today: false, week: false, stale: true }],
     ];
 
@@ -88,9 +102,20 @@ describe('time range filtering', () => {
       it.each(Object.entries(expected) as [TimeRangeFilter, boolean][])(
         'filter "%s" -> %s',
         (filter, matches) => {
-          expect(matchesTimeRange(lastSeen, filter)).toBe(matches);
+          expect(serverKeeps(lastSeen, filter)).toBe(matches);
         },
       );
+    });
+
+    it('agrees with the freshness status on each bound', () => {
+      expect(isSeenToday('2025-01-26T12:00:00Z')).toBe(false);
+      expect(getFreshnessStatus('2025-01-20T12:00:00Z')).toBe('stale');
+    });
+
+    it('gives the bounds as ISO timestamps', () => {
+      expect(timeRangeBounds('all')).toEqual({});
+      expect(timeRangeBounds('today')).toEqual({ seen_after: '2025-01-26T12:00:00.000Z' });
+      expect(timeRangeBounds('stale')).toEqual({ seen_before: '2025-01-20T12:00:00.000Z' });
     });
   });
 });
