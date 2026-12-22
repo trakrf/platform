@@ -13,7 +13,7 @@ load_settings() {
   # shellcheck disable=SC1090
   . "$env"
   : "${FACTORY_IP:=192.168.25.160}" "${BROKER_PORT:=8883}" "${BROKER_TLS:=true}" "${NET_MODE:=dhcp}"
-  : "${DHCP_LEASES_CMD:=cat /var/lib/NetworkManager/dnsmasq-br-demo.leases}"
+  : "${DHCP_LEASES_CMD:=sudo cat /var/lib/NetworkManager/dnsmasq-br-demo.leases}"
   : "${DHCP_HOSTS_FILE:=/etc/NetworkManager/dnsmasq-shared.d/dhcp-hosts-trakrf.conf}"
   : "${DHCP_RELOAD:=sudo nmcli con up br-demo}"
   : "${BACKUP_DIR:=$HOME/reader-backups}" "${SECRETS_FILE:=$HOME/.config/trakrf/reader-secrets.env}"
@@ -63,9 +63,10 @@ gen_pass() { openssl rand -base64 96 | tr -dc 'A-Za-z0-9' | head -c "${1:-24}"; 
 
 # reader_parse cs463-xxyyzz | cs203x-xxyyzz -> READER MODEL MAC6 MAC KEYU SVC
 reader_parse() {
-  [[ ${1:-} =~ ^(cs463|cs203x)-([0-9a-f]{6})$ ]] ||
-    die "reader must be cs463-xxyyzz or cs203x-xxyyzz (last three MAC octets, lower case); got '${1:-}'"
-  READER=$1; MODEL=${BASH_REMATCH[1]}; MAC6=${BASH_REMATCH[2]}
+  local key=${1:-}; key=${key,,}   # a key typed off the label in capitals names the same reader
+  [[ $key =~ ^(cs463|cs203x)-([0-9a-f]{6})$ ]] ||
+    die "reader must be cs463-xxyyzz or cs203x-xxyyzz (last three MAC octets); got '${1:-}'"
+  READER=$key; MODEL=${BASH_REMATCH[1]}; MAC6=${BASH_REMATCH[2]}
   local u=${MAC6^^}
   MAC=00:05:7B:${u:0:2}:${u:2:2}:${u:4:2}
   KEYU=${MODEL^^}_$u
@@ -106,7 +107,15 @@ alias_set() {
 import re, sys
 path, host, ip = sys.argv[1:4]
 s = open(path).read()
-block = re.compile(r'(^Host %s\n    HostName )\S+' % re.escape(host), re.M)
+# ssh reads a keyword in any letter case and with any indent, so a block edited
+# by hand is found too. Only its HostName value changes.
+# shortcut: a block with no HostName line gets a second block, which ssh then reads.
+block = re.compile(r'''
+    (^[ \t]*(?i:host)[ \t=]+%s[ \t]*\n           # the reader's Host line
+     (?:(?![ \t]*(?i:host|match)[ \t=]).*\n)*?   # the lines of its block: none starts the next Host or Match
+     [ \t]*(?i:hostname)[ \t=]+)                 # its HostName keyword
+    \S+                                          # the address
+    ''' % re.escape(host), re.M | re.X)
 if block.search(s):
     s = block.sub(lambda m: m.group(1) + ip, s)
 else:

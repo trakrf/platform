@@ -39,7 +39,7 @@ eq mac6 "$MAC6" 0a1b2c
 eq mac "$MAC" 00:05:7B:0A:1B:2C
 eq keyu "$KEYU" CS203X_0A1B2C
 eq svc "$SVC" ethernet_00057b0a1b2c_cable
-(reader_parse cs463-0A1B2C) 2>/dev/null; eq "upper-case key refused" $? 2
+eq "a key in capitals is lowered" "$(reader_parse CS463-0A1B2C 2>/dev/null; echo "$READER $KEYU $SVC")" "cs463-0a1b2c CS463_0A1B2C ethernet_00057b0a1b2c_cable"
 (reader_parse foo-123456) 2>/dev/null; eq "unknown model refused" $? 2
 (reader_parse cs463-12345) 2>/dev/null; eq "short mac refused" $? 2
 eq "cs463 antenna" "$(model_antenna cs463)" 1
@@ -89,6 +89,12 @@ eq "one host block" "$(grep -c '^Host cs203x-0a1b2c$' "$T/ssh_config")" 1
 eq "address updated" "$(grep -A1 '^Host cs203x-0a1b2c$' "$T/ssh_config" | tail -1 | tr -s ' ')" " HostName 192.168.8.141"
 eq "host key alias" "$(grep -c 'HostKeyAlias cs203x-0a1b2c' "$T/ssh_config")" 1
 eq "no jump host" "$(grep -c ProxyJump "$T/ssh_config")" 0
+# a block edited by hand (tab indent, User first, lower-case keyword) is updated in place, and ssh reads the new address
+printf 'Host cs463-aabbcc\n\tUser root\n\thostname 192.168.25.160\n\tHostKeyAlias cs463-aabbcc\nHost cs463-ddeeff\n    HostName 192.168.8.7\n' > "$T/hand_config"
+SSH_CONFIG=$T/hand_config alias_set cs463-aabbcc 192.168.8.150 >/dev/null
+eq "a hand-edited block stays one block" "$(grep -c '^Host cs463-aabbcc$' "$T/hand_config")" 1
+eq "ssh reads the new address" "$(ssh -G -F "$T/hand_config" cs463-aabbcc 2>/dev/null | awk '$1 == "hostname" {print $2}')" 192.168.8.150
+eq "the next reader's block is untouched" "$(ssh -G -F "$T/hand_config" cs463-ddeeff 2>/dev/null | awk '$1 == "hostname" {print $2}')" 192.168.8.7
 
 # platform steps: an API failure stops the step where it happens, with no write after it
 # shellcheck source=deploy/edge/cs463/platform.sh
@@ -128,6 +134,29 @@ case "$out" in *"steps:"*baseline*) ;; *) echo "FAIL usage: no step list in '$ou
 COMMISSION_ENV=/nonexistent bash "$HERE/commission.sh" nosuchstep cs463-0a1b2c >/dev/null 2>&1; eq "unknown step exit" $? 2
 out=$(COMMISSION_ENV=/nonexistent bash "$HERE/commission.sh" baseline bogus 2>&1); eq "bad reader exit" $? 2
 case "$out" in *"reader must be"*) ;; *) echo "FAIL bad reader: '$out'"; fail=1 ;; esac
+
+# the one-reader wrapper, beside a stand-in commission.sh that only records its step; ssh and sleep are stand-ins too
+mkdir "$T/one"; cp "$HERE/commission-one.sh" "$T/one/"
+cat > "$T/one/commission.sh" <<'EOF'
+#!/bin/sh
+echo "$1" >> "$T/steps"
+EOF
+chmod +x "$T/one/commission.sh"
+# shellcheck disable=SC2317  # called by commission-one.sh, not from here
+ssh() { echo try >> "$T/ssh-tries"; [ -n "${SSH_UP:-}" ]; }   # the reader answers only when SSH_UP is set
+# shellcheck disable=SC2317
+sleep() { :; }
+export -f ssh sleep; export T
+one() { : > "$T/steps"; : > "$T/ssh-tries"; timeout 10 bash "$T/one/commission-one.sh" cs463-0a1b2c dock-1 dock Dock 2>&1; }
+out=$(FROM="first link" one < /dev/null); eq "a FROM that names two steps is refused" $? 1
+case "$out" in *"FROM must be one of"*) ;; *) echo "FAIL bad FROM: '$out' does not list the steps"; fail=1 ;; esac
+eq "and no step ran" "$(cat "$T/steps")" ""
+out=$(FROM=seed one < /dev/null); eq "the SSH wait after seed gives up" $? 1
+eq "after 60 tries" "$(grep -c try "$T/ssh-tries")" 60
+case "$out" in *"FROM=install ./commission-one.sh cs463-0a1b2c dock-1 dock \"Dock\""*) ;; *) echo "FAIL SSH wait: no resume line in '$out'"; fail=1 ;; esac
+out=$(yes '' | SSH_UP=1 FROM=seed one); eq "a reader that answers SSH lets the run go on" $? 0
+eq "to the last step" "$(tr '\n' ' ' < "$T/steps")" "seed install recover ready release health rpc poweroff "
+unset -f ssh sleep
 
 # nothing site-specific is committed: no bench or site subnet, no home directory, no cluster access
 # (/home/root is root's home on the reader, the one /home path that belongs here)
