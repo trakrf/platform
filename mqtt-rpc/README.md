@@ -384,6 +384,7 @@ After a reboot the daemon is back on the broker in about half a minute (see
 ### Status document (retained `<base>/status`)
 ```jsonc
 {"online": true, "at": "2026-11-08T17:40:00Z", "version": "v1.5.0-330-g…",
+ "daemon_starts": 1,                              // since the reader booted; absent when not known
  "health": {"api": "degraded", "since": "2026-11-08T17:31:00Z",
             "detail": "http 200 with an empty body", "wedged": true,
             "recovery": "app_restart",            // or "reboot"; absent while healthy
@@ -396,6 +397,11 @@ After a reboot the daemon is back on the broker in about half a minute (see
 // MQTT Last Will (the daemon died without Stop):
 {"online": false}
 ```
+`daemon_starts` counts the daemon's starts since the reader booted, this one
+included (`/run/mqtt-rpcd/starts.json`). Each new process publishes it when it
+connects, so a number that keeps growing is a daemon in a restart loop. An
+update or an operator's restart adds one.
+
 `cloudserver_fault` lists what is wrong with the golden CloudServer the
 reader's own app publishes through. A trust bundle CSL cannot use, or a broker
 chain that does not reach the bundle's first certificate, stops reads. Drift

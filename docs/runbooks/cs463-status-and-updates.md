@@ -15,6 +15,7 @@ Every command here is `mqtt-rpcctl` with the broker URL in `MQTT_URL` (§8).
 | Line shows | Means | Do |
 |---|---|---|
 | `online <version> api=healthy golden=applied` | ready | nothing |
+| `starts=N` | the daemon has started N times since the reader booted. An update or an operator's restart adds one | if N grows from line to line, the daemon is in a restart loop: read its journal on the reader before a reboot, because the journal does not survive one |
 | `api=unreachable … golden=pending`, with a `detail` naming a 502 | the first 2–3 minutes of a boot: the vendor app is still starting | wait |
 | `api=healthy golden=pending` that stays | the reconcile is failing. The usual cause is a wrong `READER_API_PASS`: a wrong password still counts as a serving API | see below |
 | `api=degraded WEDGED recovery=app_restart` | `/API` has answered with an empty body for 6 minutes; the daemon is restarting the vendor app | wait |

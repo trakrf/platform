@@ -83,6 +83,10 @@ type StatusDoc struct {
 	Online  bool   `json:"online"`
 	At      string `json:"at,omitempty"`
 	Version string `json:"version,omitempty"`
+	// DaemonStarts counts the daemon's starts since the reader booted, this one
+	// included. A number that keeps growing is a restart loop. It is absent
+	// when the reader could not keep the count.
+	DaemonStarts int `json:"daemon_starts,omitempty"`
 	// Reason accompanies a planned offline: StatusReasonAutoRecovery,
 	// StatusReasonReboot or StatusReasonShutdown.
 	Reason string  `json:"reason,omitempty"`

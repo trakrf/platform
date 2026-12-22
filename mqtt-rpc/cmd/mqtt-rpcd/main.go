@@ -40,6 +40,13 @@ func main() {
 	// daemon's broker link and the vendor app's CloudServer — waits that long.
 	seedKernelRNG(&logger)
 
+	// Counted before anything can stop this start, so a restart loop on a
+	// config error is in the count too.
+	starts, err := readerd.CountStart()
+	if err != nil {
+		logger.Warn().Err(err).Msg("daemon start not counted; the status leaves daemon_starts out")
+	}
+
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
@@ -48,6 +55,7 @@ func main() {
 		logger.Fatal().Err(err).Msg("load config")
 	}
 	cfg.Version = version
+	cfg.DaemonStarts = starts
 
 	// Remote self-update. CheckPending runs first, before anything touches the
 	// reader: if this process is a fresh update on probation, it commits only
