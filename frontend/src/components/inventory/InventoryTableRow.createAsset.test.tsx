@@ -1,9 +1,10 @@
 import '@testing-library/jest-dom';
-import { describe, it, expect, afterEach } from 'vitest';
-import { render, screen, fireEvent, cleanup } from '@testing-library/react';
+import { describe, it, expect, afterEach, beforeEach } from 'vitest';
+import { render, screen, fireEvent, cleanup, act } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { InventoryTableRow } from './InventoryTableRow';
 import type { TagInfo } from '@/stores/tagStore';
+import { useAuthStore } from '@/stores/authStore';
 
 function renderWithQueryClient(ui: React.ReactElement) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -22,6 +23,12 @@ describe('InventoryTableRow - creating an asset from a scanned tag', () => {
     assetName: null,
   };
 
+  // Creating and editing assets needs a login.
+  beforeEach(() => {
+    useAuthStore.setState({ isAuthenticated: true });
+    sessionStorage.clear();
+  });
+
   afterEach(() => {
     cleanup();
   });
@@ -36,5 +43,27 @@ describe('InventoryTableRow - creating an asset from a scanned tag', () => {
     expect(identifierInput.value).toBe('');
     const [tagInput] = screen.getAllByPlaceholderText('Enter tag number...') as HTMLInputElement[];
     expect(tagInput.value).toBe(unassignedTag.epc);
+  });
+
+  it('sends someone who is signed out to log in, and back here after', () => {
+    useAuthStore.setState({ isAuthenticated: false });
+    window.location.hash = '#scan';
+    renderWithQueryClient(<InventoryTableRow tag={unassignedTag} hasReconciliation={true} />);
+
+    fireEvent.click(screen.getByTitle('Create Asset'));
+
+    expect(screen.queryByText('Create New Asset')).not.toBeInTheDocument();
+    expect(window.location.hash).toBe('#login');
+    expect(sessionStorage.getItem('redirectAfterLogin')).toBe('scan');
+  });
+
+  it('closes the asset form when the session ends while it is open', async () => {
+    renderWithQueryClient(<InventoryTableRow tag={unassignedTag} hasReconciliation={true} />);
+    fireEvent.click(screen.getByTitle('Create Asset'));
+    expect(screen.getByText('Create New Asset')).toBeInTheDocument();
+
+    act(() => useAuthStore.setState({ isAuthenticated: false }));
+
+    expect(screen.queryByText('Create New Asset')).not.toBeInTheDocument();
   });
 });

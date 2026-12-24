@@ -6,7 +6,7 @@ import { persist } from 'zustand/middleware';
 import type { ReconciliationItem } from '@/utils/reconciliationUtils';
 import { normalizeEpc, removeLeadingZeros, getMatchingKey } from '@/utils/reconciliationUtils';
 import { useSettingsStore } from './settingsStore';
-import { useAuthStore } from './authStore';
+import { currentSession, useAuthStore } from './authStore';
 import { useOrgStore } from './orgStore';
 import { createStoreWithTracking } from './createStore';
 import { lookupApi } from '@/lib/api/lookup';
@@ -37,6 +37,10 @@ export interface TagInfo {
   readCount?: number;      // Total read count
 
   description?: string;
+  // The user's own text from the reconciliation CSV. `description` shows it
+  // ahead of the asset's description, and falls back to it when the org data
+  // is cleared.
+  reconciliationDescription?: string;
   location?: string;
 
   // Memory-bank data, when "capture all tag data" was on for the scan that
@@ -183,17 +187,20 @@ export const useTagStore = create<TagState>()(
    * Tags land back on `unknown`, which is what `refreshAssetEnrichment` selects
    * on, so the next lookup picks them up on its own.
    */
-  clearEnrichment: () => set((state) => ({
-    tags: state.tags.map(tag => ({
-      ...tag,
-      type: 'unknown' as const,
-      assetId: undefined,
-      assetName: undefined,
-      assetIdentifier: undefined,
-      locationId: undefined,
-      locationName: undefined,
-    })),
-  })),
+  clearEnrichment: () => {
+    set((state) => ({
+      tags: state.tags.map(tag => ({
+        ...tag,
+        type: 'unknown' as const,
+        assetId: undefined,
+        assetName: undefined,
+        assetIdentifier: undefined,
+        locationId: undefined,
+        locationName: undefined,
+        description: tag.reconciliationDescription,
+      })),
+    }));
+  },
 
   selectTag: (tag) => set({ selectedTag: tag }),
   setDisplayFormat: (format) => set({ displayFormat: format }),
@@ -255,6 +262,7 @@ export const useTagStore = create<TagState>()(
         existing.reconciled = existing.source !== 'reconciliation';
         existing.assetIdentifier = item.assetIdentifier;
         existing.description = item.description;
+        existing.reconciliationDescription = item.description;
         existing.location = item.location;
         // Copy RSSI from reconciliation data if not already set
         if (item.rssi !== undefined && existing.rssi === undefined) {
@@ -273,6 +281,7 @@ export const useTagStore = create<TagState>()(
           type: 'unknown',
           assetIdentifier: item.assetIdentifier,
           description: item.description,
+          reconciliationDescription: item.description,
           location: item.location,
           rssi: item.rssi,
         });
@@ -497,9 +506,14 @@ export const useTagStore = create<TagState>()(
 
     let requeuedAfterError = false;
 
+    // A lookup started for one session answers nothing for the next: the
+    // next one looks its scan up again when it starts.
+    const session = currentSession();
     try {
       await ensureOrgContext();
+      if (currentSession() !== session) return;
       const response = await lookupApi.byTags({ type: 'rfid', values: epcs });
+      if (currentSession() !== session) return;
       const results = response.data.data;
 
       // Get current org ID to track which org this enrichment belongs to
@@ -521,7 +535,7 @@ export const useTagStore = create<TagState>()(
               assetId: result.asset.id,
               assetName: result.asset.name,
               assetIdentifier: result.asset.external_key,
-              description: result.asset.description || undefined,
+              description: tag.reconciliationDescription ?? (result.asset.description || undefined),
             };
           } else if (result?.location) {
             return {
@@ -541,6 +555,8 @@ export const useTagStore = create<TagState>()(
         lastEnrichmentOrgId = currentOrgId;
       }
     } catch (error) {
+      // Nothing to retry for a session that is over.
+      if (currentSession() !== session) return;
       console.error('[TagStore] _flushLookupQueue: API error', error);
       // On error, re-queue the EPCs for retry on next batch — the next scan,
       // the next login, or the next explicit refreshAssetEnrichment().
@@ -595,9 +611,14 @@ useAuthStore.subscribe((state, prevState) => {
     tagState.refreshAssetEnrichment();
   }
 
-  // Clear enrichment data when user logs out (true -> false transition)
-  if (!state.isAuthenticated && prevState.isAuthenticated) {
-    console.log('[TagStore] Auth subscription: logout detected, clearing enrichment');
+  // Clear enrichment data when the session ends: a logout (true -> false), or
+  // the access token being dropped. A page load starts signed out, so an
+  // expired token found by initialize() never makes the true -> false
+  // transition, and the names stored with the scan would stay on screen.
+  const loggedOut = !state.isAuthenticated && prevState.isAuthenticated;
+  const tokenDropped = !!prevState.token && !state.token;
+  if (loggedOut || tokenDropped) {
+    console.log('[TagStore] Auth subscription: session ended, clearing enrichment');
     // Shares the store action with the org-scoped invalidation rather than
     // repeating the field list. Two hand-rolled copies of "strip the org-scoped
     // fields" is how one of them silently stops matching TagInfo (TRA-1191).

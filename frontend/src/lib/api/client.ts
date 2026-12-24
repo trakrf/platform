@@ -1,6 +1,6 @@
 import axios, { AxiosError, type InternalAxiosRequestConfig } from 'axios';
 import toast from 'react-hot-toast';
-import { useAuthStore } from '@/stores/authStore';
+import { currentSession, useAuthStore, wasRefused } from '@/stores/authStore';
 
 const getApiUrl = (): string => {
   const apiUrl = import.meta.env.VITE_API_URL || '/api/v1';
@@ -42,6 +42,8 @@ apiClient.interceptors.request.use((config) => {
     }
   }
 
+  // Which session sent it: a 401 answered after a new login must not end it.
+  (config as RetriableConfig)._session = currentSession();
   return config;
 });
 
@@ -64,6 +66,7 @@ apiClient.interceptors.request.use((config) => {
 // would loop forever.
 interface RetriableConfig extends InternalAxiosRequestConfig {
   _retry?: boolean;
+  _session?: number;
 }
 
 let inFlightRefresh: Promise<boolean> | null = null;
@@ -84,12 +87,28 @@ const isAuthMaintenanceRequest = (url: string | undefined): boolean => {
   return url.endsWith('/auth/refresh') || url.endsWith('/auth/logout');
 };
 
-const forceLogoutAndRedirect = () => {
+// wasSignedIn is read before the refresh, which may already have ended the
+// session by the time this runs. sentInSession is the session the failing
+// request went out in.
+const forceLogoutAndRedirect = (wasSignedIn: boolean, sentInSession: number | undefined) => {
+  const { token, refreshToken } = useAuthStore.getState();
+  const stored = !!(token || refreshToken);
+  // Tokens from a login since this request went out: the 401 is about a
+  // session that is over, and the new one is not this request's to end.
+  if (stored && sentInSession !== currentSession()) return;
+  // The session ended since, and not because the server refused it: the
+  // user logged out themselves, so there is nothing to tell them.
+  if (sentInSession !== currentSession() && !wasRefused(sentInSession)) return;
   // logout() is async (it calls /auth/logout server-side) but we don't await
   // — the user seeing the toast/redirect immediately matters more than the
   // server-side revoke completing here. logout() handles its own errors.
-  void useAuthStore.getState().logout();
-  toast.error('Session expired. Please log in again.');
+  if (stored) void useAuthStore.getState().logout();
+  // When the screen already showed the user as signed out, for example a page
+  // load with an expired access token, there is no session to tell them about
+  // and no reason to move them off the screen they are on.
+  if (!wasSignedIn) return;
+  // One id for the message, so requests failing together show it once.
+  toast.error('Session expired. Please log in again.', { id: 'session-expired' });
   window.location.hash = '#login';
 };
 
@@ -104,18 +123,27 @@ apiClient.interceptors.response.use(
     }
 
     // A 401 from /auth/refresh itself means the refresh token is bad —
-    // chain compromised, revoked, or expired. Hard-logout, no retry.
-    // Same for /auth/logout: don't loop logout calls.
+    // chain compromised, revoked, or expired. No retry, and no logout here:
+    // the caller of refresh() acts on its result, which also knows whether a
+    // new login replaced the session while the exchange was out. Logging out
+    // here would revoke that new session. Same for /auth/logout: don't loop
+    // logout calls.
     if (isAuthMaintenanceRequest(original.url)) {
-      if (original.url?.endsWith('/auth/refresh')) {
-        forceLogoutAndRedirect();
-      }
       return Promise.reject(error);
     }
 
+    // A request from a session that has since ended or been replaced: no
+    // refresh, no retry and nothing to end. Retrying would send it again with
+    // whoever is logged in now.
+    if (original._session !== currentSession()) {
+      return Promise.reject(error);
+    }
+
+    const wasSignedIn = useAuthStore.getState().isAuthenticated;
+
     // Avoid infinite retry loops if the replayed request 401s again.
     if (original._retry) {
-      forceLogoutAndRedirect();
+      forceLogoutAndRedirect(wasSignedIn, original._session);
       return Promise.reject(error);
     }
 
@@ -123,13 +151,18 @@ apiClient.interceptors.response.use(
     // access token in localStorage from before this feature) — original
     // forced-logout behavior is correct.
     if (!useAuthStore.getState().refreshToken) {
-      forceLogoutAndRedirect();
+      forceLogoutAndRedirect(wasSignedIn, original._session);
       return Promise.reject(error);
     }
 
     const refreshed = await performRefresh();
     if (!refreshed) {
-      forceLogoutAndRedirect();
+      forceLogoutAndRedirect(wasSignedIn, original._session);
+      return Promise.reject(error);
+    }
+
+    // A login or logout while the refresh was out: same as above.
+    if (original._session !== currentSession()) {
       return Promise.reject(error);
     }
 
