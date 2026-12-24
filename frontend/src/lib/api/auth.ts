@@ -96,7 +96,9 @@ export const authApi = {
     ),
 
   refresh: (refreshToken: string) =>
-    apiClient.post<RefreshResponse>('/auth/refresh', { refresh_token: refreshToken }),
+    // Bounded: the startup check waits on it, and an answer that never comes
+    // counts as no answer (the refresh token is kept for the next try).
+    apiClient.post<RefreshResponse>('/auth/refresh', { refresh_token: refreshToken }, { timeout: 15000 }),
 
   logout: (refreshToken: string) =>
     apiClient.post<MessageResponse>('/auth/logout', { refresh_token: refreshToken }),
