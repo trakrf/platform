@@ -43,6 +43,11 @@ func Initialize(cfg *Config) *zerolog.Logger {
 
 	globalLogger = &logger
 	log.Logger = logger
+	// The slog default below also takes the lines of the standard log package
+	// (net/http writes its server faults there). They get level error, not
+	// the Go default info, so that level warn or error does not drop them.
+	// Limit: level fatal drops them, as it drops each error line.
+	slog.SetLogLoggerLevel(slog.LevelError)
 	// log/slog callers get the same profile as zerolog callers.
 	// Limit: with IncludeCaller (dev profile) the caller field of a slog line
 	// names zerolog's slog.go, not the call site. A handler that reads
