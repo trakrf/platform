@@ -116,3 +116,25 @@ func TestSentryEvents_CarryNoRequestBodyOrQuery(t *testing.T) {
 		})
 	}
 }
+
+func TestSentryEvents_DifferentNilDereferencesAreBothSent(t *testing.T) {
+	transport := &sentry.MockTransport{}
+	limiter := errtrack.NewLimiter(sentryRepeatWindow, time.Now)
+	client, err := sentry.NewClient(sentry.ClientOptions{
+		Dsn:        "https://public@example.invalid/1",
+		Transport:  transport,
+		BeforeSend: limiter.BeforeSend,
+	})
+	require.NoError(t, err)
+	sentry.CurrentHub().BindClient(client)
+	t.Cleanup(func() { sentry.CurrentHub().BindClient(nil) })
+
+	var nilMap map[string]*int
+	a := recoverAndReport(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { _ = *nilMap["a"] }))
+	b := recoverAndReport(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { _ = *nilMap["b"] }))
+	for _, h := range []http.Handler{a, b} {
+		h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/x", nil))
+	}
+
+	assert.Len(t, transport.Events(), 2, "one nil dereference must not hide another")
+}

@@ -96,6 +96,59 @@ func TestCapturePanic_SendsOncePerSiteAndValue(t *testing.T) {
 	assert.Equal(t, "other failure", events[1].Exception[0].Value)
 }
 
+func TestCapturePanic_SameValueFromDifferentPlacesIsSentForEach(t *testing.T) {
+	clock := &fakeClock{t: time.Unix(1_000_000, 0)}
+	hub, transport := newTestHub(t, clock)
+	ctx := sentry.SetHubOnContext(context.Background(), hub)
+
+	var nilMap map[string]*int
+	derefA := func() int { return *nilMap["a"] }
+	derefB := func() int { return *nilMap["b"] }
+	for _, f := range []func() int{derefA, derefB, derefA} {
+		func() {
+			defer func() { CapturePanic(ctx, "ingest.message", recover(), nil) }()
+			f()
+		}()
+	}
+
+	assert.Len(t, transport.Events(), 2, "two nil dereferences in different places are two events; the repeat is dropped")
+}
+
+func TestEventKey_SameErrorAtDifferentFramesDiffers(t *testing.T) {
+	ev := func(fn string, line int) *sentry.Event {
+		return &sentry.Event{Exception: []sentry.Exception{{
+			Type:  "runtime.errorString",
+			Value: "runtime error: invalid memory address or nil pointer dereference",
+			Stacktrace: &sentry.Stacktrace{Frames: []sentry.Frame{
+				{Module: "net/http", Function: "HandlerFunc.ServeHTTP", Lineno: 2200},
+				{Module: "example/handlers", Function: fn, Lineno: line},
+			}},
+		}}}
+	}
+	assert.NotEqual(t, eventKey(ev("ListAssets", 40)), eventKey(ev("GetOrg", 12)))
+	assert.Equal(t, eventKey(ev("ListAssets", 40)), eventKey(ev("ListAssets", 40)))
+}
+
+func TestBeforeSend_KeepsOnlyAllowlistedHeaders(t *testing.T) {
+	l := NewLimiter(time.Minute, time.Now)
+	ev := &sentry.Event{Message: "m", Request: &sentry.Request{Headers: map[string]string{
+		"User-Agent":       "curl/8",
+		"Content-Type":     "application/json",
+		"Host":             "app.trakrf.id",
+		"Cf-Connecting-Ip": "203.0.113.9",
+		"X-Request-Id":     "abc",
+	}}}
+
+	out := l.BeforeSend(ev, nil)
+
+	require.NotNil(t, out)
+	assert.Equal(t, map[string]string{
+		"User-Agent":   "curl/8",
+		"Content-Type": "application/json",
+		"Host":         "app.trakrf.id",
+	}, out.Request.Headers)
+}
+
 func TestCapturePanic_NilIsNoop(t *testing.T) {
 	clock := &fakeClock{t: time.Unix(1_000_000, 0)}
 	hub, transport := newTestHub(t, clock)

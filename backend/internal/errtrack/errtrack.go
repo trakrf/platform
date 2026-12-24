@@ -10,7 +10,9 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"runtime"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -89,17 +91,67 @@ func scrubRequest(event *sentry.Event) {
 	event.Request.Data = ""
 	event.Request.QueryString = ""
 	event.Request.Cookies = ""
+	kept := make(map[string]string, len(keptHeaders))
+	for name, value := range event.Request.Headers {
+		if keptHeaders[http.CanonicalHeaderKey(name)] {
+			kept[name] = value
+		}
+	}
+	event.Request.Headers = kept
 }
 
+// keptHeaders is an allowlist: any other header, such as Cloudflare's
+// Cf-Connecting-Ip with the user's address, never leaves.
+var keptHeaders = map[string]bool{
+	"User-Agent":   true,
+	"Content-Type": true,
+	"Host":         true,
+}
+
+// eventKey is the repeat key. Without a keyTag it is the error text plus the
+// newest frame of the event's stack: Go's runtime and Sentry frames are already
+// dropped from it, so for a panic that frame is where the panic happened. That
+// keeps one frequent nil dereference from hiding a different one elsewhere.
 func eventKey(event *sentry.Event) string {
 	if k := event.Tags[keyTag]; k != "" {
 		return k
 	}
 	if n := len(event.Exception); n > 0 {
 		e := event.Exception[n-1]
-		return e.Type + ": " + e.Value
+		return e.Type + ": " + e.Value + newestFrame(e.Stacktrace)
+	}
+	if len(event.Threads) > 0 {
+		return event.Message + newestFrame(event.Threads[0].Stacktrace)
 	}
 	return event.Message
+}
+
+func newestFrame(st *sentry.Stacktrace) string {
+	if st == nil || len(st.Frames) == 0 {
+		return ""
+	}
+	f := st.Frames[len(st.Frames)-1] // Sentry orders frames oldest first
+	return fmt.Sprintf(" @ %s.%s:%d", f.Module, f.Function, f.Lineno)
+}
+
+// panicOrigin names the function and line that panicked, as seen from inside
+// the deferred recover that called CapturePanic: the first frame below
+// runtime.gopanic that is not itself part of the runtime (sigpanic, panicmem).
+func panicOrigin() string {
+	pcs := make([]uintptr, 32)
+	frames := runtime.CallersFrames(pcs[:runtime.Callers(2, pcs)])
+	seenPanic := false
+	for {
+		f, more := frames.Next()
+		if f.Function == "runtime.gopanic" {
+			seenPanic = true
+		} else if seenPanic && !strings.HasPrefix(f.Function, "runtime.") {
+			return fmt.Sprintf(" @ %s:%d", f.Function, f.Line)
+		}
+		if !more {
+			return ""
+		}
+	}
 }
 
 // CapturePanic reports a value recovered from a panic. site names the recover
@@ -114,10 +166,11 @@ func CapturePanic(ctx context.Context, site string, recovered any, tags map[stri
 	if hub.Client() == nil {
 		return
 	}
+	origin := panicOrigin()
 	hub.WithScope(func(scope *sentry.Scope) {
 		scope.SetTag("site", site)
 		scope.SetTags(tags)
-		scope.SetTag(keyTag, site+": "+fmt.Sprint(recovered))
+		scope.SetTag(keyTag, site+": "+fmt.Sprint(recovered)+origin)
 		hub.RecoverWithContext(ctx, recovered)
 	})
 }
