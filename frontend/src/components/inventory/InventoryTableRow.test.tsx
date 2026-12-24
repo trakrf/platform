@@ -122,13 +122,15 @@ describe('InventoryTableRow - Asset Actions', () => {
     expect(screen.getByText(/Edit Asset:/)).toBeInTheDocument();
   });
 
-  it('should pre-fill identifier from EPC in create mode', () => {
+  it('should attach the scanned tag, not use it as the Asset ID, in create mode', () => {
     render(<InventoryTableRow tag={mockTag} hasReconciliation={true} />);
 
     fireEvent.click(screen.getByText('Create'));
 
-    const identifierInput = screen.getByPlaceholderText(/e.g., LAP-001/i) as HTMLInputElement;
-    expect(identifierInput.value).toBe('10018');  // displayEpc
+    const identifierInput = screen.getByLabelText(/Asset ID/) as HTMLInputElement;
+    expect(identifierInput.value).toBe('');
+    const [tagInput] = screen.getAllByPlaceholderText('Enter tag number...') as HTMLInputElement[];
+    expect(tagInput.value).toBe(mockTag.epc);
   });
 
   it('should load asset data in edit mode', () => {

@@ -13,7 +13,7 @@ interface AssetFormModalProps {
   mode: 'create' | 'edit';
   asset?: Asset;
   onClose: (assetCreatedOrUpdated?: boolean) => void;
-  initialIdentifier?: string;
+  initialTagValue?: string;
 }
 
 // TRA-817: The outer component is a thin gate that returns null when closed,
@@ -29,7 +29,7 @@ export function AssetFormModal(props: AssetFormModalProps) {
   return <AssetFormModalBody {...props} />;
 }
 
-function AssetFormModalBody({ isOpen, mode, asset, onClose, initialIdentifier }: AssetFormModalProps) {
+function AssetFormModalBody({ isOpen, mode, asset, onClose, initialTagValue }: AssetFormModalProps) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [freshAsset, setFreshAsset] = useState<Asset | undefined>(asset);
@@ -241,7 +241,7 @@ function AssetFormModalBody({ isOpen, mode, asset, onClose, initialIdentifier }:
               onCancel={() => onClose()}
               loading={loading}
               error={error}
-              initialIdentifier={initialIdentifier}
+              initialTagValue={initialTagValue}
             />
           )}
         </div>

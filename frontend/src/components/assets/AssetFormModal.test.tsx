@@ -138,6 +138,32 @@ describe('AssetFormModal', () => {
     expect(screen.getByLabelText(/Name/)).toBeInTheDocument();
   });
 
+  it('creating from a scanned tag attaches that tag to the new asset and sends no Asset ID', async () => {
+    const scannedEpc = '000000000000000000010018';
+    const created = { ...mockAsset, id: 7, external_key: 'ASSET-0007' } as Asset;
+    vi.mocked(assetsApi.create).mockResolvedValue({ data: { data: created } } as never);
+    vi.mocked(assetsApi.addTag).mockResolvedValue({ data: { data: {} } } as never);
+    vi.mocked(assetsApi.get).mockResolvedValue({ data: { data: created } } as never);
+
+    render(
+      <AssetFormModal
+        isOpen={true}
+        mode="create"
+        initialTagValue={scannedEpc}
+        onClose={mockOnClose}
+      />
+    );
+
+    fireEvent.change(screen.getByLabelText(/Name/), { target: { value: 'Pallet jack' } });
+    fireEvent.click(screen.getByRole('button', { name: /Create Asset/ }));
+
+    await waitFor(() => {
+      expect(assetsApi.addTag).toHaveBeenCalledWith(7, { tag_type: 'rfid', value: scannedEpc });
+    });
+    expect(assetsApi.create).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(assetsApi.create).mock.calls[0]![0]).not.toHaveProperty('external_key');
+  });
+
   it('fires DELETE for tags removed during edit (TRA-813)', async () => {
     const assetWithTags: Asset = {
       ...mockAsset,

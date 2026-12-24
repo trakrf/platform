@@ -1,6 +1,6 @@
 import '@testing-library/jest-dom';
-import { describe, it, expect, vi, afterEach } from 'vitest';
-import { render, screen, fireEvent, cleanup, waitFor } from '@testing-library/react';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { render, screen, fireEvent, cleanup, waitFor, act } from '@testing-library/react';
 import { AssetForm } from './AssetForm';
 import type { Asset } from '@/types/assets';
 import { checkTagConflict } from '@/lib/tags/conflictCheck';
@@ -125,6 +125,104 @@ describe('AssetForm', () => {
 
     const submitted = mockOnSubmit.mock.calls[0]![0] as { valid_to: string | null };
     expect(submitted.valid_to).toBeNull();
+  });
+
+  describe('creating an asset from a scanned tag', () => {
+    const scannedEpc = '000000000000000000010018';
+
+    beforeEach(() => {
+      vi.mocked(checkTagConflict).mockResolvedValue(null);
+    });
+
+    afterEach(() => {
+      vi.mocked(checkTagConflict).mockReset();
+    });
+
+    it('opens with the tag attached and Asset ID empty', async () => {
+      render(
+        <AssetForm
+          mode="create"
+          initialTagValue={scannedEpc}
+          onSubmit={mockOnSubmit}
+          onCancel={mockOnCancel}
+        />
+      );
+
+      expect((screen.getByLabelText(/Asset ID/) as HTMLInputElement).value).toBe('');
+      const tagInputs = screen.getAllByPlaceholderText('Enter tag number...') as HTMLInputElement[];
+      expect(tagInputs.map((input) => input.value)).toEqual([scannedEpc]);
+      await waitFor(() => expect(checkTagConflict).toHaveBeenCalled());
+    });
+
+    it('drops a late conflict result once the scanned tag has been edited', async () => {
+      let resolveLookup: (message: string | null) => void = () => {};
+      vi.mocked(checkTagConflict).mockReturnValueOnce(
+        new Promise((resolve) => {
+          resolveLookup = resolve;
+        }),
+      );
+      render(
+        <AssetForm
+          mode="create"
+          initialTagValue={scannedEpc}
+          onSubmit={mockOnSubmit}
+          onCancel={mockOnCancel}
+        />
+      );
+
+      const [tagInput] = screen.getAllByPlaceholderText('Enter tag number...');
+      fireEvent.change(tagInput!, { target: { value: 'AABBCCDD' } });
+      await act(async () => {
+        resolveLookup('Tag already attached to asset "Forklift 2" — remove it there before attaching here.');
+      });
+
+      expect(screen.queryByText(/already attached to asset "Forklift 2"/)).not.toBeInTheDocument();
+      expect(screen.getByRole('button', { name: /Create Asset/ })).not.toBeDisabled();
+    });
+
+    it('warns inline and disables Create when the scanned tag is already attached elsewhere', async () => {
+      vi.mocked(checkTagConflict).mockResolvedValueOnce(
+        'Tag already attached to asset "Forklift 2" — remove it there before attaching here.',
+      );
+      render(
+        <AssetForm
+          mode="create"
+          initialTagValue={scannedEpc}
+          onSubmit={mockOnSubmit}
+          onCancel={mockOnCancel}
+        />
+      );
+
+      await screen.findByText(/already attached to asset "Forklift 2"/);
+      expect(checkTagConflict).toHaveBeenCalledWith(scannedEpc);
+      expect(screen.getByRole('button', { name: /Create Asset/ })).toBeDisabled();
+    });
+
+    it('submits the tag and no external_key, so the backend picks the Asset ID', async () => {
+      mockOnSubmit.mockReset();
+      mockOnSubmit.mockResolvedValue(undefined);
+      render(
+        <AssetForm
+          mode="create"
+          initialTagValue={scannedEpc}
+          onSubmit={mockOnSubmit}
+          onCancel={mockOnCancel}
+        />
+      );
+
+      fireEvent.change(screen.getByLabelText(/Name/), { target: { value: 'Pallet jack' } });
+      fireEvent.click(screen.getByRole('button', { name: /Create Asset/ }));
+
+      await waitFor(() => {
+        expect(mockOnSubmit).toHaveBeenCalledTimes(1);
+      });
+      const submitted = mockOnSubmit.mock.calls[0]![0] as {
+        external_key?: string;
+        tags: { type: string; value: string }[];
+      };
+      expect(submitted).not.toHaveProperty('external_key');
+      expect(submitted.tags).toEqual([{ type: 'rfid', value: scannedEpc }]);
+    });
   });
 
   it('calls onCancel when cancel button is clicked', () => {
