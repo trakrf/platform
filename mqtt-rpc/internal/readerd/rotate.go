@@ -28,11 +28,16 @@ const rotateTestTimeout = 15 * time.Second
 
 // CredentialWriter saves the reader's broker login where both the reader's own
 // app and the daemon read it. It must replace the login atomically: after an
-// error, the old one is still in place. Its errors must never contain the
-// password; they are logged, never replied.
+// error, the old one is still in place. The one exception is an error wrapping
+// ErrLoginInDoubt. Its errors must never contain the password; they are
+// logged, never replied.
 type CredentialWriter interface {
 	WriteCredential(credential.Login) error
 }
+
+// ErrLoginInDoubt marks a failed write that may have left the new login in
+// place: it was sent, could not be counted, and could not be undone.
+var ErrLoginInDoubt = errors.New("the new login may be in place")
 
 // CredentialTester proves a login on a connection of its own, without touching
 // the daemon's live session. Its errors must never contain the password.
@@ -148,7 +153,16 @@ func (d *Daemon) rotateCredential(ctx context.Context, req readerrpc.Request) re
 		log.Error().Err(err).Msg("credential rotation refused: could not keep the old login aside")
 		return refuseRotation(req, "could not keep the old login aside: "+err.Error())
 	}
-	if err := d.rot.writer.WriteCredential(next); err != nil {
+	err = d.rot.writer.WriteCredential(next)
+	if errors.Is(err, ErrLoginInDoubt) {
+		// The old login stays kept aside and the rotation keeps its claim.
+		// The restart settles it: back on the old login there is nothing to
+		// do; on the new one the probation proves it or puts the old one back.
+		log.Error().Err(err).Dur("restart_in", d.powerDelay).Msg("credential rotation failed with the reader's login in doubt; restarting to settle it")
+		d.after(d.powerDelay, d.rot.restart)
+		return refuseRotation(req, "the new login could not be saved cleanly; the reader is restarting to settle on one login, see its status")
+	}
+	if err != nil {
 		if cerr := d.rot.store.ClearPending(); cerr != nil {
 			log.Error().Err(cerr).Msg("clear pending rotation failed")
 		}

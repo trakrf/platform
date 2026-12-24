@@ -155,6 +155,23 @@ func TestRotate_SuccessTestsSavesAndRestartsOntoTheNewLogin(t *testing.T) {
 	assert.Equal(t, []time.Duration{DefaultPowerDelay}, r.delays, "the restart waits for the reply to go out")
 }
 
+// The write may have landed and could not be undone. Forgetting the old login
+// here would leave a reader on the new one with nothing to go back to.
+func TestRotate_ALoginInDoubtKeepsTheOldOneAndRestarts(t *testing.T) {
+	r := newRotationRig(t)
+	r.writer.err = fmt.Errorf("%w: timed out", ErrLoginInDoubt)
+
+	resp := r.rotate(t, r.request(t, "cs463-212-b", newPass))
+
+	require.NotNil(t, resp.Error)
+	assert.Equal(t, readerrpc.CodeCredentialRefused, resp.Error.Code)
+	p, err := r.store.Pending()
+	require.NoError(t, err)
+	require.NotNil(t, p, "the old login is still kept aside")
+	assert.Equal(t, 1, r.restarted(), "the next start settles which login the reader is on")
+	assert.NotEmpty(t, r.d.goingDown(), "nothing else takes the reader down meanwhile")
+}
+
 // notDurableStore saves the pending rotation, then reports that the directory
 // sync failed, as a flaky flash can.
 type notDurableStore struct{ credential.Store }
