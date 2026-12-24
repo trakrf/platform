@@ -3,6 +3,7 @@ import { AxiosError, type AxiosAdapter, type InternalAxiosRequestConfig } from '
 import toast from 'react-hot-toast';
 import { apiClient } from './client';
 import { useAuthStore } from '@/stores/authStore';
+import { setOrgToken } from '@/lib/auth/orgContext';
 
 vi.mock('react-hot-toast', () => ({ default: { error: vi.fn(), success: vi.fn() } }));
 vi.mock('@/lib/cache/orgScopedCache', () => ({
@@ -237,5 +238,38 @@ describe('a refused refresh token', () => {
     expect(await request).toBe('refused 401');
     expect(toast.error).not.toHaveBeenCalled();
     expect(window.location.hash).toBe('#scan');
+  });
+
+  it('for a wrong password while a stored session waits to be retried, does not bring that session back', async () => {
+    useAuthStore.setState({ token: null, refreshToken: 'old-refresh', user, isAuthenticated: false });
+    const calls = fakeServer({
+      'POST /auth/login': () => ({ status: 401 }),
+      'POST /auth/refresh': () => ({ status: 200, data: { access_token: 'old-access-2', refresh_token: 'old-refresh-2' } }),
+    });
+
+    await useAuthStore.getState().login('someone@example.com', 'wrong').catch(() => {});
+
+    expect(calls).not.toContain('POST /auth/refresh');
+    expect(useAuthStore.getState().isAuthenticated).toBe(false);
+  });
+
+  it('for an org switch while the refresh is out, does not send the request again in the new org', async () => {
+    useAuthStore.setState({ token: 'org-a-access', refreshToken: 'org-a-refresh', user, isAuthenticated: true });
+    let answer: () => void = () => {};
+    const calls = fakeServer({
+      'POST /assets': () => ({ status: 401 }),
+      'POST /auth/refresh': () =>
+        new Promise((resolve) => (answer = () => resolve({ status: 200, data: { access_token: 'org-a-access-2', refresh_token: 'org-a-refresh-2' } }))),
+      'POST /users/me/current-org': () => ({ status: 200, data: { access_token: 'org-b-access', refresh_token: 'org-b-refresh' } }),
+    });
+
+    const create = outcome(apiClient.post('/assets', { name: 'Pump A' }));
+    await vi.waitFor(() => expect(calls).toContain('POST /auth/refresh'));
+    await setOrgToken(7);
+    answer();
+
+    expect(await create).toBe('refused 401');
+    expect(calls.filter((c) => c === 'POST /assets')).toHaveLength(1);
+    expect(useAuthStore.getState().token).toBe('org-b-access');
   });
 });

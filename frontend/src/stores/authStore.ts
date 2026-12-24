@@ -56,6 +56,14 @@ let inFlightRefresh: Promise<boolean> | null = null;
 let sessionNumber = 0;
 export const currentSession = (): number => sessionNumber;
 
+// Goes up whenever the session's tokens switch to another org. A request
+// sent before a switch belongs to the old org and is never sent again.
+let orgContextNumber = 0;
+export const currentOrgContext = (): number => orgContextNumber;
+export const orgContextChanged = (): void => {
+  orgContextNumber++;
+};
+
 // The session the server last refused a refresh token for. A request from it
 // still tells the user the session expired; one from a session the user ended
 // themselves does not.
@@ -79,6 +87,7 @@ export const useAuthStore = create<AuthState>()(
             // The session ended or was replaced while the exchange was out:
             // its tokens must not come back.
             if (sessionNumber !== session) return;
+            orgContextNumber++;
             set({
               token: orgResponse.data.access_token,
               refreshToken: orgResponse.data.refresh_token,

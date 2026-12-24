@@ -1,6 +1,6 @@
 import axios, { AxiosError, type InternalAxiosRequestConfig } from 'axios';
 import toast from 'react-hot-toast';
-import { currentSession, useAuthStore, wasRefused } from '@/stores/authStore';
+import { currentOrgContext, currentSession, useAuthStore, wasRefused } from '@/stores/authStore';
 
 const getApiUrl = (): string => {
   const apiUrl = import.meta.env.VITE_API_URL || '/api/v1';
@@ -44,6 +44,7 @@ apiClient.interceptors.request.use((config) => {
 
   // Which session sent it: a 401 answered after a new login must not end it.
   (config as RetriableConfig)._session = currentSession();
+  (config as RetriableConfig)._org = currentOrgContext();
   return config;
 });
 
@@ -67,6 +68,7 @@ apiClient.interceptors.request.use((config) => {
 interface RetriableConfig extends InternalAxiosRequestConfig {
   _retry?: boolean;
   _session?: number;
+  _org?: number;
 }
 
 let inFlightRefresh: Promise<boolean> | null = null;
@@ -82,9 +84,13 @@ const performRefresh = (): Promise<boolean> => {
   return inFlightRefresh;
 };
 
+// A 401 from these is the answer itself (a bad refresh token, wrong
+// credentials), not an expired access token: never refresh and retry for
+// them. Retrying a wrong password would bring back a stored session.
+const AUTH_ENDPOINTS = ['/auth/refresh', '/auth/logout', '/auth/login', '/auth/signup', '/auth/forgot-password', '/auth/reset-password'];
 const isAuthMaintenanceRequest = (url: string | undefined): boolean => {
   if (!url) return false;
-  return url.endsWith('/auth/refresh') || url.endsWith('/auth/logout');
+  return AUTH_ENDPOINTS.some((endpoint) => url.endsWith(endpoint));
 };
 
 // wasSignedIn is read before the refresh, which may already have ended the
@@ -134,8 +140,8 @@ apiClient.interceptors.response.use(
 
     // A request from a session that has since ended or been replaced: no
     // refresh, no retry and nothing to end. Retrying would send it again with
-    // whoever is logged in now.
-    if (original._session !== currentSession()) {
+    // whoever is logged in now, or in the org switched to since.
+    if (original._session !== currentSession() || original._org !== currentOrgContext()) {
       return Promise.reject(error);
     }
 
@@ -161,8 +167,9 @@ apiClient.interceptors.response.use(
       return Promise.reject(error);
     }
 
-    // A login or logout while the refresh was out: same as above.
-    if (original._session !== currentSession()) {
+    // A login, logout or org switch while the refresh was out: same as
+    // above, and a request for one org is never sent again in another.
+    if (original._session !== currentSession() || original._org !== currentOrgContext()) {
       return Promise.reject(error);
     }
 

@@ -6,7 +6,7 @@
  * org context before making org-scoped API calls.
  */
 import { jwtDecode } from 'jwt-decode';
-import { currentSession, useAuthStore } from '@/stores/authStore';
+import { currentSession, orgContextChanged, useAuthStore } from '@/stores/authStore';
 import { orgsApi } from '@/lib/api/orgs';
 
 interface JwtClaims {
@@ -46,6 +46,7 @@ export async function setOrgToken(orgId: number): Promise<void> {
   if (currentSession() !== session) {
     throw new Error('The session ended before the organization switch completed.');
   }
+  orgContextChanged();
   useAuthStore.setState({
     token: response.data.access_token,
     refreshToken: response.data.refresh_token,
