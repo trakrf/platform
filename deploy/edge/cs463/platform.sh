@@ -84,12 +84,12 @@ step_output() {
   papi POST /api/v1/output-devices "$body"; pj -c '.data | {id, name, switch_id, location_id, scan_device_id, metadata}'
 }
 
-platform_reads() {   # are this reader's reads reaching the platform? The live stream, for 15 s
+platform_reads() {   # are this reader's reads reaching the platform? The live stream, for 15 s. Exit 1 when it shows none
   local n
   platform_login
   # The stream is read to its timeout and counted afterwards: cutting the pipe at
   # the first match fails the pipeline, and the opening snapshot proves nothing.
   n=$(curl -sN -m 15 --config <(printf 'header = "Authorization: Bearer %s"\n' "$TOK") "$API_URL/api/v1/reads/stream?reader=$1" 2>/dev/null | grep -c '^event: upsert')
   if [ "${n:-0}" -gt 0 ]; then echo "platform: $n tag updates from $1 in 15 s"
-  else echo "platform: NO reads from $1 seen in 15 s"; fi
+  else echo "platform: NO reads from $1 seen in 15 s"; return 1; fi
 }
