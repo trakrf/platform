@@ -6,10 +6,12 @@ import { authApi } from '@/lib/api/auth';
 import { orgsApi } from '@/lib/api/orgs';
 import { lookupApi } from '@/lib/api/lookup';
 import { invalidateAllOrgScopedData } from '@/lib/cache/orgScopedCache';
+import * as Sentry from '@sentry/react';
 
 // Factories, not automocks: an automock loads the real module first, and the
 // API modules pull in the axios client, which imports the auth store back.
 vi.mock('jwt-decode', () => ({ jwtDecode: vi.fn() }));
+vi.mock('@sentry/react', () => ({ setUser: vi.fn() }));
 vi.mock('@/lib/api/auth', () => ({
   authApi: { refresh: vi.fn(), login: vi.fn(), signup: vi.fn(), logout: vi.fn() },
 }));
@@ -123,6 +125,22 @@ describe('loading the app with an expired access token', () => {
     // The names were stripped while the refresh was pending; logging in has to
     // ask for them again, without a page refresh.
     await vi.waitFor(() => expect(lookupApi.byTags).toHaveBeenCalled());
+  });
+
+  it('sends only the user ID to Sentry when the session resumes, never the email', async () => {
+    vi.mocked(authApi.refresh).mockResolvedValue({
+      data: { access_token: 'new-access-token', refresh_token: 'new-refresh-token' },
+    } as any);
+    vi.mocked(orgsApi.getProfile).mockResolvedValue({ data: { data: { id: 1, email: 'test@example.com' } } } as any);
+    vi.mocked(lookupApi.byTags).mockResolvedValue({ data: { data: {} } } as any);
+
+    useAuthStore.getState().initialize();
+
+    await vi.waitFor(() => expect(useAuthStore.getState().isAuthenticated).toBe(true));
+    expect(Sentry.setUser).toHaveBeenCalled();
+    for (const [arg] of vi.mocked(Sentry.setUser).mock.calls) {
+      expect(arg).not.toHaveProperty('email');
+    }
   });
 
   it('keeps the user when initialize() runs again while the refresh is pending', async () => {

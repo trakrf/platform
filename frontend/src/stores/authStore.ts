@@ -345,7 +345,7 @@ export const useAuthStore = create<AuthState>()(
               const { user } = get();
               if (wasSignedOut && user) {
                 set({ isAuthenticated: true });
-                Sentry.setUser({ id: String(user.id), email: user.email });
+                Sentry.setUser({ id: String(user.id) });
                 void get().fetchProfile();
               }
               return true;
