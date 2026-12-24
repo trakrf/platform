@@ -66,13 +66,29 @@ func (l *Limiter) Allow(key string) bool {
 }
 
 // BeforeSend is a sentry.ClientOptions.BeforeSend hook that applies the
-// limiter to every error event, whichever code path captured it.
+// limiter to every error event, whichever code path captured it, and strips
+// request data from it first.
 func (l *Limiter) BeforeSend(event *sentry.Event, _ *sentry.EventHint) *sentry.Event {
+	scrubRequest(event)
 	if !l.Allow(eventKey(event)) {
 		return nil
 	}
 	delete(event.Tags, keyTag)
 	return event
+}
+
+// scrubRequest drops the parts of the request that sentryhttp attaches to
+// every event and the SDK does not filter: the body (login passwords, payload
+// values) and the query string (tokens). The SDK already strips auth and
+// cookie headers. Method, URL path and the remaining headers stay, so an event
+// still says which request failed.
+func scrubRequest(event *sentry.Event) {
+	if event.Request == nil {
+		return
+	}
+	event.Request.Data = ""
+	event.Request.QueryString = ""
+	event.Request.Cookies = ""
 }
 
 func eventKey(event *sentry.Event) string {

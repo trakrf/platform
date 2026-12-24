@@ -2,14 +2,21 @@ package serve
 
 import (
 	"bytes"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/getsentry/sentry-go"
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/trakrf/platform/backend/internal/errtrack"
+	apierrors "github.com/trakrf/platform/backend/internal/models/errors"
+	"github.com/trakrf/platform/backend/internal/util/httputil"
 )
 
 func TestInitSentry_WarnsWhenDSNEmpty(t *testing.T) {
@@ -66,4 +73,46 @@ func TestWarnIfFrontendSentryOff(t *testing.T) {
 
 	warnIfFrontendSentryOff(&log, "")
 	assert.Contains(t, buf.String(), "Frontend Sentry disabled: FRONTEND_SENTRY_DSN is not set")
+}
+
+// TestSentryEvents_CarryNoRequestBodyOrQuery sends a login-shaped request
+// through the real sentryhttp wrapper, so the request is attached to the event
+// the way it is in production, and checks what would leave for Sentry.
+func TestSentryEvents_CarryNoRequestBodyOrQuery(t *testing.T) {
+	cases := map[string]http.HandlerFunc{
+		"5xx response": func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.ReadAll(r.Body)
+			httputil.WriteJSONError(w, r, http.StatusInternalServerError, apierrors.ErrInternal, "boom", "req-1")
+		},
+		"handler panic": func(_ http.ResponseWriter, r *http.Request) {
+			_, _ = io.ReadAll(r.Body)
+			panic("login blew up")
+		},
+	}
+	for name, handler := range cases {
+		t.Run(name, func(t *testing.T) {
+			transport := &sentry.MockTransport{}
+			limiter := errtrack.NewLimiter(sentryRepeatWindow, time.Now)
+			client, err := sentry.NewClient(sentry.ClientOptions{
+				Dsn:        "https://public@example.invalid/1",
+				Transport:  transport,
+				BeforeSend: limiter.BeforeSend,
+			})
+			require.NoError(t, err)
+			sentry.CurrentHub().BindClient(client)
+			t.Cleanup(func() { sentry.CurrentHub().BindClient(nil) })
+
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login?token=QUERYTOK",
+				strings.NewReader(`{"email":"a@b.c","password":"PROBEPW"}`))
+			req.Header.Set("Content-Type", "application/json")
+			recoverAndReport(handler).ServeHTTP(httptest.NewRecorder(), req)
+
+			events := transport.Events()
+			require.Len(t, events, 1)
+			require.NotNil(t, events[0].Request, "the request is still attached, minus its data")
+			assert.Equal(t, http.MethodPost, events[0].Request.Method)
+			assert.Empty(t, events[0].Request.Data, "no request body leaves for a third party")
+			assert.Empty(t, events[0].Request.QueryString, "no query string leaves for a third party")
+		})
+	}
 }
