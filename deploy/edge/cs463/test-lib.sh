@@ -137,14 +137,14 @@ eq "nothing after the refused create" "$(tail -1 "$CALLS")" "POST /api/v1/scan-d
 
 # health and poweroff end in an error when they found one. Stand-ins: ssh for the
 # reader, mosquitto_sub for the broker, and the curl above for the platform.
-# shellcheck disable=SC2317  # called by commission.sh, not from here
+# shellcheck disable=SC2317,SC2329  # called by commission.sh, not from here
 ssh() {   # the script `remote` sends is swallowed; SSH_STUB=run runs it here, under bash. Only for a script that is safe to run here
   local cmd; for cmd; do :; done
   if [ "${SSH_STUB:-}" = run ]; then eval "${cmd//sh -/bash -}"; else cat > /dev/null; fi
 }
-# shellcheck disable=SC2317
+# shellcheck disable=SC2317,SC2329
 mosquitto_sub() { printf '%s' "${BROKER_SAYS:-}"; }
-# shellcheck disable=SC2317
+# shellcheck disable=SC2317,SC2329
 systemctl() { :; }
 export -f curl ssh mosquitto_sub systemctl; export STUB CALLS
 health() { bash "$HERE/commission.sh" health cs463-0a1b2c dock-1 2>&1 < /dev/null; }
@@ -183,9 +183,9 @@ cat > "$T/one/commission.sh" <<'EOF'
 echo "$1" >> "$T/steps"
 EOF
 chmod +x "$T/one/commission.sh"
-# shellcheck disable=SC2317  # called by commission-one.sh, not from here
+# shellcheck disable=SC2317,SC2329  # called by commission-one.sh, not from here
 ssh() { echo try >> "$T/ssh-tries"; [ -n "${SSH_UP:-}" ]; }   # the reader answers only when SSH_UP is set
-# shellcheck disable=SC2317
+# shellcheck disable=SC2317,SC2329
 sleep() { :; }
 export -f ssh sleep; export T
 one() { : > "$T/steps"; : > "$T/ssh-tries"; timeout 10 bash "$T/one/commission-one.sh" cs463-0a1b2c dock-1 dock Dock 2>&1; }
