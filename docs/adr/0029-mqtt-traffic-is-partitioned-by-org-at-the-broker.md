@@ -61,7 +61,9 @@ In detail:
    - **RPC replies** go to the caller's topic (`trakrf-cloud/<inst>/reply/…`).
      They move under the device's own base. Granting devices write on
      `trakrf-cloud/#` instead would let one org forge replies about another
-     org's reader.
+     org's reader. The backend then hears replies from every org, so it accepts
+     one only from the base it sent the request to. The request id alone is not
+     enough: it is a counter, so another org's device could guess it.
 
 5. **A slug that names a service or a shared topic root gets no login.** Slugs
    come from the org name (`slugifyOrgName`), so an org called "TrakRF Cloud"
@@ -80,10 +82,26 @@ In detail:
    the old login is deleted.
 
 8. **A login belongs to one environment.** Each environment's broker has its
-   own password file, holding only its own logins. The org rule grants any
+   own login store, holding only its own logins. The org rule grants any
    login its slug, whichever environment the login was made for, and the same
    slug can belong to different orgs in preview and prod. With a shared
-   password file, a preview org's login would open that slug on prod.
+   store, a preview org's login would open that slug on prod.
+
+9. **Device logins are managed in the app.** The org's login is in the org
+   settings, and a device's own login is in that device's settings. The backend
+   creates and deletes them, so it is what enforces rules 5 and 6. The broker
+   checks them through an auth plugin, so a change takes effect without a broker
+   restart, which would disconnect every org. Until the plugin is in place,
+   logins are added to the password file by hand under the same rules, and each
+   change does restart the broker.
+
+10. **A password is shown once and stored only as a hash**, like an API key's
+    secret. Nobody can read it back, including us. An org that loses its
+    password gets a new login by overlap (rule 7). A device with its own login
+    gets a new password without affecting any other device.
+    Where a provisioning script sets up the device, the script creates that
+    device's login and writes the password in the same step, so nobody has to
+    copy it.
 
 ## Alternatives
 
@@ -107,11 +125,17 @@ In detail:
   QoS 0 publish, then drops the message. A check that a login works must see a
   real message arrive, as `Daemon.RotateCredential` does
   (`mqtt-rpc/CREDENTIALS.md`).
-- The order is fixed: the backend gets its own login, devices move to org
-  logins, then any login shared between orgs is deleted. Isolation holds only
-  after the last step.
+- **The order is fixed.** Isolation holds only after the last step:
+  1. The backend gets its own login, and each environment its own login store.
+  2. RPC replies move under the device's base, and the backend checks where a
+     reply came from. A reader moved to an org login before this has its replies
+     dropped without an error, so it looks offline to every call that waits for
+     one, including a password change.
+  3. Devices move to org logins.
+  4. Any login shared between orgs is deleted.
 - The rules were run on Mosquitto 2.0.21, the deployed version, in a throwaway
   broker: a login could not publish to or read another org's topics, including
   through `#` and `+` and between slugs where one is a prefix of the other.
-- The broker's configuration and logins live in trakrf/infra. This ADR is the
-  contract they implement.
+- The broker's configuration and the service logins live in trakrf/infra. Device
+  logins live in the app's database once the plugin is in place. This ADR is the
+  contract both implement.
