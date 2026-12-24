@@ -36,7 +36,8 @@ The rest follows from that:
 In detail:
 
 1. **Each org has a device login whose username is the org slug.** Its devices
-   use it unless they have a narrower login of their own.
+   use it unless they have a narrower login of their own. After a password
+   change the org's login may be named `<slug>.<name>` instead (rule 7).
 
 2. **One ACL rule covers every org:**
 
@@ -72,14 +73,23 @@ In detail:
 
 6. **Deleting an org deletes all its logins.** Deletion frees the slug for reuse
    (`SoftDeleteOrganizationWithMangle`), so a login left behind would give the
-   old org's devices the new org's topics. Renaming an org does not change its
-   slug, so it needs nothing here.
+   old org's devices the new org's topics. Before the slug is freed:
+   - the broker has confirmed that the logins are gone, including from any copy
+     it keeps;
+   - connections still open on those logins are closed;
+   - retained messages under the slug are cleared. Readers leave their last
+     status on the broker, and a new org with the same slug could read it.
+
+   Renaming an org does not change its slug, so it needs nothing here.
 
 7. **A password changes by overlap.** A username has one password, so changing
    it in place disconnects every device using it at once. Instead the org
    gets a second login for the duration, also named `<slug>.<name>`, with an
    explicit rule for all of the org's topics. Devices move one at a time, then
-   the old login is deleted.
+   the old login is deleted and the second one becomes the org's login.
+   Recreating `<slug>` at that point would mean moving every device twice, and
+   some devices cannot roll back a failed move. The next password change can go
+   back to `<slug>`.
 
 8. **A login belongs to one environment.** Each environment's broker has its
    own login store, holding only its own logins. The org rule grants any
@@ -95,10 +105,13 @@ In detail:
    logins are added to the password file by hand under the same rules, and each
    change does restart the broker.
 
-10. **A password is shown once and stored only as a hash**, like an API key's
-    secret. Nobody can read it back, including us. An org that loses its
-    password gets a new login by overlap (rule 7). A device with its own login
-    gets a new password without affecting any other device.
+10. **A password is shown once and stored only as a hash.** The hash is one the
+    broker's plugin can check, such as bcrypt, Argon2id or PBKDF2, not the plain
+    SHA-256 used for API key secrets. Nobody can read a password back, including
+    us, so a device added later gets its own `<slug>.<name>` login unless the
+    org kept its password. An org that loses its password gets a new login by
+    overlap (rule 7). A device with its own login gets a new password without
+    affecting any other device.
     Where a provisioning script sets up the device, the script creates that
     device's login and writes the password in the same step, so nobody has to
     copy it.
@@ -137,5 +150,7 @@ In detail:
   broker: a login could not publish to or read another org's topics, including
   through `#` and `+` and between slugs where one is a prefix of the other.
 - The broker's configuration and the service logins live in trakrf/infra. Device
-  logins live in the app's database once the plugin is in place. This ADR is the
-  contract both implement.
+  logins live in the app's database once the plugin is in place, and that is the
+  source of truth. If the plugin keeps its own list, as Mosquitto's dynamic
+  security does, the backend pushes every change to it. This ADR is the contract
+  both implement.
