@@ -83,6 +83,32 @@ describe('scrubEvent', () => {
   });
 });
 
+describe('scrubEvent stack frames', () => {
+  it('removes tokens from a frame filename that is the page URL', () => {
+    const event = scrubEvent({
+      type: undefined,
+      exception: {
+        values: [
+          {
+            type: 'Error',
+            value: 'widget failed',
+            stacktrace: {
+              frames: [
+                { filename: 'https://app.trakrf.id/#reset-password?token=SECRET', lineno: 1 },
+                { filename: 'https://app.trakrf.id/assets/index-abc.js', lineno: 9 },
+              ],
+            },
+          },
+        ],
+      },
+    });
+    expect(JSON.stringify(event)).not.toContain('SECRET');
+    const frames = event.exception?.values?.[0].stacktrace?.frames;
+    expect(frames?.[0].filename).toBe('https://app.trakrf.id/#reset-password');
+    expect(frames?.[1].filename).toBe('https://app.trakrf.id/assets/index-abc.js');
+  });
+});
+
 describe('scrubBreadcrumb', () => {
   it('removes tokens from navigation and fetch breadcrumbs', () => {
     const nav = scrubBreadcrumb({

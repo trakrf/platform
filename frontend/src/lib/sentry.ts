@@ -29,6 +29,14 @@ export function scrubEvent(event: ErrorEvent): ErrorEvent {
       delete event.request.headers.referer;
     }
   }
+  // An error with no script URL gets a frame whose filename is the page URL.
+  for (const ex of event.exception?.values ?? []) {
+    for (const frame of ex.stacktrace?.frames ?? []) {
+      if (frame.filename) {
+        frame.filename = stripUrlQuery(frame.filename);
+      }
+    }
+  }
   return event;
 }
 
