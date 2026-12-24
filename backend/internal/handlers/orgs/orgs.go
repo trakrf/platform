@@ -47,9 +47,9 @@ func NewHandler(storage *storage.Storage, service *orgsservice.Service, minter t
 	return &Handler{storage: storage, service: service, minter: minter}
 }
 
-// WithCreateLimit caps how many orgs one user can create. Every attempt that
-// passes auth is charged, so the cap counts creations rather than orgs held,
-// and deleting an org does not free a slot.
+// WithCreateLimit caps how many orgs one user can create. Only a creation is
+// charged (a taken name or a bad request is not), and deleting an org does not
+// give the slot back: the cap counts creations, not orgs held.
 func (h *Handler) WithCreateLimit(lim *ratelimit.Limiter) *Handler {
 	h.createLimit = lim
 	return h
@@ -315,7 +315,7 @@ func (h *Handler) RegisterRoutes(r chi.Router, store middleware.OrgRoleStore, ca
 
 	// Public routes (any authenticated user)
 	r.Get("/api/v1/orgs", h.List)
-	r.With(middleware.AbuseLimit(h.createLimit, "org-create", middleware.BySessionUser)).Post("/api/v1/orgs", h.Create)
+	r.With(middleware.AbuseLimitOnSuccess(h.createLimit, "org-create", middleware.BySessionUser)).Post("/api/v1/orgs", h.Create)
 
 	// Superadmin-only cross-org surfaces (TRA-949). Gated strictly on
 	// is_superadmin — these bypass the member-of-org scope so an operator can

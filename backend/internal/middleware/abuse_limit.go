@@ -3,6 +3,7 @@ package middleware
 import (
 	"fmt"
 	"net/http"
+	"net/netip"
 	"strconv"
 
 	"github.com/trakrf/platform/backend/internal/logger"
@@ -14,9 +15,20 @@ import (
 // request through uncharged.
 type LimitKey func(r *http.Request) string
 
-// ByClientIP charges the caller's address, as clientip resolves it.
+// ByClientIP charges the caller's address, as clientip resolves it. An IPv6
+// caller is charged per /64: one home line or server usually holds a whole
+// /64, so a per-address key would hand it a fresh bucket on every request.
 func ByClientIP(r *http.Request) string {
-	return clientip.FromRequest(r)
+	ip := clientip.FromRequest(r)
+	a, err := netip.ParseAddr(ip)
+	if err != nil || !a.Is6() {
+		return ip
+	}
+	p, err := a.Prefix(64)
+	if err != nil {
+		return ip
+	}
+	return p.String()
 }
 
 // BySessionUser charges the session user. Requests without user claims pass
@@ -29,15 +41,27 @@ func BySessionUser(r *http.Request) string {
 	return strconv.Itoa(c.UserID)
 }
 
-// AbuseLimit meters a route that a person, not an integration, calls: signup,
-// login, password reset, org creation. Unlike RateLimit it does not depend on
-// an API key; key decides which bucket is charged. name labels the limit in
-// logs. The response carries that bucket's X-RateLimit-* values, and a denial
-// is the same 429 envelope RateLimit writes.
+// AbuseLimit meters a route that a person, not an integration, calls: login,
+// password reset. Unlike RateLimit it does not depend on an API key; key
+// decides which bucket is charged. name labels the limit in logs. Every
+// attempt is charged. The response carries that bucket's X-RateLimit-*
+// values, and a denial is the same rate_limited 429 RateLimit writes.
 //
 // A nil lim disables the limit, which is how non-production environments run
 // e2e suites that sign up and log in far more often than any person.
 func AbuseLimit(lim *ratelimit.Limiter, name string, key LimitKey) func(http.Handler) http.Handler {
+	return abuseLimit(lim, name, key, false)
+}
+
+// AbuseLimitOnSuccess is AbuseLimit for a quota of things made, such as
+// accounts or orgs: the request is refused once the quota is spent, but an
+// attempt that does not answer 2xx (a taken name, a validation error, a 500)
+// gets its token back.
+func AbuseLimitOnSuccess(lim *ratelimit.Limiter, name string, key LimitKey) func(http.Handler) http.Handler {
+	return abuseLimit(lim, name, key, true)
+}
+
+func abuseLimit(lim *ratelimit.Limiter, name string, key LimitKey, refundFailures bool) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		if lim == nil {
 			return next
@@ -48,7 +72,7 @@ func AbuseLimit(lim *ratelimit.Limiter, name string, key LimitKey) func(http.Han
 				next.ServeHTTP(w, r)
 				return
 			}
-			d := lim.Allow(k)
+			d, refund := lim.Charge(k)
 			writeRateLimitHeaders(w, d)
 			if !d.Allowed {
 				logger.Get().Warn().
@@ -61,7 +85,23 @@ func AbuseLimit(lim *ratelimit.Limiter, name string, key LimitKey) func(http.Han
 				writeRateLimitedDetail(w, r, retrySec, "Too many attempts. Try again in "+humanWait(retrySec)+".")
 				return
 			}
-			next.ServeHTTP(w, r)
+			if !refundFailures {
+				next.ServeHTTP(w, r)
+				return
+			}
+			rec := &statusRecorder{ResponseWriter: w}
+			succeeded := false
+			defer func() {
+				if !succeeded {
+					refund()
+				}
+			}()
+			next.ServeHTTP(rec, r)
+			status := rec.status
+			if status == 0 {
+				status = http.StatusOK
+			}
+			succeeded = status >= 200 && status < 300
 		})
 	}
 }

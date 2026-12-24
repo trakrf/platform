@@ -19,7 +19,8 @@ func TestNewAbuseLimits(t *testing.T) {
 		require.NotNilf(t, l.auth.Signup, "APP_ENV=%q", env)
 		require.NotNil(t, l.auth.Login)
 		require.NotNil(t, l.auth.ForgotPassword)
-		require.NotNil(t, l.auth.ResetEmails)
+		require.NotNil(t, l.auth.ResetEmailsPerCaller)
+		require.NotNil(t, l.auth.ResetEmailsPerAddress)
 		require.NotNil(t, l.orgCreate)
 
 		d := l.auth.Signup.AnonDecision()

@@ -2,6 +2,7 @@ package auth
 
 import (
 	"bytes"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -10,6 +11,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/stretchr/testify/require"
 
+	authmodels "github.com/trakrf/platform/backend/internal/models/auth"
 	"github.com/trakrf/platform/backend/internal/ratelimit"
 )
 
@@ -32,32 +34,71 @@ func post(t *testing.T, r http.Handler, path, body, ip string) *httptest.Respons
 	return w
 }
 
-func TestAbuseLimits_ResetEmailsCappedPerAddressWithoutSignal(t *testing.T) {
+const signupBody = `{"email":"a@example.com","password":"Sup3r-secret-pw","org_name":"Acme","name":"A","phone":"+15555550100","website":"https://acme.example"}`
+
+func resetBody(addr string) string {
+	return `{"email":"` + addr + `","reset_url":"https://app.trakrf.id/reset"}`
+}
+
+func TestAbuseLimits_OneCallerCannotBlockAnothersReset(t *testing.T) {
 	svc := &stubAuthService{}
-	h := newTestHandler(svc).WithAbuseLimits(AbuseLimits{ResetEmails: hourLimiter(t, 2)})
+	h := newTestHandler(svc).WithAbuseLimits(AbuseLimits{
+		ResetEmailsPerCaller:  hourLimiter(t, 3),
+		ResetEmailsPerAddress: hourLimiter(t, 10),
+	})
 	r := chi.NewRouter()
 	h.RegisterRoutes(r, passthrough)
 
-	body := func(addr string) string {
-		return `{"email":"` + addr + `","reset_url":"https://app.trakrf.id/reset"}`
+	// An attacker spends its own allowance for the victim's address...
+	for i := 0; i < 5; i++ {
+		w := post(t, r, "/api/v1/auth/forgot-password", resetBody("victim@example.com"), "198.51.100.66")
+		require.Equal(t, http.StatusOK, w.Code, "answers 200 either way")
 	}
-	// Different source addresses: the cap follows the inbox, not the caller.
-	for i, ip := range []string{"198.51.100.1", "198.51.100.2", "198.51.100.3"} {
-		w := post(t, r, "/api/v1/auth/forgot-password", body("Victim@Example.com"), ip)
-		require.Equalf(t, http.StatusOK, w.Code, "request %d answers 200 either way", i+1)
-	}
-	require.Len(t, svc.forgotCalls, 2, "the third email to the same inbox is not sent")
+	require.Len(t, svc.forgotCalls, 3, "the attacker gets 3 emails, then none")
 
-	w := post(t, r, "/api/v1/auth/forgot-password", body("VICTIM@example.COM"), "198.51.100.4")
+	// ...and the victim, from their own address, still gets one.
+	w := post(t, r, "/api/v1/auth/forgot-password", resetBody("Victim@Example.com"), "203.0.113.5")
 	require.Equal(t, http.StatusOK, w.Code)
-	require.Len(t, svc.forgotCalls, 2, "letter case does not open a new bucket")
+	require.Len(t, svc.forgotCalls, 4, "the owner's reset is sent")
+}
 
-	post(t, r, "/api/v1/auth/forgot-password", body("other@example.com"), "198.51.100.1")
-	require.Len(t, svc.forgotCalls, 3, "another address has its own cap")
+func TestAbuseLimits_AddressCeilingStopsFloodingFromManyIPs(t *testing.T) {
+	svc := &stubAuthService{}
+	perCaller := hourLimiter(t, 3)
+	h := newTestHandler(svc).WithAbuseLimits(AbuseLimits{
+		ResetEmailsPerCaller:  perCaller,
+		ResetEmailsPerAddress: hourLimiter(t, 2),
+	})
+	r := chi.NewRouter()
+	h.RegisterRoutes(r, passthrough)
+
+	for i, ip := range []string{"198.51.100.1", "198.51.100.2", "198.51.100.3"} {
+		require.Equalf(t, http.StatusOK, post(t, r, "/api/v1/auth/forgot-password", resetBody("victim@example.com"), ip).Code, "request %d", i+1)
+	}
+	require.Len(t, svc.forgotCalls, 2, "the address-wide ceiling holds across IPs")
+
+	// The refused caller was not charged, so it keeps its full allowance.
+	d := perCaller.Allow("victim@example.com|198.51.100.3")
+	require.Equal(t, 2, d.Remaining, "3 minus this probe; the refused request was refunded")
+
+	post(t, r, "/api/v1/auth/forgot-password", resetBody("other@example.com"), "198.51.100.1")
+	require.Len(t, svc.forgotCalls, 3, "another address has its own ceiling")
+}
+
+func TestAbuseLimits_FailedSignupsAreNotCharged(t *testing.T) {
+	svc := &stubAuthService{signupErr: errors.New("email already exists")}
+	h := newTestHandler(svc).WithAbuseLimits(AbuseLimits{Signup: hourLimiter(t, 1)})
+	r := chi.NewRouter()
+	h.RegisterRoutes(r, passthrough)
+
+	for i := 0; i < 3; i++ {
+		w := post(t, r, "/api/v1/auth/signup", signupBody, "198.51.100.1")
+		require.NotEqualf(t, http.StatusTooManyRequests, w.Code, "failed signup %d is refunded (got %d: %s)", i+1, w.Code, w.Body.String())
+	}
 }
 
 func TestAbuseLimits_RoutesUseTheirOwnLimiters(t *testing.T) {
-	h := newTestHandler(&stubAuthService{}).WithAbuseLimits(AbuseLimits{
+	h := newTestHandler(&stubAuthService{signupResult: &authmodels.AuthResponse{}}).WithAbuseLimits(AbuseLimits{
 		Signup:         hourLimiter(t, 1),
 		Login:          hourLimiter(t, 1),
 		ForgotPassword: hourLimiter(t, 1),
@@ -65,11 +106,18 @@ func TestAbuseLimits_RoutesUseTheirOwnLimiters(t *testing.T) {
 	r := chi.NewRouter()
 	h.RegisterRoutes(r, passthrough)
 
-	for _, path := range []string{"/api/v1/auth/signup", "/api/v1/auth/login", "/api/v1/auth/forgot-password"} {
-		first := post(t, r, path, "{}", "198.51.100.1")
+	// Signup is charged only when an account is made, so it needs a body
+	// that succeeds; login and forgot-password charge every attempt.
+	bodies := map[string]string{
+		"/api/v1/auth/signup":          signupBody,
+		"/api/v1/auth/login":           "{}",
+		"/api/v1/auth/forgot-password": "{}",
+	}
+	for path, body := range bodies {
+		first := post(t, r, path, body, "198.51.100.1")
 		require.NotEqualf(t, http.StatusTooManyRequests, first.Code, "%s: first request is let through", path)
-		require.Equal(t, http.StatusTooManyRequests, post(t, r, path, "{}", "198.51.100.1").Code, path)
-		require.NotEqual(t, http.StatusTooManyRequests, post(t, r, path, "{}", "198.51.100.2").Code,
+		require.Equal(t, http.StatusTooManyRequests, post(t, r, path, body, "198.51.100.1").Code, path)
+		require.NotEqual(t, http.StatusTooManyRequests, post(t, r, path, body, "198.51.100.2").Code,
 			"%s: another address is not affected", path)
 	}
 

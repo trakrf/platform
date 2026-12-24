@@ -271,3 +271,45 @@ func TestLimiter_RatePerMinuteStillAdvertisesSixtySecondWindow(t *testing.T) {
 	require.Equal(t, 30, d.PolicyQuota)
 	require.Equal(t, 60, d.PolicyWindowSec)
 }
+
+func TestLimiter_ChargeRefundGivesTheTokenBack(t *testing.T) {
+	clock := NewFakeClock(time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC))
+	lim := NewLimiter(Config{Quota: 2, Window: 24 * time.Hour, Burst: 2, Clock: clock})
+	defer lim.Close()
+
+	d, refund := lim.Charge("u")
+	require.True(t, d.Allowed)
+	require.Equal(t, 1, d.Remaining)
+	clock.Advance(200 * time.Millisecond) // the handler ran before the refund
+	refund()
+	refund() // a second call must not mint an extra token
+
+	d, _ = lim.Charge("u")
+	require.True(t, d.Allowed)
+	require.Equal(t, 1, d.Remaining, "the refunded token was returned exactly once")
+	d, _ = lim.Charge("u")
+	require.True(t, d.Allowed)
+
+	d, refund = lim.Charge("u")
+	require.False(t, d.Allowed, "quota spent")
+	require.Positive(t, d.RetryAfter)
+	refund()
+	d, _ = lim.Charge("u")
+	require.False(t, d.Allowed, "refunding a denied charge gives nothing back")
+}
+
+func TestLimiter_ChargeDeniedDoesNotDrainTheBucket(t *testing.T) {
+	clock := NewFakeClock(time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC))
+	lim := NewLimiter(Config{Quota: 1, Window: time.Hour, Burst: 1, Clock: clock})
+	defer lim.Close()
+
+	d, _ := lim.Charge("k")
+	require.True(t, d.Allowed)
+	for i := 0; i < 5; i++ {
+		d, _ = lim.Charge("k")
+		require.False(t, d.Allowed)
+	}
+	clock.Advance(time.Hour)
+	d, _ = lim.Charge("k")
+	require.True(t, d.Allowed, "denied charges must not push the refill further out")
+}

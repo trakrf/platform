@@ -26,7 +26,8 @@ func newAbuseLimits(appEnv string) abuseLimits {
 	}
 	return abuseLimits{
 		auth: authhandler.AbuseLimits{
-			// Throwaway accounts from one address.
+			// Throwaway accounts from one address. Only accounts made count, so
+			// failed signups do not use up an office's shared allowance.
 			Signup: windowLimiter(10, 24*time.Hour, 10),
 			// Password guessing from one address. Room for an office behind one
 			// NAT signing in at the start of the day.
@@ -36,9 +37,11 @@ func newAbuseLimits(appEnv string) abuseLimits {
 				IdleTTL:       time.Hour,
 				SweepInterval: 10 * time.Minute,
 			}),
-			ForgotPassword: windowLimiter(5, time.Hour, 5),
-			ResetEmails:    windowLimiter(3, time.Hour, 3),
+			ForgotPassword:        windowLimiter(5, time.Hour, 5),
+			ResetEmailsPerCaller:  windowLimiter(3, time.Hour, 3),
+			ResetEmailsPerAddress: windowLimiter(10, time.Hour, 10),
 		},
+		// Orgs made per user; a taken name or bad request is not charged.
 		orgCreate: windowLimiter(3, 24*time.Hour, 3),
 	}
 }

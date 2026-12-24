@@ -134,7 +134,12 @@ func (l *Limiter) Allow(key string) Decision {
 	b := l.bucketFor(key)
 	b.lastSeen.Store(now.UnixNano())
 
-	allowed := b.lim.AllowN(now, 1)
+	return l.decide(b, now, b.lim.AllowN(now, 1))
+}
+
+// decide builds the Decision for a bucket after the token was (or was not)
+// taken at now.
+func (l *Limiter) decide(b *bucket, now time.Time, allowed bool) Decision {
 	tokens := b.lim.TokensAt(now)
 	if tokens < 0 {
 		tokens = 0
@@ -193,6 +198,32 @@ func (l *Limiter) Allow(key string) Decision {
 		d.RetryAfter = retry
 	}
 	return d
+}
+
+// Charge consumes one token like Allow and also returns a refund function.
+// Calling refund gives the token back, so a caller can charge only for
+// attempts that turn out to succeed. refund is a no-op when the request was
+// denied, and calling it more than once refunds once.
+func (l *Limiter) Charge(key string) (Decision, func()) {
+	now := l.cfg.Clock.Now()
+	b := l.bucketFor(key)
+	b.lastSeen.Store(now.UnixNano())
+
+	res := b.lim.ReserveN(now, 1)
+	if !res.OK() || res.DelayFrom(now) > 0 {
+		res.CancelAt(now)
+		return l.decide(b, now, false), func() {}
+	}
+	// x/time/rate only reverts a reservation cancelled at or before its own
+	// time, so cancel at now, not at refund time. Doing so rewinds the
+	// bucket's clock to now, which credits the refill for the time the
+	// handler ran a second time: tokens-per-second times the handler's
+	// latency, a few millionths of a token for a daily quota.
+	var once sync.Once
+	refund := func() {
+		once.Do(func() { res.CancelAt(now) })
+	}
+	return l.decide(b, now, true), refund
 }
 
 func (l *Limiter) bucketFor(key string) *bucket {

@@ -16,9 +16,10 @@ import (
 	"github.com/trakrf/platform/backend/internal/util/jwt"
 )
 
-// The cap sits in front of the handler. A body that fails validation (400)
-// keeps the test off the database and still shows the attempt was charged.
-func TestCreateLimit_CapsOrgCreationPerUser(t *testing.T) {
+// A failed attempt (here a 400, which keeps the test off the database) gets
+// its token back, so it never locks the user out. That a success is charged
+// is covered by the middleware's own tests.
+func TestCreateLimit_FailedAttemptsDoNotUseTheQuota(t *testing.T) {
 	t.Setenv("JWT_SECRET", "test-secret-create-limit")
 	lim := ratelimit.NewLimiter(ratelimit.Config{Quota: 2, Window: 24 * time.Hour, Burst: 2})
 	t.Cleanup(lim.Close)
@@ -43,8 +44,9 @@ func TestCreateLimit_CapsOrgCreationPerUser(t *testing.T) {
 		return w.Code
 	}
 
-	require.Equal(t, http.StatusBadRequest, create(7))
-	require.Equal(t, http.StatusBadRequest, create(7))
-	require.Equal(t, http.StatusTooManyRequests, create(7), "third attempt in a day is refused")
-	require.Equal(t, http.StatusBadRequest, create(8), "another user has their own cap")
+	for i := 0; i < 5; i++ {
+		require.Equalf(t, http.StatusBadRequest, create(7), "failed attempt %d is not charged", i+1)
+	}
+	d := lim.Allow("7")
+	require.Equal(t, 1, d.Remaining, "both tokens were still there before this probe")
 }

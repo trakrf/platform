@@ -133,3 +133,58 @@ func TestHumanWait(t *testing.T) {
 	require.Equal(t, "1 hour", humanWait(3600))
 	require.Equal(t, "3 hours", humanWait(8640))
 }
+
+func TestAbuseLimitOnSuccess_FailedAttemptsAreRefunded(t *testing.T) {
+	status := http.StatusConflict
+	h := AbuseLimitOnSuccess(newAbuseLimiter(t, 1), "org-create", ByClientIP)(
+		http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(status) }))
+
+	for i := 0; i < 5; i++ {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, signupFrom("203.0.113.7"))
+		require.Equalf(t, http.StatusConflict, w.Code, "failed attempt %d is not charged", i+1)
+	}
+
+	status = http.StatusCreated
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, signupFrom("203.0.113.7"))
+	require.Equal(t, http.StatusCreated, w.Code)
+
+	w = httptest.NewRecorder()
+	h.ServeHTTP(w, signupFrom("203.0.113.7"))
+	require.Equal(t, http.StatusTooManyRequests, w.Code, "the success used the quota")
+}
+
+func TestAbuseLimitOnSuccess_PanicIsRefunded(t *testing.T) {
+	lim := newAbuseLimiter(t, 1)
+	boom := AbuseLimitOnSuccess(lim, "signup", ByClientIP)(
+		http.HandlerFunc(func(http.ResponseWriter, *http.Request) { panic("boom") }))
+	require.Panics(t, func() { boom.ServeHTTP(httptest.NewRecorder(), signupFrom("203.0.113.7")) })
+
+	ok := AbuseLimitOnSuccess(lim, "signup", ByClientIP)(okHandler())
+	w := httptest.NewRecorder()
+	ok.ServeHTTP(w, signupFrom("203.0.113.7"))
+	require.Equal(t, http.StatusCreated, w.Code)
+}
+
+func TestAbuseLimit_FailedLoginsAreCharged(t *testing.T) {
+	h := AbuseLimit(newAbuseLimiter(t, 1), "login", ByClientIP)(
+		http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusUnauthorized) }))
+
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, signupFrom("203.0.113.7"))
+	require.Equal(t, http.StatusUnauthorized, w.Code)
+	w = httptest.NewRecorder()
+	h.ServeHTTP(w, signupFrom("203.0.113.7"))
+	require.Equal(t, http.StatusTooManyRequests, w.Code, "guessing passwords costs a token each time")
+}
+
+func TestByClientIP_IPv6IsKeyedPerSlash64(t *testing.T) {
+	a := ByClientIP(signupFrom("2001:db8:1:2::1"))
+	b := ByClientIP(signupFrom("2001:db8:1:2:ffff:ffff:ffff:ffff"))
+	c := ByClientIP(signupFrom("2001:db8:1:3::1"))
+	require.Equal(t, "2001:db8:1:2::/64", a)
+	require.Equal(t, a, b, "addresses in one /64 share a bucket")
+	require.NotEqual(t, a, c)
+	require.Equal(t, "203.0.113.7", ByClientIP(signupFrom("203.0.113.7")), "IPv4 stays per address")
+}

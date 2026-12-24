@@ -505,7 +505,7 @@ func (handler *Handler) Logout(w http.ResponseWriter, r *http.Request) {
 
 func (handler *Handler) RegisterRoutes(r chi.Router, jwtMiddleware func(http.Handler) http.Handler) {
 	ip := middleware.ByClientIP
-	r.With(middleware.AbuseLimit(handler.limits.Signup, "signup", ip)).Post("/api/v1/auth/signup", handler.Signup)
+	r.With(middleware.AbuseLimitOnSuccess(handler.limits.Signup, "signup", ip)).Post("/api/v1/auth/signup", handler.Signup)
 	r.With(middleware.AbuseLimit(handler.limits.Login, "login", ip)).Post("/api/v1/auth/login", handler.Login)
 	r.Post("/api/v1/auth/refresh", handler.Refresh)
 	r.Post("/api/v1/auth/logout", handler.Logout)
