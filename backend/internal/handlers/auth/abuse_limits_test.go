@@ -160,3 +160,24 @@ func TestAbuseLimits_InvitedSignupsAreNotCharged(t *testing.T) {
 	w := post(t, r, "/api/v1/auth/signup", invited, "198.51.100.1")
 	require.Equal(t, http.StatusBadRequest, w.Code)
 }
+
+func TestAbuseLimits_EverySignupAttemptIsCharged(t *testing.T) {
+	svc := &stubAuthService{signupErr: errors.New("email already exists")}
+	h := newTestHandler(svc).WithAbuseLimits(AbuseLimits{
+		Signup:         hourLimiter(t, 10),
+		SignupAttempts: hourLimiter(t, 3),
+	})
+	r := chi.NewRouter()
+	h.RegisterRoutes(r, passthrough)
+
+	invited := `{"email":"new@example.com","password":"Sup3r-secret-pw","invitation_token":"made-up"}`
+	require.Equal(t, http.StatusConflict, post(t, r, "/api/v1/auth/signup", signupBody, "198.51.100.1").Code)
+	require.Equal(t, http.StatusConflict, post(t, r, "/api/v1/auth/signup", signupBody, "198.51.100.1").Code)
+	require.NotEqual(t, http.StatusTooManyRequests, post(t, r, "/api/v1/auth/signup", invited, "198.51.100.1").Code)
+
+	w := post(t, r, "/api/v1/auth/signup", signupBody, "198.51.100.1")
+	require.Equal(t, http.StatusTooManyRequests, w.Code, "failed and invited attempts all count toward the attempt limit")
+	w = post(t, r, "/api/v1/auth/signup", invited, "198.51.100.1")
+	require.Equal(t, http.StatusTooManyRequests, w.Code, "a made-up token does not get around it")
+	require.NotEqual(t, http.StatusTooManyRequests, post(t, r, "/api/v1/auth/signup", signupBody, "198.51.100.2").Code)
+}

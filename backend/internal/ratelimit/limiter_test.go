@@ -1,6 +1,8 @@
 package ratelimit
 
 import (
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -312,4 +314,60 @@ func TestLimiter_ChargeDeniedDoesNotDrainTheBucket(t *testing.T) {
 	clock.Advance(time.Hour)
 	d, _ = lim.Charge("k")
 	require.True(t, d.Allowed, "denied charges must not push the refill further out")
+}
+
+// A charge denied while another is in flight must not eat the in-flight
+// one's refund: a double-click on the last attempt, where the first request
+// then fails, would otherwise lock the user out for hours.
+func TestLimiter_DeniedChargeDoesNotSpoilAnInFlightRefund(t *testing.T) {
+	clock := NewFakeClock(time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC))
+	lim := NewLimiter(Config{Quota: 3, Window: 24 * time.Hour, Burst: 3, Clock: clock})
+	defer lim.Close()
+
+	for i := 0; i < 2; i++ {
+		d, _ := lim.Charge("u")
+		require.True(t, d.Allowed)
+	}
+	last, refund := lim.Charge("u")
+	require.True(t, last.Allowed, "the last token")
+
+	clock.Advance(50 * time.Millisecond)
+	d, _ := lim.Charge("u")
+	require.False(t, d.Allowed, "the double-click is refused")
+
+	clock.Advance(50 * time.Millisecond)
+	refund() // the first request failed
+
+	d, _ = lim.Charge("u")
+	require.True(t, d.Allowed, "the refunded token is there for the retry")
+}
+
+// Concurrent denials on an empty bucket must leave it empty, not in debt.
+func TestLimiter_ConcurrentDenialsDoNotBuildDebt(t *testing.T) {
+	clock := NewFakeClock(time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC))
+	lim := NewLimiter(Config{Quota: 3, Window: 24 * time.Hour, Burst: 3, Clock: clock})
+	defer lim.Close()
+
+	for i := 0; i < 3; i++ {
+		d, _ := lim.Charge("ip")
+		require.True(t, d.Allowed)
+	}
+
+	var wg sync.WaitGroup
+	var allowed atomic.Int64
+	for i := 0; i < 2000; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if d, _ := lim.Charge("ip"); d.Allowed {
+				allowed.Add(1)
+			}
+		}()
+	}
+	wg.Wait()
+	require.Zero(t, allowed.Load())
+
+	clock.Advance(8 * time.Hour) // one token's refill at 3 per 24h
+	d, _ := lim.Charge("ip")
+	require.True(t, d.Allowed, "one refill period after the burst, a token is back")
 }

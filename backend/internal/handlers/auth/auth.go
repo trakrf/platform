@@ -513,9 +513,10 @@ func (handler *Handler) Logout(w http.ResponseWriter, r *http.Request) {
 
 func (handler *Handler) RegisterRoutes(r chi.Router, jwtMiddleware func(http.Handler) http.Handler) {
 	ip := middleware.ByClientIP
-	// Signup charges its limit inside the handler (chargeSignup): whether a
-	// request counts depends on the body.
-	r.Post("/api/v1/auth/signup", handler.Signup)
+	// Every attempt is charged here; the daily quota of accounts made is
+	// charged inside the handler (chargeSignup), because whether a request
+	// counts depends on the body.
+	r.With(middleware.AbuseLimit(handler.limits.SignupAttempts, "signup-attempts", ip)).Post("/api/v1/auth/signup", handler.Signup)
 	r.With(middleware.AbuseLimit(handler.limits.Login, "login", ip)).Post("/api/v1/auth/login", handler.Login)
 	r.Post("/api/v1/auth/refresh", handler.Refresh)
 	r.Post("/api/v1/auth/logout", handler.Logout)

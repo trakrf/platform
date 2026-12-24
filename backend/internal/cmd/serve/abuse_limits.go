@@ -29,14 +29,13 @@ func newAbuseLimits(appEnv string) abuseLimits {
 			// Throwaway accounts from one address. Only accounts made count, so
 			// failed signups do not use up an office's shared allowance.
 			Signup: windowLimiter(10, 24*time.Hour, 10),
+			// Every signup attempt, failed or invited included: each one runs
+			// a bcrypt hash, and a 409 confirms an address has an account.
+			// Same shape as login, so an office onboarding invited people fits.
+			SignupAttempts: perMinuteLimiter(10, 20),
 			// Password guessing from one address. Room for an office behind one
 			// NAT signing in at the start of the day.
-			Login: ratelimit.NewLimiter(ratelimit.Config{
-				RatePerMinute: 10,
-				Burst:         20,
-				IdleTTL:       time.Hour,
-				SweepInterval: 10 * time.Minute,
-			}),
+			Login:                 perMinuteLimiter(10, 20),
 			ForgotPassword:        windowLimiter(5, time.Hour, 5),
 			ResetEmailsPerCaller:  windowLimiter(3, time.Hour, 3),
 			ResetEmailsPerAddress: windowLimiter(10, time.Hour, 10),
@@ -54,6 +53,16 @@ func windowLimiter(quota int, window time.Duration, burst int) *ratelimit.Limite
 		Window:        window,
 		Burst:         burst,
 		IdleTTL:       window,
+		SweepInterval: 10 * time.Minute,
+	})
+}
+
+// perMinuteLimiter allows burst at once, then perMinute a minute.
+func perMinuteLimiter(perMinute, burst int) *ratelimit.Limiter {
+	return ratelimit.NewLimiter(ratelimit.Config{
+		RatePerMinute: perMinute,
+		Burst:         burst,
+		IdleTTL:       time.Hour,
 		SweepInterval: 10 * time.Minute,
 	})
 }

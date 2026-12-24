@@ -61,6 +61,10 @@ func DefaultConfig() Config {
 }
 
 type bucket struct {
+	// mu makes Charge's check-then-reserve atomic. A denied Charge never
+	// reserves, so it can neither push the bucket into debt nor move the
+	// limiter's last event forward past an in-flight charge's refund.
+	mu       sync.Mutex
 	lim      *rate.Limiter
 	lastSeen atomic.Int64 // unix nanos
 }
@@ -134,6 +138,8 @@ func (l *Limiter) Allow(key string) Decision {
 	b := l.bucketFor(key)
 	b.lastSeen.Store(now.UnixNano())
 
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	return l.decide(b, now, b.lim.AllowN(now, 1))
 }
 
@@ -209,11 +215,15 @@ func (l *Limiter) Charge(key string) (Decision, func()) {
 	b := l.bucketFor(key)
 	b.lastSeen.Store(now.UnixNano())
 
-	res := b.lim.ReserveN(now, 1)
-	if !res.OK() || res.DelayFrom(now) > 0 {
-		res.CancelAt(now)
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.lim.TokensAt(now) < 1 {
 		return l.decide(b, now, false), func() {}
 	}
+	// At least one token is there and nothing else can take it under mu,
+	// so this reservation is immediate.
+	res := b.lim.ReserveN(now, 1)
+
 	// x/time/rate only reverts a reservation cancelled at or before its own
 	// time, so cancel at now, not at refund time. Doing so rewinds the
 	// bucket's clock to now, which credits the refill for the time the
@@ -221,7 +231,11 @@ func (l *Limiter) Charge(key string) (Decision, func()) {
 	// latency, a few millionths of a token for a daily quota.
 	var once sync.Once
 	refund := func() {
-		once.Do(func() { res.CancelAt(now) })
+		once.Do(func() {
+			b.mu.Lock()
+			defer b.mu.Unlock()
+			res.CancelAt(now)
+		})
 	}
 	return l.decide(b, now, true), refund
 }

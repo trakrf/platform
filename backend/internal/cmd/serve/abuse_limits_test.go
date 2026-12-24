@@ -17,6 +17,7 @@ func TestNewAbuseLimits(t *testing.T) {
 	for _, env := range []string{"prod", "production", "staging-typo"} {
 		l := newAbuseLimits(env)
 		require.NotNilf(t, l.auth.Signup, "APP_ENV=%q", env)
+		require.NotNil(t, l.auth.SignupAttempts)
 		require.NotNil(t, l.auth.Login)
 		require.NotNil(t, l.auth.ForgotPassword)
 		require.NotNil(t, l.auth.ResetEmailsPerCaller)

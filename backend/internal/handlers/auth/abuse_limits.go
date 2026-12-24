@@ -17,7 +17,12 @@ type AbuseLimits struct {
 	// signup with an invitation token is never charged: an org admin invited
 	// that person into an existing org, and only a valid token makes an
 	// account, so a made-up token buys nothing.
-	Signup         *ratelimit.Limiter
+	Signup *ratelimit.Limiter
+	// SignupAttempts is per client IP and charges every signup attempt,
+	// invited or not, refunded never. It bounds what failures cost: each one
+	// still runs a bcrypt hash, and a 409 for a taken email tells the caller
+	// the address has an account.
+	SignupAttempts *ratelimit.Limiter
 	Login          *ratelimit.Limiter // per client IP, every attempt
 	ForgotPassword *ratelimit.Limiter // per client IP, every attempt
 	// Reset emails are capped twice. ResetEmailsPerCaller is per address and
