@@ -1,7 +1,7 @@
 # ADR 0029 — MQTT traffic is partitioned by org at the broker
 
 Date: 2026-12-17
-Status: Proposed
+Status: Accepted
 Tracking: TRA-857, TRA-1392
 
 ## Context
