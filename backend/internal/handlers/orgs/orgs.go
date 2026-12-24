@@ -12,6 +12,7 @@ import (
 	"github.com/trakrf/platform/backend/internal/middleware"
 	modelerrors "github.com/trakrf/platform/backend/internal/models/errors"
 	"github.com/trakrf/platform/backend/internal/models/organization"
+	"github.com/trakrf/platform/backend/internal/ratelimit"
 	orgsservice "github.com/trakrf/platform/backend/internal/services/orgs"
 	"github.com/trakrf/platform/backend/internal/storage"
 	"github.com/trakrf/platform/backend/internal/util/httputil"
@@ -35,6 +36,8 @@ type Handler struct {
 	service *orgsservice.Service
 	minter  tokenMinter
 	waiting waitingAlerts
+	// createLimit caps POST /api/v1/orgs per user; nil means no cap.
+	createLimit *ratelimit.Limiter
 }
 
 // NewHandler constructs an orgs HTTP handler. minter is used by SetCurrentOrg
@@ -42,6 +45,14 @@ type Handler struct {
 // may be nil for test fixtures that do not exercise SetCurrentOrg.
 func NewHandler(storage *storage.Storage, service *orgsservice.Service, minter tokenMinter) *Handler {
 	return &Handler{storage: storage, service: service, minter: minter}
+}
+
+// WithCreateLimit caps how many orgs one user can create. Only a creation is
+// charged (a taken name or a bad request is not), and deleting an org does not
+// give the slot back: the cap counts creations, not orgs held.
+func (h *Handler) WithCreateLimit(lim *ratelimit.Limiter) *Handler {
+	h.createLimit = lim
+	return h
 }
 
 // @Summary List organizations the authenticated user belongs to
@@ -86,6 +97,7 @@ func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 // @Failure 409 {object} modelerrors.ErrorResponse "Identifier already taken"
 // @Failure 415 {object} modelerrors.ErrorResponse "unsupported_media_type"
 // @Failure 500 {object} modelerrors.ErrorResponse
+// @Failure 429 {object} modelerrors.ErrorResponse "rate_limited"
 // @Security SessionAuth
 // @Router /api/v1/orgs [post]
 // Create creates a new team organization with the creator as admin.
@@ -303,7 +315,7 @@ func (h *Handler) RegisterRoutes(r chi.Router, store middleware.OrgRoleStore, ca
 
 	// Public routes (any authenticated user)
 	r.Get("/api/v1/orgs", h.List)
-	r.Post("/api/v1/orgs", h.Create)
+	r.With(middleware.AbuseLimitOnSuccess(h.createLimit, "org-create", middleware.BySessionUser)).Post("/api/v1/orgs", h.Create)
 
 	// Superadmin-only cross-org surfaces (TRA-949). Gated strictly on
 	// is_superadmin — these bypass the member-of-org scope so an operator can

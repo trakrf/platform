@@ -177,10 +177,7 @@ export const useAuthStore = create<AuthState>()(
             });
 
             // Set Sentry user context
-            Sentry.setUser({
-              id: String(user.id),
-              email: user.email,
-            });
+            Sentry.setUser({ id: String(user.id) });
 
             // Fetch profile to populate org data after login
             const session = sessionNumber;
@@ -252,10 +249,7 @@ export const useAuthStore = create<AuthState>()(
             });
 
             // Set Sentry user context
-            Sentry.setUser({
-              id: String(user.id),
-              email: user.email,
-            });
+            Sentry.setUser({ id: String(user.id) });
 
             // Fetch profile to populate org data after signup
             const session = sessionNumber;
@@ -433,10 +427,7 @@ export const useAuthStore = create<AuthState>()(
 
             // Restore Sentry user context from persisted state
             if (state.user) {
-              Sentry.setUser({
-                id: String(state.user.id),
-                email: state.user.email,
-              });
+              Sentry.setUser({ id: String(state.user.id) });
             }
           } catch (error) {
             // An unreadable access token is no more use than an expired one.

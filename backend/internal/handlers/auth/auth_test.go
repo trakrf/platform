@@ -24,6 +24,8 @@ type stubAuthService struct {
 	loginErr     error
 
 	changePasswordErr error
+
+	forgotCalls []string
 }
 
 func (s *stubAuthService) ChangePassword(_ context.Context, _ int, _ authmodels.ChangePasswordRequest, _ func(string, string) error, _ func(string) (string, error)) error {
@@ -46,7 +48,8 @@ func (s *stubAuthService) Logout(_ context.Context, _ string) error {
 	return nil
 }
 
-func (s *stubAuthService) ForgotPassword(_ context.Context, _, _ string) error {
+func (s *stubAuthService) ForgotPassword(_ context.Context, emailAddr, _ string) error {
+	s.forgotCalls = append(s.forgotCalls, emailAddr)
 	return nil
 }
 

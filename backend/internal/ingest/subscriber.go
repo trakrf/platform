@@ -14,6 +14,7 @@ import (
 	"github.com/trakrf/platform/backend/internal/actor"
 	"github.com/trakrf/platform/backend/internal/arbitration"
 	"github.com/trakrf/platform/backend/internal/detection"
+	"github.com/trakrf/platform/backend/internal/errtrack"
 	"github.com/trakrf/platform/backend/internal/models/scanread"
 	"github.com/trakrf/platform/backend/internal/presence"
 	"github.com/trakrf/platform/backend/internal/services/topicroute"
@@ -227,6 +228,7 @@ func (s *Subscriber) recoverMessage(topic string) {
 	if r := recover(); r != nil {
 		s.log.Error().Interface("panic", r).Str("topic", topic).Msg("recovered from panic in handler")
 		metricMessages.WithLabelValues("panic").Inc()
+		errtrack.CapturePanic(context.Background(), "ingest.message", r, map[string]string{"topic": topic})
 	}
 }
 

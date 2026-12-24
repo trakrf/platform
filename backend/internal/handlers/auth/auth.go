@@ -17,6 +17,7 @@ import (
 	"github.com/trakrf/platform/backend/internal/models/organization"
 	authservice "github.com/trakrf/platform/backend/internal/services/auth"
 	"github.com/trakrf/platform/backend/internal/storage"
+	"github.com/trakrf/platform/backend/internal/util/clientip"
 	"github.com/trakrf/platform/backend/internal/util/httputil"
 	"github.com/trakrf/platform/backend/internal/util/jwt"
 	"github.com/trakrf/platform/backend/internal/util/password"
@@ -49,6 +50,7 @@ var _ authServicer = (*authservice.Service)(nil)
 
 type Handler struct {
 	service authServicer
+	limits  AbuseLimits
 	store   *storage.Storage
 }
 
@@ -68,6 +70,7 @@ func NewHandler(service *authservice.Service, store *storage.Storage) *Handler {
 // @Failure 409 {object} errors.ErrorResponse "Email already exists"
 // @Failure 415 {object} errors.ErrorResponse "unsupported_media_type"
 // @Failure 500 {object} errors.ErrorResponse "Internal server error"
+// @Failure 429 {object} errors.ErrorResponse "rate_limited"
 // @Router /api/v1/auth/signup [post]
 func (handler *Handler) Signup(w http.ResponseWriter, r *http.Request) {
 	var request auth.SignupRequest
@@ -81,7 +84,14 @@ func (handler *Handler) Signup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	response, err := handler.service.Signup(r.Context(), request, r.UserAgent(), clientIP(r), password.Hash, jwt.Generate)
+	done, ok := handler.chargeSignup(w, r, request)
+	if !ok {
+		return
+	}
+	created := false
+	defer func() { done(created) }()
+
+	response, err := handler.service.Signup(r.Context(), request, r.UserAgent(), clientip.FromRequest(r), password.Hash, jwt.Generate)
 	if err != nil {
 		errMsg := err.Error()
 		// TRA-970: self-service signup blocked on a non-prod site → 403 go-to-prod.
@@ -139,6 +149,7 @@ func (handler *Handler) Signup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	created = true
 	httputil.WriteJSON(w, http.StatusCreated, map[string]any{"data": response})
 }
 
@@ -153,6 +164,7 @@ func (handler *Handler) Signup(w http.ResponseWriter, r *http.Request) {
 // @Failure 401 {object} errors.ErrorResponse "Invalid credentials"
 // @Failure 415 {object} errors.ErrorResponse "unsupported_media_type"
 // @Failure 500 {object} errors.ErrorResponse "Internal server error"
+// @Failure 429 {object} errors.ErrorResponse "rate_limited"
 // @Router /api/v1/auth/login [post]
 func (handler *Handler) Login(w http.ResponseWriter, r *http.Request) {
 	var request auth.LoginRequest
@@ -166,7 +178,7 @@ func (handler *Handler) Login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	response, err := handler.service.Login(r.Context(), request, r.UserAgent(), clientIP(r), password.Compare, jwt.Generate)
+	response, err := handler.service.Login(r.Context(), request, r.UserAgent(), clientip.FromRequest(r), password.Compare, jwt.Generate)
 	if err != nil {
 		if strings.Contains(err.Error(), "invalid email or password") {
 			httputil.Respond401(w, r, "Invalid email or password", middleware.GetRequestID(r.Context()))
@@ -190,6 +202,7 @@ func (handler *Handler) Login(w http.ResponseWriter, r *http.Request) {
 // @Success 200 {object} auth.MessageResponse "Success message (always returns 200)"
 // @Failure 400 {object} errors.ErrorResponse "Validation error"
 // @Failure 415 {object} errors.ErrorResponse "unsupported_media_type"
+// @Failure 429 {object} errors.ErrorResponse "rate_limited"
 // @Router /api/v1/auth/forgot-password [post]
 func (handler *Handler) ForgotPassword(w http.ResponseWriter, r *http.Request) {
 	var request auth.ForgotPasswordRequest
@@ -208,7 +221,9 @@ func (handler *Handler) ForgotPassword(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// ForgotPassword always returns nil to avoid leaking account existence
-	_ = handler.service.ForgotPassword(r.Context(), request.Email, request.ResetURL)
+	if handler.resetEmailAllowed(r, request.Email) {
+		_ = handler.service.ForgotPassword(r.Context(), request.Email, request.ResetURL)
+	}
 
 	// Always return success to avoid leaking whether email exists
 	httputil.WriteJSON(w, http.StatusOK, auth.MessageResponse{
@@ -451,7 +466,7 @@ func (handler *Handler) Refresh(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	response, err := handler.service.Refresh(r.Context(), request.RefreshToken, r.UserAgent(), clientIP(r), jwt.Generate)
+	response, err := handler.service.Refresh(r.Context(), request.RefreshToken, r.UserAgent(), clientip.FromRequest(r), jwt.Generate)
 	if err != nil {
 		// Treat every failure path as opaque to the caller — replay, expiry,
 		// revocation, and unknown all collapse to 401. The chain-revoke
@@ -496,35 +511,17 @@ func (handler *Handler) Logout(w http.ResponseWriter, r *http.Request) {
 	httputil.WriteJSON(w, http.StatusOK, auth.MessageResponse{Message: "Logged out"})
 }
 
-// clientIP returns the originating client IP for a request. Prefers
-// X-Forwarded-For (first hop) when the request arrived through a proxy,
-// otherwise falls back to RemoteAddr stripped of its port.
-func clientIP(r *http.Request) string {
-	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-		// XFF is "client, proxy1, proxy2" — first is the originator.
-		for i, c := range xff {
-			if c == ',' {
-				return strings.TrimSpace(xff[:i])
-			}
-		}
-		return strings.TrimSpace(xff)
-	}
-	addr := r.RemoteAddr
-	for i := len(addr) - 1; i >= 0; i-- {
-		if addr[i] == ':' {
-			return addr[:i]
-		}
-	}
-	return addr
-}
-
 func (handler *Handler) RegisterRoutes(r chi.Router, jwtMiddleware func(http.Handler) http.Handler) {
-	r.Post("/api/v1/auth/signup", handler.Signup)
-	r.Post("/api/v1/auth/login", handler.Login)
+	ip := middleware.ByClientIP
+	// Every attempt is charged here; the daily quota of accounts made is
+	// charged inside the handler (chargeSignup), because whether a request
+	// counts depends on the body.
+	r.With(middleware.AbuseLimit(handler.limits.SignupAttempts, "signup-attempts", ip)).Post("/api/v1/auth/signup", handler.Signup)
+	r.With(middleware.AbuseLimit(handler.limits.Login, "login", ip)).Post("/api/v1/auth/login", handler.Login)
 	r.Post("/api/v1/auth/refresh", handler.Refresh)
 	r.Post("/api/v1/auth/logout", handler.Logout)
 	r.Post("/api/v1/oauth/token", handler.Token)
-	r.Post("/api/v1/auth/forgot-password", handler.ForgotPassword)
+	r.With(middleware.AbuseLimit(handler.limits.ForgotPassword, "forgot-password", ip)).Post("/api/v1/auth/forgot-password", handler.ForgotPassword)
 	r.Post("/api/v1/auth/reset-password", handler.ResetPassword)
 	r.Get("/api/v1/auth/invitation-info", handler.GetInvitationInfo)
 
