@@ -368,10 +368,12 @@ func Run(ctx context.Context, info buildinfo.Info, frontendFS fs.FS) error {
 	orgsSvc := orgsservice.NewService(store.Pool().(*pgxpool.Pool), store, emailClient)
 	log.Info().Msg("Services initialized")
 
-	authHandler := authhandler.NewHandler(authSvc, store)
+	limits := newAbuseLimits(os.Getenv("APP_ENV"))
+	authHandler := authhandler.NewHandler(authSvc, store).WithAbuseLimits(limits.auth)
 	// The delivery runtime's client cancels the jobs of alerts a superadmin stops.
 	orgsHandler := orgshandler.NewHandler(store, orgsSvc, authSvc).
-		WithWaitingAlerts(outbox.NewWaitingDeliveries(store, deliveryRuntime.Client))
+		WithWaitingAlerts(outbox.NewWaitingDeliveries(store, deliveryRuntime.Client)).
+		WithCreateLimit(limits.orgCreate)
 	usersHandler := usershandler.NewHandler(store)
 	assetsHandler := assetshandler.NewHandler(store)
 	locationsHandler := locationshandler.NewHandler(store)

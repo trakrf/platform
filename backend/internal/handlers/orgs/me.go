@@ -16,6 +16,7 @@ import (
 	"github.com/trakrf/platform/backend/internal/models/organization"
 	"github.com/trakrf/platform/backend/internal/models/user"
 	"github.com/trakrf/platform/backend/internal/storage"
+	"github.com/trakrf/platform/backend/internal/util/clientip"
 	"github.com/trakrf/platform/backend/internal/util/emailcheck"
 	"github.com/trakrf/platform/backend/internal/util/httputil"
 	"github.com/trakrf/platform/backend/internal/util/jwt"
@@ -128,7 +129,7 @@ func (h *Handler) SetCurrentOrg(w http.ResponseWriter, r *http.Request) {
 	// not worth the round-trip. The new pair supersedes for new requests.
 	accessToken, refreshToken, expiresIn, err := h.minter.MintTokenPair(
 		r.Context(), claims.UserID, claims.Email, &request.OrgID,
-		r.UserAgent(), clientIP(r), jwt.Generate,
+		r.UserAgent(), clientip.FromRequest(r), jwt.Generate,
 	)
 	if err != nil {
 		httputil.WriteJSONError(w, r, http.StatusInternalServerError, modelerrors.ErrInternal,
@@ -271,26 +272,6 @@ func (h *Handler) UpdateMe(w http.ResponseWriter, r *http.Request) {
 	}
 
 	httputil.WriteJSON(w, http.StatusOK, map[string]any{"data": profile})
-}
-
-// clientIP returns the originating client IP for a request, preferring
-// X-Forwarded-For when proxied.
-func clientIP(r *http.Request) string {
-	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-		for i, c := range xff {
-			if c == ',' {
-				return xff[:i]
-			}
-		}
-		return xff
-	}
-	addr := r.RemoteAddr
-	for i := len(addr) - 1; i >= 0; i-- {
-		if addr[i] == ':' {
-			return addr[:i]
-		}
-	}
-	return addr
 }
 
 // RegisterMeRoutes registers /users/me endpoints.
