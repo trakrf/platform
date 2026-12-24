@@ -137,3 +137,26 @@ func TestAbuseLimits_ZeroValueLimitsNothing(t *testing.T) {
 	}
 	require.Len(t, svc.forgotCalls, 30)
 }
+
+func TestAbuseLimits_InvitedSignupsAreNotCharged(t *testing.T) {
+	svc := &stubAuthService{signupResult: &authmodels.AuthResponse{}}
+	h := newTestHandler(svc).WithAbuseLimits(AbuseLimits{Signup: hourLimiter(t, 1)})
+	r := chi.NewRouter()
+	h.RegisterRoutes(r, passthrough)
+
+	invited := `{"email":"new@example.com","password":"Sup3r-secret-pw","invitation_token":"tok"}`
+	for i := 0; i < 12; i++ {
+		w := post(t, r, "/api/v1/auth/signup", invited, "198.51.100.1")
+		require.Equalf(t, http.StatusCreated, w.Code, "invited signup %d from one office: %s", i+1, w.Body.String())
+	}
+
+	require.Equal(t, http.StatusCreated, post(t, r, "/api/v1/auth/signup", signupBody, "198.51.100.1").Code,
+		"invited signups left the self-service quota untouched")
+	require.Equal(t, http.StatusTooManyRequests, post(t, r, "/api/v1/auth/signup", signupBody, "198.51.100.1").Code)
+
+	// A made-up token is not a way around the limit: it skips the charge,
+	// but the service rejects it and no account is made.
+	svc.signupResult, svc.signupErr = nil, errors.New("invalid_token")
+	w := post(t, r, "/api/v1/auth/signup", invited, "198.51.100.1")
+	require.Equal(t, http.StatusBadRequest, w.Code)
+}

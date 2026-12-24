@@ -84,6 +84,13 @@ func (handler *Handler) Signup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	done, ok := handler.chargeSignup(w, r, request)
+	if !ok {
+		return
+	}
+	created := false
+	defer func() { done(created) }()
+
 	response, err := handler.service.Signup(r.Context(), request, r.UserAgent(), clientip.FromRequest(r), password.Hash, jwt.Generate)
 	if err != nil {
 		errMsg := err.Error()
@@ -142,6 +149,7 @@ func (handler *Handler) Signup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	created = true
 	httputil.WriteJSON(w, http.StatusCreated, map[string]any{"data": response})
 }
 
@@ -505,7 +513,9 @@ func (handler *Handler) Logout(w http.ResponseWriter, r *http.Request) {
 
 func (handler *Handler) RegisterRoutes(r chi.Router, jwtMiddleware func(http.Handler) http.Handler) {
 	ip := middleware.ByClientIP
-	r.With(middleware.AbuseLimitOnSuccess(handler.limits.Signup, "signup", ip)).Post("/api/v1/auth/signup", handler.Signup)
+	// Signup charges its limit inside the handler (chargeSignup): whether a
+	// request counts depends on the body.
+	r.Post("/api/v1/auth/signup", handler.Signup)
 	r.With(middleware.AbuseLimit(handler.limits.Login, "login", ip)).Post("/api/v1/auth/login", handler.Login)
 	r.Post("/api/v1/auth/refresh", handler.Refresh)
 	r.Post("/api/v1/auth/logout", handler.Logout)

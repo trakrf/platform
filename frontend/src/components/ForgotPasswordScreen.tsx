@@ -1,6 +1,18 @@
 import { useState, useEffect, useRef } from 'react';
 import { authApi } from '@/lib/api/auth';
 
+const RATE_LIMITED_FALLBACK = 'Too many attempts. Please try again later.';
+
+// rateLimitDetail returns the message to show for a 429, or null for any
+// other error.
+function rateLimitDetail(err: unknown): string | null {
+  const response = (err as { response?: { status?: number; data?: { error?: { detail?: unknown } } } } | null)
+    ?.response;
+  if (response?.status !== 429) return null;
+  const detail = response.data?.error?.detail;
+  return typeof detail === 'string' && detail.trim() ? detail : RATE_LIMITED_FALLBACK;
+}
+
 export default function ForgotPasswordScreen() {
   const [email, setEmail] = useState('');
   const [isLoading, setIsLoading] = useState(false);
@@ -32,8 +44,15 @@ export default function ForgotPasswordScreen() {
     try {
       await authApi.forgotPassword(email);
       setIsSubmitted(true);
-    } catch {
-      // Always show success to avoid leaking account existence
+    } catch (err: unknown) {
+      // A 429 is the per-IP limit, which says nothing about whether the
+      // account exists, so show it: "Check your email" would be untrue.
+      const rateLimited = rateLimitDetail(err);
+      if (rateLimited) {
+        setErrors({ general: rateLimited });
+        return;
+      }
+      // Always show success otherwise, to avoid leaking account existence
       setIsSubmitted(true);
     } finally {
       setIsLoading(false);

@@ -72,17 +72,8 @@ func abuseLimit(lim *ratelimit.Limiter, name string, key LimitKey, refundFailure
 				next.ServeHTTP(w, r)
 				return
 			}
-			d, refund := lim.Charge(k)
-			writeRateLimitHeaders(w, d)
-			if !d.Allowed {
-				logger.Get().Warn().
-					Str("request_id", GetRequestID(r.Context())).
-					Str("limit", name).
-					Str("key", k).
-					Str("path", r.URL.Path).
-					Msg("abuse limit exceeded")
-				retrySec := retryAfterSeconds(d)
-				writeRateLimitedDetail(w, r, retrySec, "Too many attempts. Try again in "+humanWait(retrySec)+".")
+			refund, ok := ChargeAbuseLimit(w, r, lim, name, k)
+			if !ok {
 				return
 			}
 			if !refundFailures {
@@ -104,6 +95,28 @@ func abuseLimit(lim *ratelimit.Limiter, name string, key LimitKey, refundFailure
 			succeeded = status >= 200 && status < 300
 		})
 	}
+}
+
+// ChargeAbuseLimit charges key one token from lim and writes the bucket's
+// X-RateLimit-* headers. When the bucket is empty it writes the 429 and
+// returns false. refund gives the token back. For a handler that can only
+// tell after decoding the body whether a request should be charged; routes
+// that always charge use AbuseLimit or AbuseLimitOnSuccess instead.
+func ChargeAbuseLimit(w http.ResponseWriter, r *http.Request, lim *ratelimit.Limiter, name, key string) (refund func(), ok bool) {
+	d, refund := lim.Charge(key)
+	writeRateLimitHeaders(w, d)
+	if d.Allowed {
+		return refund, true
+	}
+	logger.Get().Warn().
+		Str("request_id", GetRequestID(r.Context())).
+		Str("limit", name).
+		Str("key", key).
+		Str("path", r.URL.Path).
+		Msg("abuse limit exceeded")
+	retrySec := retryAfterSeconds(d)
+	writeRateLimitedDetail(w, r, retrySec, "Too many attempts. Try again in "+humanWait(retrySec)+".")
+	return refund, false
 }
 
 // humanWait renders a wait for the person reading the error, rounded up so it

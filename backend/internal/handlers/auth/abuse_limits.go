@@ -6,13 +6,18 @@ import (
 
 	"github.com/trakrf/platform/backend/internal/logger"
 	"github.com/trakrf/platform/backend/internal/middleware"
+	"github.com/trakrf/platform/backend/internal/models/auth"
 	"github.com/trakrf/platform/backend/internal/ratelimit"
 )
 
 // AbuseLimits caps the unauthenticated auth routes. Any nil field leaves its
 // limit off.
 type AbuseLimits struct {
-	Signup         *ratelimit.Limiter // per client IP, charged per account made
+	// Signup is per client IP, charged per self-service account made. A
+	// signup with an invitation token is never charged: an org admin invited
+	// that person into an existing org, and only a valid token makes an
+	// account, so a made-up token buys nothing.
+	Signup         *ratelimit.Limiter
 	Login          *ratelimit.Limiter // per client IP, every attempt
 	ForgotPassword *ratelimit.Limiter // per client IP, every attempt
 	// Reset emails are capped twice. ResetEmailsPerCaller is per address and
@@ -29,6 +34,22 @@ type AbuseLimits struct {
 func (handler *Handler) WithAbuseLimits(l AbuseLimits) *Handler {
 	handler.limits = l
 	return handler
+}
+
+// chargeSignup applies the signup limit to a decoded request. ok is false
+// when the 429 has been written. The caller must call done with whether the
+// account was made; a failed self-service signup gets its token back.
+func (handler *Handler) chargeSignup(w http.ResponseWriter, r *http.Request, req auth.SignupRequest) (done func(created bool), ok bool) {
+	invited := req.InvitationToken != nil && *req.InvitationToken != ""
+	if handler.limits.Signup == nil || invited {
+		return func(bool) {}, true
+	}
+	refund, ok := middleware.ChargeAbuseLimit(w, r, handler.limits.Signup, "signup", middleware.ByClientIP(r))
+	return func(created bool) {
+		if !created {
+			refund()
+		}
+	}, ok
 }
 
 // resetEmailAllowed reports whether another reset email may go to addr for
