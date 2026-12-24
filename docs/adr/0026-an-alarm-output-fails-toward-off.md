@@ -30,7 +30,10 @@ reader. An off that only goes through `/API` fails exactly when it is needed.
    or after the default on-time (30 s) when it names none. **Nothing stays on
    past 60 s without a fresh ON**, whatever the cloud asks for. A longer request
    is cut, with a warning. The cloud keeps a wanted output on by re-sending ON.
-   (`readerrpc.GpoDefaultOn`, `readerrpc.GpoMaxOn`; `cs463/gpo.go` `onTime`)
+   A command that fails never cancels a pending release, and a release whose OFF
+   fails is retried until it lands.
+   (`readerrpc.GpoDefaultOn`, `readerrpc.GpoMaxOn`; `cs463/gpo.go` `onTime`,
+   `armRelease`)
 2. **The daemon puts every output in a safe state when it starts and when it
    stops.** Start clears whatever a crash, a `kill -9` or the previous version
    left on. Stop runs before anything else in shutdown, does not depend on the

@@ -81,6 +81,7 @@ ssh cs463-xxyyzz 'grep -a "writeGPIOOutputPortState" /opt/EmbeddedGlassFish/logs
   ```
 
 The daemon's journal shows the other half: each self-release (`gpo auto-off`),
+a failed one (`gpo auto-off failed`, retried every 5 s until the output is off),
 each start and stop sweep (`gpo safe state: port off`), and any on-time it cut
 (`gpo on-time above the hard cap; capped`):
 `journalctl -u mqtt-rpcd | grep gpo`.

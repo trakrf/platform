@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -22,6 +21,9 @@ const gpoReleaseTimeout = 8 * time.Second
 // gpoSafeStateTimeout bounds each port's /API off during the start and stop
 // sweeps. The sysfs write does not wait on it: it lands first.
 const gpoSafeStateTimeout = 2 * time.Second
+
+// gpoReleaseRetry is the wait before another try at a release whose OFF failed.
+const gpoReleaseRetry = 5 * time.Second
 
 // gpoPortCount is the CS463's GPO count (HD15 pins; see
 // docs/cs463-reader-references.md).
@@ -85,8 +87,10 @@ func (g sysfsGPO) Set(port int, on bool) error {
 }
 
 // portGPO holds one GPO port's pending-release state. At most one timer is
-// ever armed per port; mu serializes that port's on/off writes against its
-// own release callback (see GpoSet) so the two can never land out of order.
+// ever armed per port, and one is armed for as long as the output may be on:
+// only an OFF that landed clears it, and only an ON that succeeded replaces it.
+// mu serializes that port's on/off writes against its own release callback (see
+// GpoSet) so the two can never land out of order.
 // This is per-port BY DESIGN: same-port GpoSet calls (and their release)
 // must serialize — you never want two conflicting writes to one physical
 // output in flight at once — but DIFFERENT ports must not contend with each
@@ -94,6 +98,14 @@ func (g sysfsGPO) Set(port int, on bool) error {
 type portGPO struct {
 	mu    sync.Mutex
 	timer *time.Timer
+}
+
+// cancelRelease drops the pending release. The caller holds p.mu.
+func (p *portGPO) cancelRelease() {
+	if p.timer != nil {
+		p.timer.Stop()
+		p.timer = nil
+	}
 }
 
 // GpoSet drives a general purpose output. It deliberately takes NO reader
@@ -115,10 +127,15 @@ type portGPO struct {
 // through driveOff, which also writes the kernel GPIO line, so it lands even
 // while the vendor app is wedged.
 //
-// Every call for a port supersedes whatever that port was doing: any pending
-// release timer is stopped before the new command drives the port, and a fresh
-// timer (only for on&&pulseMs>0) replaces it. This mirrors Shelly's toggle_after
-// REPLACE semantics — two tags exiting within one auto_off window must not race
+// Every call that SUCCEEDS supersedes whatever that port was doing: an ON
+// replaces the pending release timer with its own, and an OFF clears it. A call
+// that FAILS leaves the pending release running, because the output may still be
+// on and that release is all that will turn it off. A failed ON with no release
+// pending arms one: a call that timed out here may still have moved the pin.
+// A release that comes due while a call is in flight waits for the port's lock,
+// then acts on how that call ended.
+//
+// This mirrors Shelly's toggle_after REPLACE semantics — two tags exiting within one auto_off window must not race
 // (see TRA-1028): the first pulse's timer must never cut the second, later
 // command short, AND a stale release that already started must never land its
 // OFF write after a superseding command's write (the identity check in the
@@ -133,39 +150,47 @@ type portGPO struct {
 // since two conflicting writes to the SAME physical output must never be in
 // flight at once.
 func (a *Adapter) GpoSet(ctx context.Context, port int, on bool, pulseMs int) error {
+	if port < 1 || port > gpoPortCount {
+		return fmt.Errorf("cs463: gpo port %d out of range [1, %d]", port, gpoPortCount)
+	}
 	p := a.gpoPort(port)
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
-	if p.timer != nil {
-		p.timer.Stop()
-		p.timer = nil
-	}
-
 	if !on {
-		return a.driveOff(ctx, port)
+		if err := a.driveOff(ctx, port); err != nil {
+			return err
+		}
+		p.cancelRelease()
+		return nil
 	}
 	if a.gpoClosed.Load() {
 		return fmt.Errorf("cs463: gpo port %d: daemon is stopping; outputs are held off", port)
 	}
 	onTime := a.onTime(port, pulseMs)
-	if err := a.ops.DirectIOOutput(ctx, port, true); err != nil {
-		return err
+	err := a.ops.DirectIOOutput(ctx, port, true)
+	if err == nil || p.timer == nil {
+		a.armRelease(p, port, onTime)
 	}
-	pulseMs = int(onTime / time.Millisecond)
+	return err
+}
 
-	// Arm the fresh release timer and publish it to p.timer BEFORE releasing
-	// the lock. This is deliberate, not incidental: time.AfterFunc's callback
-	// runs on its own goroutine and could in principle fire the instant the
+// armRelease replaces the port's pending release with one due after d. The
+// caller holds p.mu. A release whose OFF fails re-arms itself every
+// gpoReleaseRetry until an OFF lands or a later command supersedes it.
+func (a *Adapter) armRelease(p *portGPO, port int, d time.Duration) {
+	p.cancelRelease()
+
+	// Publish the fresh timer to p.timer BEFORE releasing the lock. This is
+	// deliberate, not incidental: time.AfterFunc's callback runs on its own goroutine and could in principle fire the instant the
 	// timer is created (e.g. a very short pulse under scheduler pressure). By
 	// holding p.mu across both the timer's creation and the `timer` closure
-	// variable's assignment (this whole function holds it, via the defer
-	// above), and having the callback's FIRST action be to take the same
-	// lock, the mutex's Unlock-before-Lock ordering guarantees the callback
+	// variable's assignment (the caller holds it), and having the
+	// callback's FIRST action be to take the same lock, the mutex's Unlock-before-Lock ordering guarantees the callback
 	// can never observe `timer` (or p.timer) in a partially-written state —
 	// it simply blocks until this critical section finishes.
 	var timer *time.Timer
-	timer = a.afterFunc(onTime, func() {
+	timer = a.afterFunc(d, func() {
 		p.mu.Lock()
 		defer p.mu.Unlock()
 		// Identity check BEFORE the OFF write, under the SAME lock a
@@ -189,13 +214,14 @@ func (a *Adapter) GpoSet(ctx context.Context, port int, on bool, pulseMs int) er
 		rctx, cancel := context.WithTimeout(context.Background(), gpoReleaseTimeout)
 		defer cancel()
 		if err := a.driveOff(rctx, port); err != nil {
-			a.log.Error().Err(err).Int("port", port).Int("pulse_ms", pulseMs).Msg("gpo auto-off failed; the output may still be on")
+			a.log.Error().Err(err).Int("port", port).Int64("after_ms", d.Milliseconds()).
+				Int64("retry_ms", gpoReleaseRetry.Milliseconds()).Msg("gpo auto-off failed; the output may still be on")
+			a.armRelease(p, port, gpoReleaseRetry)
 			return
 		}
-		a.log.Info().Int("port", port).Int("pulse_ms", pulseMs).Msg("gpo auto-off")
+		a.log.Info().Int("port", port).Int64("after_ms", d.Milliseconds()).Msg("gpo auto-off")
 	})
 	p.timer = timer
-	return nil
 }
 
 // onTime is how long an ON stays on. No ON latches (TRA-1138): a missing pulse
@@ -240,9 +266,9 @@ func (a *Adapter) driveOff(ctx context.Context, port int) error {
 	return fmt.Errorf("cs463: gpo port %d off failed: sysfs: %w; /API: %v", port, errors.Join(firstErr, sysErr), apiErr)
 }
 
-// OutputsOff is the safe state: it cancels every pending release and drives
-// every GPO port off, logging each port's result. The daemon calls it when it
-// starts, to clear a port left on by a crash, a kill -9 or the previous
+// OutputsOff is the safe state: it drives every GPO port off, logging each
+// port's result, and cancels the pending release of each port that went off.
+// The daemon calls it when it starts, to clear a port left on by a crash, a kill -9 or the previous
 // version, and when it stops, because a pending release dies with the process
 // and a halted board on PoE holds its last GPO state (Loading Dock,
 // 2026-11-08: a poweroff with the horn on left it on until the PoE was
@@ -262,16 +288,15 @@ func (a *Adapter) OutputsOff(ctx context.Context, final bool) error {
 		phase = "stop"
 	}
 	var errs []error
-	for _, port := range a.safeStatePorts() {
+	for port := 1; port <= gpoPortCount; port++ {
 		p := a.gpoPort(port)
 		p.mu.Lock()
-		if p.timer != nil {
-			p.timer.Stop()
-			p.timer = nil
-		}
 		pctx, cancel := context.WithTimeout(ctx, gpoSafeStateTimeout)
 		err := a.driveOff(pctx, port)
 		cancel()
+		if err == nil {
+			p.cancelRelease()
+		}
 		p.mu.Unlock()
 		if err != nil {
 			a.log.Error().Err(err).Int("port", port).Str("phase", phase).Msg("gpo safe state: port NOT driven off")
@@ -281,26 +306,6 @@ func (a *Adapter) OutputsOff(ctx context.Context, final bool) error {
 		a.log.Info().Int("port", port).Str("phase", phase).Msg("gpo safe state: port off")
 	}
 	return errors.Join(errs...)
-}
-
-// safeStatePorts is every physical GPO port plus any other port a command has
-// touched, sorted.
-func (a *Adapter) safeStatePorts() []int {
-	seen := map[int]bool{}
-	for port := 1; port <= gpoPortCount; port++ {
-		seen[port] = true
-	}
-	a.gpoPortsMu.Lock()
-	for port := range a.gpoPorts {
-		seen[port] = true
-	}
-	a.gpoPortsMu.Unlock()
-	out := make([]int, 0, len(seen))
-	for port := range seen {
-		out = append(out, port)
-	}
-	sort.Ints(out)
-	return out
 }
 
 // gpoPort returns (lazily creating) the per-port GPO state for port. The
