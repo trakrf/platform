@@ -12,6 +12,7 @@ import (
 
 	"github.com/rs/zerolog"
 
+	"github.com/trakrf/platform/backend/internal/errtrack/errtracktest"
 	"github.com/trakrf/platform/backend/internal/readerrpc"
 )
 
@@ -387,5 +388,25 @@ func waitForRequest(t *testing.T, cp *capture) readerrpc.Request {
 		default:
 			time.Sleep(time.Millisecond)
 		}
+	}
+}
+
+func TestHandleReply_PanicIsRecoveredAndReportedToSentry(t *testing.T) {
+	sent := errtracktest.Record(t)
+	c, _ := newTestClient()
+	// A closed reply channel makes the send in deliver panic.
+	ch := make(chan readerrpc.Response, 1)
+	close(ch)
+	c.pending[7] = ch
+	b, _ := readerrpc.Response{ID: 7, Result: json.RawMessage(`{}`)}.Marshal()
+
+	c.handleReply("reply/topic", b)
+
+	if got := len(sent.Events()); got != 1 {
+		t.Fatalf("want 1 Sentry event, got %d", got)
+	}
+	ev := sent.Events()[0]
+	if ev.Tags["site"] != "readercontrol.reply" || ev.Tags["topic"] != "reply/topic" {
+		t.Fatalf("tags = %v", ev.Tags)
 	}
 }

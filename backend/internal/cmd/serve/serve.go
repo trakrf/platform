@@ -96,19 +96,7 @@ func Run(ctx context.Context, info buildinfo.Info, frontendFS fs.FS) error {
 		return err
 	}
 
-	if dsn := os.Getenv("SENTRY_DSN"); dsn != "" {
-		err := sentry.Init(sentry.ClientOptions{
-			Dsn:           dsn,
-			Environment:   os.Getenv("APP_ENV"),
-			Release:       info.Version,
-			EnableTracing: false,
-		})
-		if err != nil {
-			log.Warn().Err(err).Msg("Sentry initialization failed")
-		} else {
-			log.Info().Msg("Sentry initialized")
-		}
-	}
+	initSentry(log, os.Getenv("SENTRY_DSN"), os.Getenv("APP_ENV"), info.Version)
 	defer sentry.Flush(2 * time.Second)
 
 	port := os.Getenv("BACKEND_PORT")
@@ -405,7 +393,13 @@ func Run(ctx context.Context, info buildinfo.Info, frontendFS fs.FS) error {
 	// TRA-924: Live Reads is now served by the org-enforced SSE endpoint, so the
 	// browser no longer receives broker URL/creds — the readerFeed runtime config
 	// is gone.
-	frontendHandler := frontendhandler.NewHandler(frontendFS, "frontend/dist", os.Getenv("ENVIRONMENT_LABEL"))
+	frontendSentryDSN := os.Getenv("FRONTEND_SENTRY_DSN")
+	warnIfFrontendSentryOff(log, frontendSentryDSN)
+	frontendHandler := frontendhandler.NewHandler(frontendFS, "frontend/dist", frontendhandler.AppConfig{
+		EnvironmentLabel:  os.Getenv("ENVIRONMENT_LABEL"),
+		SentryDSN:         frontendSentryDSN,
+		SentryEnvironment: os.Getenv("APP_ENV"),
+	})
 	readstreamHandler := readstreamhandler.NewHandler(readBroadcaster)
 	// TRA-978: mustering handler shares the engine, broadcaster, evaluator fan-out
 	// (for simulate), and the Live Reads feed (so simulate's RSSI reaches Locate).
