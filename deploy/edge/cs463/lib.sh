@@ -104,25 +104,29 @@ alias_set() {
   local cfg=${SSH_CONFIG:-$HOME/.ssh/config}
   mkdir -p "$(dirname "$cfg")"; touch "$cfg"
   python3 - "$cfg" "$1" "$2" <<'EOF'
-import re, sys
+import re, shlex, sys
 path, host, ip = sys.argv[1:4]
-s = open(path).read()
+lines = open(path).readlines()
 # ssh reads a keyword in any letter case and with any indent, and a Host line can
 # hold more names and a comment, so a block edited by hand is found too. Only its
 # HostName value changes.
 # shortcut: a block with no HostName line gets a second block, which ssh then reads.
-# limit: a key in quotes or inside a pattern ("cs463-*") is not found.
-block = re.compile(r'''
-    (^[ \t]*(?i:host)[ \t=]+(?:[^#\n]*[ \t])?%s(?:[ \t].*)?\n   # the reader's Host line: the key is one of its names
-     (?:(?![ \t]*(?i:host|match)[ \t=]).*\n)*?   # the lines of its block: none starts the next Host or Match
-     [ \t]*(?i:hostname)[ \t=]+)                 # its HostName keyword
-    \S+                                          # the address
-    ''' % re.escape(host), re.M | re.X)
-if block.search(s):
-    s = block.sub(lambda m: m.group(1) + ip, s)
-else:
-    s += '\nHost %s\n    HostName %s\n    User root\n    HostKeyAlias %s\n' % (host, ip, host)
-open(path, 'w').write(s)
+# limit: a key inside a pattern ("cs463-*") is not found. A name with a "#" in it ends at the "#".
+mine = found = False
+for i, line in enumerate(lines):
+    try:
+        words = shlex.split(line.replace('=', ' ', 1), comments=True)   # ssh also reads Keyword=value
+    except ValueError:   # an unbalanced quote: ssh refuses the whole file, so the line stays
+        continue
+    key = words[0].lower() if words else ''
+    if key in ('host', 'match'):
+        mine = key == 'host' and host in words[1:]
+    elif mine and key == 'hostname':
+        lines[i] = re.sub(r'(?i)(hostname[ \t=]+)\S+', lambda m: m.group(1) + ip, line, count=1)
+        mine, found = False, True
+if not found:
+    lines.append('\nHost %s\n    HostName %s\n    User root\n    HostKeyAlias %s\n' % (host, ip, host))
+open(path, 'w').write(''.join(lines))
 print('ssh alias %s -> %s' % (host, ip))
 EOF
 }

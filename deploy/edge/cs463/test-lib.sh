@@ -101,6 +101,11 @@ SSH_CONFIG=$T/names_config alias_set cs463-aabbcc 192.168.8.150 >/dev/null
 eq "a Host line with a second name gets no second block" "$(grep -c '^Host' "$T/names_config")" 2
 eq "ssh reads the new address through it" "$(ssh -G -F "$T/names_config" cs463-aabbcc 2>/dev/null | awk '$1 == "hostname" {print $2}')" 192.168.8.150
 eq "a block with the key in a comment is untouched" "$(ssh -G -F "$T/names_config" dock1 2>/dev/null | awk '$1 == "hostname" {print $2}')" 192.168.8.9
+# a Host line with the key in quotes is the reader's block too
+printf 'Host "cs463-aabbcc"\n    HostName 192.168.25.160\n' > "$T/quoted_config"
+SSH_CONFIG=$T/quoted_config alias_set cs463-aabbcc 192.168.8.150 >/dev/null
+eq "a Host line with the key in quotes gets no second block" "$(grep -c '^Host' "$T/quoted_config")" 1
+eq "ssh reads the new address through the quotes" "$(ssh -G -F "$T/quoted_config" cs463-aabbcc 2>/dev/null | awk '$1 == "hostname" {print $2}')" 192.168.8.150
 
 # platform steps: an API failure stops the step where it happens, with no write after it
 # shellcheck source=deploy/edge/cs463/platform.sh
