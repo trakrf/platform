@@ -87,17 +87,22 @@ func (g sysfsGPO) Set(port int, on bool) error {
 }
 
 // portGPO holds one GPO port's pending-release state. At most one timer is
-// ever armed per port, and one is armed for as long as the output may be on:
-// only an OFF that landed clears it, and only an ON that succeeded replaces it.
+// ever armed per port, and one is armed for as long as the output may be on, or
+// may still come on: only an OFF that landed clears it, and only an ON that succeeded replaces it.
 // mu serializes that port's on/off writes against its own release callback (see
 // GpoSet) so the two can never land out of order.
 // This is per-port BY DESIGN: same-port GpoSet calls (and their release)
 // must serialize — you never want two conflicting writes to one physical
 // output in flight at once — but DIFFERENT ports must not contend with each
 // other, which is why this lock is not the adapter-wide gpoPortsMu.
+//
+// lateOn is set by a failed ON and cleared only by an OFF that /API accepted.
+// While it is set, the vendor app may still apply that ON after we gave up on
+// it, so an OFF that landed through sysfs alone is not the end (see turnOff).
 type portGPO struct {
-	mu    sync.Mutex
-	timer *time.Timer
+	mu     sync.Mutex
+	timer  *time.Timer
+	lateOn bool
 }
 
 // cancelRelease drops the pending release. The caller holds p.mu.
@@ -131,7 +136,9 @@ func (p *portGPO) cancelRelease() {
 // replaces the pending release timer with its own, and an OFF clears it. A call
 // that FAILS leaves the pending release running, because the output may still be
 // on and that release is all that will turn it off. A failed ON with no release
-// pending arms one: a call that timed out here may still have moved the pin.
+// pending arms one: a call that timed out here may still have moved the pin, or
+// may move it later, so after a failed ON the release repeats until /API accepts
+// an OFF (turnOff).
 // A release that comes due while a call is in flight waits for the port's lock,
 // then acts on how that call ended.
 //
@@ -158,17 +165,16 @@ func (a *Adapter) GpoSet(ctx context.Context, port int, on bool, pulseMs int) er
 	defer p.mu.Unlock()
 
 	if !on {
-		if err := a.driveOff(ctx, port); err != nil {
-			return err
-		}
-		p.cancelRelease()
-		return nil
+		return a.turnOff(ctx, p, port)
 	}
 	if a.gpoClosed.Load() {
 		return fmt.Errorf("cs463: gpo port %d: daemon is stopping; outputs are held off", port)
 	}
 	onTime := a.onTime(port, pulseMs)
 	err := a.ops.DirectIOOutput(ctx, port, true)
+	if err != nil {
+		p.lateOn = true
+	}
 	if err == nil || p.timer == nil {
 		a.armRelease(p, port, onTime)
 	}
@@ -213,7 +219,7 @@ func (a *Adapter) armRelease(p *portGPO, port int, d time.Duration) {
 		p.timer = nil
 		rctx, cancel := context.WithTimeout(context.Background(), gpoReleaseTimeout)
 		defer cancel()
-		if err := a.driveOff(rctx, port); err != nil {
+		if err := a.turnOff(rctx, p, port); err != nil {
 			a.log.Error().Err(err).Int("port", port).Int64("after_ms", d.Milliseconds()).
 				Int64("retry_ms", gpoReleaseRetry.Milliseconds()).Msg("gpo auto-off failed; the output may still be on")
 			a.armRelease(p, port, gpoReleaseRetry)
@@ -242,28 +248,51 @@ func (a *Adapter) onTime(port, pulseMs int) time.Duration {
 	return d
 }
 
-// driveOff turns one port off by every path there is, and succeeds when the
-// output is known to be off. The caller holds the port's lock.
+// turnOff drives the port off and settles its pending release. The caller holds
+// p.mu.
+//
+// After a failed ON, sysfs alone does not settle it: nginx on the reader passes
+// on requests we have given up on, so once a hung vendor app recovers it can
+// apply that ON after our last sysfs write (seen on cs463-212, 2026-12-24). The
+// release then repeats until /API accepts an OFF.
+func (a *Adapter) turnOff(ctx context.Context, p *portGPO, port int) error {
+	apiErr, err := a.driveOff(ctx, port)
+	if err != nil {
+		return err
+	}
+	if apiErr != nil && p.lateOn {
+		a.armRelease(p, port, gpoReleaseRetry)
+		return nil
+	}
+	p.lateOn = false
+	p.cancelRelease()
+	return nil
+}
+
+// driveOff turns one port off by every path there is. err is nil when the output
+// is known to be off; apiErr is the /API result, which can fail even then. The
+// caller holds the port's lock.
 //
 // Order matters. sysfs first: the output stops now, whatever the vendor app is
 // doing. Then /API: the vendor applies GPO writes from a single worker queue
 // ~30 ms after it acks them, so our off joins that queue behind any ON still
 // in it, and the vendor's own state ends on off. Then sysfs again, which closes
 // the window in which such a queued ON landed between the first two writes.
-func (a *Adapter) driveOff(ctx context.Context, port int) error {
+func (a *Adapter) driveOff(ctx context.Context, port int) (apiErr, err error) {
 	if a.gpo == nil {
-		return a.ops.DirectIOOutput(ctx, port, false)
+		err = a.ops.DirectIOOutput(ctx, port, false)
+		return err, err
 	}
 	firstErr := a.gpo.Set(port, false)
-	apiErr := a.ops.DirectIOOutput(ctx, port, false)
+	apiErr = a.ops.DirectIOOutput(ctx, port, false)
 	sysErr := a.gpo.Set(port, false)
 	if sysErr == nil {
 		if apiErr != nil {
 			a.log.Warn().Err(apiErr).Int("port", port).Msg("gpo off: vendor /API failed; drove the line off through sysfs")
 		}
-		return nil
+		return apiErr, nil
 	}
-	return fmt.Errorf("cs463: gpo port %d off failed: sysfs: %w; /API: %v", port, errors.Join(firstErr, sysErr), apiErr)
+	return apiErr, fmt.Errorf("cs463: gpo port %d off failed: sysfs: %w; /API: %v", port, errors.Join(firstErr, sysErr), apiErr)
 }
 
 // OutputsOff is the safe state: it drives every GPO port off, logging each
@@ -292,11 +321,8 @@ func (a *Adapter) OutputsOff(ctx context.Context, final bool) error {
 		p := a.gpoPort(port)
 		p.mu.Lock()
 		pctx, cancel := context.WithTimeout(ctx, gpoSafeStateTimeout)
-		err := a.driveOff(pctx, port)
+		err := a.turnOff(pctx, p, port)
 		cancel()
-		if err == nil {
-			p.cancelRelease()
-		}
 		p.mu.Unlock()
 		if err != nil {
 			a.log.Error().Err(err).Int("port", port).Str("phase", phase).Msg("gpo safe state: port NOT driven off")

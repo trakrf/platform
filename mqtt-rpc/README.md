@@ -84,7 +84,9 @@ Alarm outputs fail toward off: a horn stuck on is worse than one cut short
 - **A failed command never cancels a release.** If a repeat ON fails, the output
   still goes off when the last good ON runs out. A failed first ON also gets a
   release, because a call that timed out may still have moved the pin. A release
-  whose OFF fails is logged and retried every 5 s until it lands.
+  whose OFF fails is logged and retried every 5 s until it lands. After a failed
+  ON, the OFF also repeats every 5 s until `/API` accepts one: a vendor app that
+  was hung can apply the ON late, after sysfs has turned the output off.
 - **Safe state at start and stop.** The daemon drives all four ports off when it
   starts (a crash, a `kill -9` or the previous version may have left one on) and
   again when it stops (a release timer dies with the process, and a halted

@@ -31,7 +31,8 @@ reader. An off that only goes through `/API` fails exactly when it is needed.
    past 60 s without a fresh ON**, whatever the cloud asks for. A longer request
    is cut, with a warning. The cloud keeps a wanted output on by re-sending ON.
    A command that fails never cancels a pending release, and a release whose OFF
-   fails is retried until it lands.
+   fails is retried until it lands. After a failed ON it repeats until `/API`
+   accepts an OFF, because the vendor app may apply that ON late.
    (`readerrpc.GpoDefaultOn`, `readerrpc.GpoMaxOn`; `cs463/gpo.go` `onTime`,
    `armRelease`)
 2. **The daemon puts every output in a safe state when it starts and when it
