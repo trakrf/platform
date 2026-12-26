@@ -117,10 +117,21 @@ func main() {
 	d.SetUpdater(upd)
 	d.SetHost(host)
 	loadCredentialKey(d, &logger)
-	// Daemon.RotateCredential stays off, and unadvertised, until the reader has
-	// a readerd.CredentialWriter for its CloudServer login. It then takes
-	// readerd.NewBrokerTester(cfg.Broker, &logger), a credential.Store at
-	// credential.DefaultDir, and a restart that sends on the restart channel.
+	// Daemon.RotateCredential needs the broker login to come from the reader's
+	// CloudServer entry, where a new one can be saved. With READERD_BROKER_URL
+	// the login is in the environment: the method stays off and unadvertised.
+	if cfg.CloudServer != nil {
+		d.SetCredentialRotation(
+			readerd.CloudServerWriter{Source: *cfg.CloudServer, Set: client.SetCloudServerLogin},
+			readerd.NewBrokerTester(cfg.Broker, &logger),
+			credential.Store{Dir: credential.DefaultDir},
+			func() {
+				select {
+				case restart <- struct{}{}:
+				default:
+				}
+			})
+	}
 	if err := d.Start(); err != nil {
 		logger.Fatal().Err(err).Msg("start daemon")
 	}

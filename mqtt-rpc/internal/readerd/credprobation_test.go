@@ -96,7 +96,7 @@ func (r *probationRig) pending(t *testing.T) *credential.Pending {
 	return p
 }
 
-func TestCredentialProbation_AnsweringAnRPCConfirmsTheNewLogin(t *testing.T) {
+func TestCredentialProbation_AnRPCAnswerAndAReaderPublishConfirmTheNewLogin(t *testing.T) {
 	r := newProbationRig(t, newLogin, savedRotation())
 
 	r.d.startCredentialProbation()
@@ -104,6 +104,8 @@ func TestCredentialProbation_AnsweringAnRPCConfirmsTheNewLogin(t *testing.T) {
 	assert.Equal(t, []time.Duration{DefaultCredentialSwitchTimeout}, r.waits)
 
 	r.d.answered()
+	assert.True(t, r.d.onProbation(), "the daemon's own connection proves nothing about the reader's app")
+	r.d.vendorPublished()
 
 	assert.Nil(t, r.pending(t), "the old login is forgotten")
 	require.NotNil(t, r.status(t))
@@ -131,6 +133,99 @@ func TestCredentialProbation_NoAnswerInTimeRollsBack(t *testing.T) {
 
 	r.d.answered()
 	assert.Equal(t, readerrpc.CredentialStateRolledBack, r.status(t).State, "a late answer does not undo the rollback")
+}
+
+// The login can do all the daemon needs, but may not write reads: the broker
+// drops every read without an error, so only the missing publish shows it.
+func TestCredentialProbation_NoReaderPublishInTimeRollsBack(t *testing.T) {
+	r := newProbationRig(t, newLogin, savedRotation())
+	r.d.startCredentialProbation()
+	r.d.answered()
+
+	r.fire()
+
+	assert.Equal(t, []credential.Login{oldLogin}, r.writer.written(), "the old login is put back")
+	require.NotNil(t, r.status(t))
+	assert.Equal(t, readerrpc.CredentialStateRolledBack, r.status(t).State)
+	assert.Contains(t, r.status(t).Error, "the reader published nothing on the new login")
+	assert.Equal(t, 1, r.restarts)
+}
+
+// After a power cut the daemon is up about a minute before the reader's app.
+// The timeout must not judge a login the app has had no chance to publish on.
+func TestCredentialProbation_WaitsForTheReadersAppAfterABoot(t *testing.T) {
+	r := newProbationRig(t, newLogin, savedRotation())
+	now := time.Date(2026, 12, 17, 16, 15, 0, 0, time.UTC)
+	r.d.now = func() time.Time { return now }
+	fireOnce := func() {
+		r.mu.Lock()
+		timers := r.timers
+		r.timers, r.waits = nil, nil
+		r.mu.Unlock()
+		for _, f := range timers {
+			f()
+		}
+	}
+	r.d.SetHealth(readerrpc.Health{API: readerrpc.APIUnreachable})
+	r.d.startCredentialProbation()
+	r.d.answered()
+
+	now = now.Add(time.Minute)
+	fireOnce()
+	assert.Empty(t, r.writer.written(), "the app is still booting: no rollback")
+	assert.Equal(t, []time.Duration{DefaultCredentialSwitchTimeout}, r.waits)
+
+	now = now.Add(50 * time.Second)
+	r.d.SetHealth(readerrpc.Health{API: readerrpc.APIHealthy})
+	// The reader's clock is stepped from its factory date: uptime must not follow it.
+	r.d.SetHealth(readerrpc.Health{API: readerrpc.APIHealthy, Since: "2019-04-12T00:00:00Z"})
+	now = now.Add(10 * time.Second)
+	fireOnce()
+	assert.Empty(t, r.writer.written(), "up for 10 s only")
+	assert.Equal(t, []time.Duration{50 * time.Second}, r.waits)
+
+	now = now.Add(50 * time.Second)
+	fireOnce()
+	assert.Equal(t, []credential.Login{oldLogin}, r.writer.written(), "up a full window and still silent: the old login goes back")
+}
+
+// An API that never stays healthy must not keep a login that does not work.
+func TestCredentialProbation_AFlappingReaderIsJudgedInTheEnd(t *testing.T) {
+	r := newProbationRig(t, newLogin, savedRotation())
+	r.d.SetHealth(readerrpc.Health{API: readerrpc.APIDegraded})
+	r.d.startCredentialProbation()
+
+	r.fire() // every re-armed timer, until none is left
+
+	assert.Equal(t, []credential.Login{oldLogin}, r.writer.written())
+	assert.Len(t, r.waits, 1+maxStartWaits+1, "the timeout, each time it was put off, then the restart")
+}
+
+// The second proof lands in the instant the timer fires: proven, not rolled back.
+func TestCredentialProbation_AProofRacingTheTimeoutConfirms(t *testing.T) {
+	r := newProbationRig(t, newLogin, savedRotation())
+	r.d.startCredentialProbation()
+	r.d.answered()
+	r.d.statusMu.Lock()
+	r.d.credPublished = true // vendorPublished, stopped before its confirm
+	r.d.statusMu.Unlock()
+
+	r.fire()
+
+	assert.Empty(t, r.writer.written())
+	assert.Equal(t, readerrpc.CredentialStateConfirmed, r.status(t).State)
+}
+
+// A publish alone is not enough either: the daemon must still hear requests.
+func TestCredentialProbation_AReaderPublishAloneDoesNotConfirm(t *testing.T) {
+	r := newProbationRig(t, newLogin, savedRotation())
+	r.d.startCredentialProbation()
+
+	r.d.vendorPublished()
+	assert.True(t, r.d.onProbation())
+	r.fire()
+
+	assert.Contains(t, r.status(t).Error, "no rpc answered on the new login")
 }
 
 // The daemon died after keeping the old login aside but before the new one
