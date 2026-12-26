@@ -390,7 +390,7 @@ step_recover_login() {   # log in the way a site operator would; it reboots the 
 }
 
 ctl_prepare() {   # what ctl needs, checked where a failure can stop the step (ctl itself often runs inside $(...))
-  local bin=$HERE/.bin/mqtt-rpcctl
+  local bin=${MQTT_RPCCTL:-$HERE/.bin/mqtt-rpcctl}
   need ORG_SLUG BROKER_HOST; need_secret BROKER_USER BROKER_PASS
   [ "$BROKER_TLS" != true ] || need BROKER_CA
   if [ ! -x "$bin" ] || [ -n "$(find "$REPO/mqtt-rpc" -name '*.go' -newer "$bin" -print -quit)" ]; then
@@ -398,7 +398,7 @@ ctl_prepare() {   # what ctl needs, checked where a failure can stop the step (c
   fi
 }
 ctl() {   # ctl <place> <subcommand> [flags]: mqtt-rpcctl, built from this checkout, broker URL in the environment
-  local topic=$ORG_SLUG/$1 sub=$2 bin=$HERE/.bin/mqtt-rpcctl ca=()
+  local topic=$ORG_SLUG/$1 sub=$2 bin=${MQTT_RPCCTL:-$HERE/.bin/mqtt-rpcctl} ca=()
   shift 2
   ctl_prepare
   [ "$BROKER_TLS" = true ] && ca=(-ca "$BROKER_CA")
@@ -418,8 +418,14 @@ step_ready() {   # ready <reader> <place>: wait for the daemon's own word, not a
   die "not ready after 15 minutes; see docs/runbooks/cs463-status-and-updates.md for what that line means"
 }
 
+antenna_problems() {   # antenna_problems <place>: a line per antenna the reader shut off, or the daemon lowered for it, and per error of no antenna
+  ctl "$1" call -method Reader.GetStatus | jq -nr 'input | (.result // error("Reader.GetStatus failed"))
+    | (.antenna_faults // [] | .[] | if .antenna == 0 then "READER ERROR \(.code) \(.detail // "")" else "FAULT antenna \(.antenna): \(.code) \(.detail // "")" end),
+      (.power_reduced // [] | .[] | "LOWERED antenna \(.antenna): \(.requested_dbm) to \(.applied_dbm) dBm")'
+}
+
 step_health() {   # health <reader> <place>: the reader's own evidence, then its reads on the broker. No reads is an error
-  local place=${1:?usage: health <reader> <place>} topic xdg n bad=0
+  local place=${1:?usage: health <reader> <place>} topic xdg n bad=0 ants
   topic=$ORG_SLUG/$place
   PORT=$BROKER_PORT remote PORT <<'EOF'
 date -u +%T
@@ -449,15 +455,37 @@ EOF
   rm -rf "$xdg"
   [ "$n" -gt 0 ] || bad=1
   [ -z "${API_URL:-}" ] || platform_reads "$topic" || bad=1
+  ants=$(antenna_problems "$place") || die "the daemon did not answer Reader.GetStatus"
+  [ -z "$ants" ] || printf '%s\n' "$ants"
+  case $ants in *"FAULT antenna"* | *"LOWERED antenna"*) echo 'Check that antenna, its cable and both connectors; see "Reduced power" in docs/runbooks/cs463-status-and-updates.md' ;; esac
   [ $bad = 0 ] || die "no reads from $READER: none on the broker, or none in the platform (see the lines above)"
+  case $ants in *"FAULT antenna"*) die "an antenna on $READER is shut off (see the lines above)" ;; esac
 }
 
-step_rpc() {   # rpc <reader> <place>: a control round trip. It leaves the model's antenna enabled at 30 dBm, the daemon's default
-  local place=${1:?usage: rpc <reader> <place>} ant
+set_power() {   # set_power <place> <antenna> <dBm>
+  say "SetOperProfile antenna $2 $3 dBm"
+  ctl "$1" call -method Reader.SetOperProfile -params "{\"antennas\":[{\"antenna\":$2,\"enabled\":true,\"power_dbm\":$3}]}"
+}
+
+step_rpc() {   # rpc <reader> <place>: a control round trip. It lowers the model's antenna 1 dB, then puts its power back
+  local place=${1:?usage: rpc <reader> <place>} ant p v changed=1
   ant=$(model_antenna "$MODEL")
   say GetCapabilities; ctl "$place" call -method Reader.GetCapabilities
-  say "SetOperProfile antenna $ant 29 dBm"; ctl "$place" call -method Reader.SetOperProfile -params "{\"antennas\":[{\"antenna\":$ant,\"enabled\":true,\"power_dbm\":29}]}"
-  say "SetOperProfile antenna $ant 30 dBm"; ctl "$place" call -method Reader.SetOperProfile -params "{\"antennas\":[{\"antenna\":$ant,\"enabled\":true,\"power_dbm\":30}]}"
+  # A power change clears the daemon's record of what it lowered, and why.
+  v=$(antenna_problems "$place") || die "the daemon did not answer Reader.GetStatus"
+  case $v in *"FAULT antenna"* | *"LOWERED antenna"*)
+    echo "SKIPPED the power change: the daemon found a fault on an antenna of this reader (see health). Fix it, set the power with ctl, and run rpc again"
+    return 0 ;;
+  esac
+  p=$(ctl "$place" call -method Reader.GetOperProfile | jq -er --argjson a "$ant" '.result.antennas[] | select(.antenna == $a and .enabled) | .power_dbm') || die "antenna $ant is not enabled on $READER"
+  set_power "$place" "$ant" "$(jq -n "$p - 1")" || changed=0
+  # Also after a failed change: one that timed out may still have landed.
+  for v in 1 2 3 4; do
+    set_power "$place" "$ant" "$p" && break
+    [ "$v" != 4 ] || die "the power is NOT back: set antenna $ant to $p dBm with ctl"
+    sleep 10
+  done
+  [ $changed = 1 ] || die "the reader refused a power change; antenna $ant is back at $p dBm"
   say GetOperProfile; ctl "$place" call -method Reader.GetOperProfile
 }
 

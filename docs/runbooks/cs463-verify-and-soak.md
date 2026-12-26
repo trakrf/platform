@@ -8,28 +8,29 @@ Green is not clean: each check below names the evidence to read.
 
 ## The reader is actually reading
 
-Read the reader's own log. `systemctl`, the daemon's journal and
-`Reader.GetStatus` (`"reading": true`) all looked healthy on a reader whose
-inventory was halted:
+Ask the daemon first, then read the reader's own log:
 
 ```sh
+mqtt-rpcctl call -base <base> -method Reader.GetStatus
 ssh cs463-xxyyzz 'cd /opt/EmbeddedGlassFish/logs
   grep -a "MAC Error" CS463System.log | tail -3
   grep -a "DataRate" CS463System.log | tail -5'
 ```
 
+- **`"reading": true` with no `antenna_faults` and no `power_reduced`.** On a
+  daemon older than this check, `reading` only meant that an antenna was enabled,
+  and was true on a reader whose inventory was halted.
 - **`DataRate` is non-zero** with tags in the field: about 10/s with two tags on
   the antenna.
 - **No new `MAC Error : 0x0309 port N, reflected power …`.** That is the
   reflected-power guard: the reader sent power into port N and most of it came
-  back. **It halts the whole inventory, every port, until the port is disabled
-  and the event re-armed.** The cause is physical: nothing on the port, a
-  loose connector, or a bad cable or antenna. If two antennas trip on the same
-  cable, suspect the cable. A reading just over the threshold (241 against 240)
-  is a marginal match that a nudge tips over: 30 dBm is the daemon's default,
-  not a requirement, so lower it with `Reader.SetOperProfile`, since reflected
-  power falls with it. Then `systemctl restart mqtt-rpcd` to re-arm. A reboot
-  changes nothing.
+  back. The cause is physical: nothing on the port, a loose connector, or a bad
+  cable or antenna. If two antennas trip on the same cable, suspect the cable. A
+  reading just over the threshold (241 against 240) is a marginal match that a
+  nudge tips over. The other antennas keep reading, and the daemon lowers port N
+  until it runs: see [Reduced power](cs463-status-and-updates.md#reduced-power).
+  Do not ship a reader that shows one. On an older daemon the fault halts every
+  port until that port is disabled, or lowered, and the event re-armed.
 
 The vendor web UI shows the same thing live: **Events → Tag Inventory → Capture
 Tags Raw**, with an `Ant #` column. Its stream (`/TagInventory`) is empty

@@ -384,7 +384,8 @@ Steps: `seed`, `install`, `recover`, `ready <reader> <place>`,
 **Connect the antenna to ANT 1 first, finger-tight, before anything below.** The
 daemon's first reconcile creates `TrakRF mqtt-rpc Profile` as antenna-1-only at
 30 dBm and arms it immediately. (A CS203X arms its internal antenna, port 4.) Transmitting into an open or badly seated port
-trips the reader's reflected-power guard (§9) and halts inventory.
+trips the reader's reflected-power guard (§9): that antenna is shut off, and the
+daemon lowers its power until it runs.
 
 **Seed the env file before installing.** `install.sh` creates
 `/opt/trakrf/mqtt-rpcd.env` from the example only if it is absent, then starts
@@ -475,10 +476,9 @@ power-off. The same page covers each, with what the reader replies and refuses.
 Steps: `health <reader> <place>` and `rpc <reader> <place>`. Work through [Verifying and soaking a CS463](cs463-verify-and-soak.md). Green is
 not clean, so each check there names the evidence to read:
 
-- **The reader is actually reading:** a non-zero `DataRate` and no new
+- **The reader is actually reading:** `Reader.GetStatus` with `reading: true` and
+  no `antenna_faults` or `power_reduced`, a non-zero `DataRate`, and no new
   `MAC Error : 0x0309` (the reflected-power guard) in the reader's own log.
-  systemd, the daemon's journal and `Reader.GetStatus` all looked healthy on a
-  reader whose inventory was halted.
 - **The port is the one you think it is:** `antennaPort` in the published reads.
 - **Reads reach the platform:** on the broker, then in `tag_scans`.
 - **RPC round-trip:** `Reader.GetCapabilities` and `Reader.GetOperProfile`.

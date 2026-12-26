@@ -4,9 +4,13 @@ import (
 	"context"
 	"errors"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/trakrf/platform/mqtt-rpc/internal/readerrpc"
 )
 
 // fakeReco implements reconcileOps (entityOps + session lifecycle + event re-arm)
@@ -32,6 +36,7 @@ type fakeReco struct {
 	createProfileCalls int
 	createProfilePort  int
 	servletPorts       []int // enabledPorts passed to SetProfilePower
+	active             Profile
 }
 
 func newFakeReco() *fakeReco {
@@ -111,12 +116,22 @@ func (f *fakeReco) EnableEvent(ctx context.Context, s, eventID string, enable bo
 // --- readerOps methods (so *fakeReco can also be the Adapter's a.ops for ensureProfile) ---
 func (f *fakeReco) ForceLogout(ctx context.Context) error { return nil }
 func (f *fakeReco) GetActiveProfile(ctx context.Context, s string) (Profile, error) {
-	return Profile{ID: NameProfile}, nil
+	f.active.ID = NameProfile
+	return f.active, nil
+}
+func (f *fakeReco) GetProfile(ctx context.Context, s, id string) (Profile, error) {
+	return f.GetActiveProfile(ctx, s)
+}
+func (f *fakeReco) GetReaderError(ctx context.Context, s string) ([]readerrpc.AntennaFault, error) {
+	return nil, nil
 }
 func (f *fakeReco) LoginServlet(ctx context.Context) error  { return nil }
 func (f *fakeReco) LogoutServlet(ctx context.Context) error { return nil }
-func (f *fakeReco) SetProfilePower(ctx context.Context, profileID string, antennaCount int, enabledPorts []int, powers map[int]float64, profileFields map[string]string) error {
+func (f *fakeReco) SetProfilePower(ctx context.Context, profileID string, ports, enabledPorts []int, powers map[int]float64, profileFields map[string]string) error {
 	f.servletPorts = enabledPorts
+	if f.active.Attrs != nil { // the form always sends both
+		f.active.Attrs["reconfigAntennaPortError"], f.active.Attrs["retryErrorAntennaPortTime"] = "true", "0"
+	}
 	return nil
 }
 func (f *fakeReco) CreateProfile(ctx context.Context, s, profileID string, antennaPort int, txPowerDBm float64) error {
@@ -341,6 +356,30 @@ func TestAdapterReconcileNoOpStillRearms(t *testing.T) {
 	}
 	if len(f.enableSeq) != 2 || f.enableSeq[0] != false || f.enableSeq[1] != true {
 		t.Fatalf("startup reconcile must always re-arm (disable, enable); got %v", f.enableSeq)
+	}
+}
+
+// A profile made before the daemon set the fault-recovery settings gets them
+// from the reconcile, on the antennas it already has.
+func TestAdapterReconcileTurnsOnFaultRecovery(t *testing.T) {
+	f := newMatchingFake(2)
+	f.active = Profile{Attrs: map[string]string{"antenna_port": "2"}, Powers: map[int]float64{2: 25}}
+	saved := filepath.Join(t.TempDir(), "OperationProfile")
+	if err := os.WriteFile(saved, []byte(`[{"profileId":"`+NameProfile+`","enableAntenna":[false,true]}]`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a := &Adapter{cfg: AdapterConfig{AntennaCount: 2, ProfileFile: saved}, rec: f, ops: f}
+	if err := a.Reconcile(context.Background()); err != nil {
+		t.Fatalf("Reconcile: %v", err)
+	}
+	if err := a.EnsureFaultRecovery(context.Background()); err != nil {
+		t.Fatalf("EnsureFaultRecovery: %v", err)
+	}
+	if a.cfg.EventID != NameEvent {
+		t.Errorf("EventID = %q, want the event the reconcile armed", a.cfg.EventID)
+	}
+	if len(f.servletPorts) != 1 || f.servletPorts[0] != 2 {
+		t.Errorf("profile written with antennas %v, want [2]", f.servletPorts)
 	}
 }
 

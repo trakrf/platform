@@ -75,9 +75,13 @@ func main() {
 	client := cs463.New(baseURL, user, pass, 0)
 
 	adapter := cs463.NewAdapter(client, cs463.AdapterConfig{
+		Pinned:         !cfg.Reconcile,
 		AntennaCount:   cfg.AntennaCount,
 		DefaultAntenna: cfg.DefaultAntenna,
+		FirstAntenna:   cfg.FirstAntenna,
 		EventID:        cfg.EventID,
+		PowerStatePath: cs463.DefaultPowerStatePath,
+		ProfileFile:    cfg.ProfileFile,
 		Logger:         &logger,
 		// Every GPO off also goes through the kernel's GPIO lines, so it lands
 		// while the vendor app is wedged. Start and Stop drive all four off.
@@ -124,6 +128,7 @@ func main() {
 	if err := d.Start(); err != nil {
 		logger.Fatal().Err(err).Msg("start daemon")
 	}
+	defer adapter.Close() // after d.Stop, which turns the outputs off first
 	defer d.Stop()
 
 	policy := readerd.DefaultHealthPolicy()
@@ -141,10 +146,15 @@ func main() {
 		CloudServer: func() string {
 			return d.CloudServerFault(cfg.CloudServer, time.Now())
 		},
-		Log: &logger,
+		Antennas:        adapter.CheckAntennas,
+		FaultRecovery:   adapter.EnsureFaultRecovery,
+		RecoverAntennas: adapter.RecoverAntennas,
+		Log:             &logger,
 	})
 	d.SetHealth(monitor.Health())
-	go monitor.Run(ctx)
+	mctx, stopMonitor := context.WithCancel(ctx)
+	defer stopMonitor() // first of the defers: Close waits for what it is doing
+	go monitor.Run(mctx)
 
 	logger.Info().
 		Str("base_topic", cfg.Broker.BaseTopic).
