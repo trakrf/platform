@@ -2,7 +2,7 @@ import { useState, useEffect, useRef } from 'react';
 import { useOrgStore } from '@/stores';
 import { ArrowLeft } from 'lucide-react';
 import toast from 'react-hot-toast';
-import { currentSession, useAuthStore } from '@/stores/authStore';
+import { currentSession, useAuthStore, wasRefused } from '@/stores/authStore';
 
 export default function CreateOrgScreen() {
   const [name, setName] = useState('');
@@ -47,8 +47,12 @@ export default function CreateOrgScreen() {
       // client does not redirect a signed-out user. Creating an org needs a
       // session: send someone whose session has ended to log in.
       // Unless someone has logged in again since: their session is fine.
-      const replaced = currentSession() !== session && !!useAuthStore.getState().token;
-      if ((err as any).response?.status === 401 && !replaced) {
+      // Or the user logged out themselves meanwhile: nothing to tell them.
+      const ended = currentSession() !== session;
+      const replaced = ended && !!useAuthStore.getState().token;
+      const is401 = (err as any).response?.status === 401;
+      if (is401 && ended && !replaced && !wasRefused(session)) return;
+      if (is401 && !replaced) {
         toast.error('Session expired. Please log in again.', { id: 'session-expired' });
         window.location.hash = '#login';
         return;

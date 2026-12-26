@@ -535,7 +535,7 @@ export const useTagStore = create<TagState>()(
               assetId: result.asset.id,
               assetName: result.asset.name,
               assetIdentifier: result.asset.external_key,
-              description: tag.reconciliationDescription ?? (result.asset.description || undefined),
+              description: tag.reconciliationDescription || result.asset.description || undefined,
             };
           } else if (result?.location) {
             return {
@@ -611,13 +611,15 @@ useAuthStore.subscribe((state, prevState) => {
     tagState.refreshAssetEnrichment();
   }
 
-  // Clear enrichment data when the session ends: a logout (true -> false), or
-  // the access token being dropped. A page load starts signed out, so an
-  // expired token found by initialize() never makes the true -> false
-  // transition, and the names stored with the scan would stay on screen.
+  // Clear enrichment data when the session ends: a logout (true -> false), the
+  // access token being dropped, or initialize() starting to resume a stored
+  // session. A page load starts signed out, so an expired token never makes
+  // the true -> false transition, and a device an earlier build left with no
+  // access token never drops one: the names stored with the scan would stay.
   const loggedOut = !state.isAuthenticated && prevState.isAuthenticated;
   const tokenDropped = !!prevState.token && !state.token;
-  if (loggedOut || tokenDropped) {
+  const resuming = state.isResumingSession && !prevState.isResumingSession;
+  if (loggedOut || tokenDropped || resuming) {
     console.log('[TagStore] Auth subscription: session ended, clearing enrichment');
     // Shares the store action with the org-scoped invalidation rather than
     // repeating the field list. Two hand-rolled copies of "strip the org-scoped

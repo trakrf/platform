@@ -7,6 +7,9 @@ import type { User } from '@/lib/api/auth';
 import type { UserProfile } from '@/types/org';
 import { jwtDecode } from 'jwt-decode';
 import * as Sentry from '@sentry/react';
+import { authErrorMessage } from './authErrorMessage';
+import { tellSessionExpired } from '@/lib/auth/sessionExpired';
+import { storedSession, tokenClaims, withRefreshLock } from '@/lib/auth/refreshLock';
 
 interface AuthState {
   // State
@@ -42,7 +45,7 @@ interface AuthState {
   fetchProfile: () => Promise<void>;
   // refresh exchanges the persisted refresh_token for a new access+refresh
   // pair. The 401 response interceptor calls this when an access JWT expires.
-  // Returns true on success; on failure the caller is responsible for logout.
+  // Returns true on success. A refused token ends the session here.
   refresh: () => Promise<boolean>;
 }
 
@@ -63,6 +66,10 @@ export const currentOrgContext = (): number => orgContextNumber;
 export const orgContextChanged = (): void => {
   orgContextNumber++;
 };
+
+// The expired access token's claims, kept when initialize() drops it to
+// resume the session: refresh() compares another tab's pair against them.
+let resumedTokenClaims: ReturnType<typeof tokenClaims> = null;
 
 // The session the server last refused a refresh token for. A request from it
 // still tells the user the session expired; one from a session the user ended
@@ -115,7 +122,7 @@ export const useAuthStore = create<AuthState>()(
 
         // endSessionOnDevice forgets the session here: both tokens, the user,
         // and all org-scoped data, keeping only the bare scan. It does not ask
-        // the server to revoke anything; logout() does that first.
+        // the server to revoke anything; logout() does that after it.
         const endSessionOnDevice = () => {
           sessionNumber++;
           Sentry.setUser(null);
@@ -174,6 +181,9 @@ export const useAuthStore = create<AuthState>()(
               isAuthenticated: true,
               isLoading: false,
               error: null,
+              // A resume of the previous session may have loaded its profile
+              // meanwhile: it must not stand in for this user's.
+              profile: null,
             });
 
             // Set Sentry user context
@@ -190,27 +200,7 @@ export const useAuthStore = create<AuthState>()(
               await setOrgContext(profile.current_org.id, 'Login');
             }
           } catch (err: unknown) {
-            // Extract error message from RFC 7807 Problem Details format
-            // Handle empty strings by checking truthy AND non-empty
-            const axiosError = err as { response?: { data?: { error?: { detail?: string; title?: string } | string; detail?: string; title?: string } }; message?: string };
-            const data = axiosError.response?.data;
-            const errorObj = (typeof data?.error === 'object' ? data.error : data) as { detail?: string; title?: string } | undefined;
-            let errorMessage =
-              (typeof errorObj?.detail === 'string' && errorObj.detail.trim()) ||
-              (typeof errorObj?.title === 'string' && errorObj.title.trim()) ||
-              (typeof data?.error === 'string' && data.error.trim()) ||
-              (typeof axiosError.message === 'string' && axiosError.message.trim()) ||
-              'Login failed';
-
-            // Ensure it's always a string (defensive coding)
-            if (typeof errorMessage !== 'string') {
-              errorMessage = JSON.stringify(errorMessage);
-            }
-
-            set({
-              error: errorMessage,
-              isLoading: false,
-            });
+            set({ error: authErrorMessage(err, 'Login failed'), isLoading: false });
             throw err;
           }
         },
@@ -246,6 +236,9 @@ export const useAuthStore = create<AuthState>()(
               isAuthenticated: true,
               isLoading: false,
               error: null,
+              // A resume of the previous session may have loaded its profile
+              // meanwhile: it must not stand in for this user's.
+              profile: null,
             });
 
             // Set Sentry user context
@@ -262,27 +255,7 @@ export const useAuthStore = create<AuthState>()(
               await setOrgContext(profile.current_org.id, 'Signup');
             }
           } catch (err: unknown) {
-            // Extract error message from RFC 7807 Problem Details format
-            // Handle empty strings by checking truthy AND non-empty
-            const axiosError = err as { response?: { data?: { error?: { detail?: string; title?: string } | string; detail?: string; title?: string } }; message?: string };
-            const data = axiosError.response?.data;
-            const errorObj = (typeof data?.error === 'object' ? data.error : data) as { detail?: string; title?: string } | undefined;
-            let errorMessage =
-              (typeof errorObj?.detail === 'string' && errorObj.detail.trim()) ||
-              (typeof errorObj?.title === 'string' && errorObj.title.trim()) ||
-              (typeof data?.error === 'string' && data.error.trim()) ||
-              (typeof axiosError.message === 'string' && axiosError.message.trim()) ||
-              'Signup failed';
-
-            // Ensure it's always a string (defensive coding)
-            if (typeof errorMessage !== 'string') {
-              errorMessage = JSON.stringify(errorMessage);
-            }
-
-            set({
-              error: errorMessage,
-              isLoading: false,
-            });
+            set({ error: authErrorMessage(err, 'Signup failed'), isLoading: false });
             throw err;
           }
         },
@@ -314,10 +287,11 @@ export const useAuthStore = create<AuthState>()(
         // interceptor, initialize(), or a live feed reconnecting. A failure
         // with no answer (offline, timeout) keeps the tokens.
         //
-        // Concurrent calls share one exchange. The server rotates the refresh
-        // token on every use and treats a second use as a replay, revoking the
-        // whole session, so the refresh initialize() starts on page load and
-        // one the 401 interceptor starts for an early request must not race.
+        // Concurrent calls share one exchange, and tabs take turns under a
+        // shared lock. The server rotates the refresh token on every use and
+        // treats a second use as a replay, revoking the whole session, so the
+        // refresh initialize() starts on page load, one the 401 interceptor
+        // starts for an early request, and one in another tab must not race.
         refresh: () => {
           if (inFlightRefresh) return inFlightRefresh;
           const currentRefresh = get().refreshToken;
@@ -329,25 +303,44 @@ export const useAuthStore = create<AuthState>()(
           // session, and so did an org switch (it rotates the refresh token):
           // the answer belongs to the old one.
           const replaced = () => sessionNumber !== session || get().refreshToken !== currentRefresh;
-          inFlightRefresh = (async () => {
+          const takeTokens = (token: string, refreshToken: string) => {
+            const wasSignedOut = !get().isAuthenticated;
+            set({ token, refreshToken });
+            // The start with no answer left the user shown as signed out;
+            // whichever refresh works next brings them back.
+            const { user } = get();
+            if (wasSignedOut && user) {
+              set({ isAuthenticated: true });
+              Sentry.setUser({ id: String(user.id) });
+              void get().fetchProfile();
+            }
+          };
+          const exchange = async (): Promise<boolean> => {
+            // Replaced while it waited for the lock: the old token is not
+            // this session's to send.
+            if (replaced()) return !!get().token;
             try {
+              // Another tab of the same user, in the same org, used this
+              // refresh token already: take the pair it got instead of sending
+              // the used one again. Only a newer pair: a tab with an old copy
+              // may have written it back, and that refresh token is used.
+              // Another org's pair is left alone: an org switch leaves this
+              // tab's own refresh token valid.
+              const stored = storedSession();
+              const theirs = tokenClaims(stored?.token ?? null);
+              const ours = tokenClaims(get().token) ?? resumedTokenClaims;
+              const newer = !!theirs?.exp && (!ours?.exp || theirs.exp > ours.exp);
+              const sameOrg = !!ours && theirs?.orgId === ours.orgId;
+              if (stored && newer && sameOrg && stored.refreshToken !== currentRefresh && stored.userId === get().user?.id) {
+                if (replaced()) return !!get().token;
+                takeTokens(stored.token, stored.refreshToken);
+                return true;
+              }
               const response = await authApi.refresh(currentRefresh);
               if (replaced()) {
                 return !!get().token;
               }
-              const wasSignedOut = !get().isAuthenticated;
-              set({
-                token: response.data.access_token,
-                refreshToken: response.data.refresh_token,
-              });
-              // The start with no answer left the user shown as signed out;
-              // whichever refresh works next brings them back.
-              const { user } = get();
-              if (wasSignedOut && user) {
-                set({ isAuthenticated: true });
-                Sentry.setUser({ id: String(user.id) });
-                void get().fetchProfile();
-              }
+              takeTokens(response.data.access_token, response.data.refresh_token);
               return true;
             } catch (err) {
               console.warn('[AuthStore] Refresh failed:', err);
@@ -357,14 +350,21 @@ export const useAuthStore = create<AuthState>()(
                 return !!get().token;
               }
               if ((err as { response?: { status?: number } })?.response?.status === 401) {
+                const wasSignedIn = get().isAuthenticated;
                 refusedSession = session;
                 endSessionOnDevice();
+                // Whoever called, a live feed included: someone shown as
+                // signed in is told, and sent to log in.
+                if (wasSignedIn) tellSessionExpired();
               }
               return false;
-            } finally {
-              inFlightRefresh = null;
             }
-          })();
+          };
+          // Cleared once settled. Not inside exchange(): with no lock it can
+          // finish before this assignment, and the stale promise would stay.
+          inFlightRefresh = withRefreshLock(exchange).finally(() => {
+            inFlightRefresh = null;
+          });
           return inFlightRefresh;
         },
 
@@ -380,7 +380,14 @@ export const useAuthStore = create<AuthState>()(
           // expired token goes now, which also strips the names stored with
           // the scan while the refresh is pending.
           const resumeWithRefreshToken = () => {
+            // An earlier build stored the refresh token with no user. There is
+            // no one to show as signed in, so end that session instead.
+            if (!get().user) {
+              void get().logout();
+              return;
+            }
             const session = sessionNumber;
+            resumedTokenClaims = tokenClaims(get().token);
             set({ token: null, isAuthenticated: false, isResumingSession: true });
             void get().refresh().then((refreshed) => {
               set({ isResumingSession: false });

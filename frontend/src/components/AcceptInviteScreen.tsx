@@ -69,8 +69,10 @@ export default function AcceptInviteScreen({ token }: AcceptInviteScreenProps) {
   const emailMismatch = isAuthenticated && inviteInfo && user?.email?.toLowerCase() !== inviteInfo.email.toLowerCase();
 
   // Handle logout and redirect back to accept the invite
-  const handleLogoutAndContinue = async () => {
-    await logout();
+  const handleLogoutAndContinue = () => {
+    // Not awaited: logout() signs out on the device at once, and the server's
+    // answer can come after the user has logged in and moved on.
+    void logout();
     // Redirect to login with the invited email pre-filled
     if (inviteInfo && token) {
       window.location.hash = `#login?returnTo=accept-invite&token=${encodeURIComponent(token)}&email=${encodeURIComponent(inviteInfo.email)}`;

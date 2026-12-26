@@ -17,6 +17,9 @@ interface InventoryTableRowProps {
 export function InventoryTableRow({ tag, hasReconciliation, onAssetUpdated }: InventoryTableRowProps) {
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [isAssetFormOpen, setIsAssetFormOpen] = useState(false);
+  // While a stored session is resuming, whether the user is logged in is not
+  // known yet: asset buttons wait instead of sending them to log in.
+  const isResumingSession = useAuthStore((state) => state.isResumingSession);
 
   // The form writes org data: it closes when the session ends.
   useEffect(
@@ -110,6 +113,7 @@ export function InventoryTableRow({ tag, hasReconciliation, onAssetUpdated }: In
                   </span>
                 )}
                 <button
+                  disabled={isResumingSession}
                   onClick={(e) => {
                     e.preventDefault();
                     if (!useAuthStore.getState().isAuthenticated) return sendToLogin();
@@ -160,6 +164,7 @@ export function InventoryTableRow({ tag, hasReconciliation, onAssetUpdated }: In
 
       <div className="w-32 flex items-center justify-center gap-1">
         <button
+          disabled={isResumingSession}
           onClick={(e) => {
             e.preventDefault();
             // Creating or editing an asset needs a login.

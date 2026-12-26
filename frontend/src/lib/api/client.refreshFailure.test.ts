@@ -272,4 +272,46 @@ describe('a refused refresh token', () => {
     expect(calls.filter((c) => c === 'POST /assets')).toHaveLength(1);
     expect(useAuthStore.getState().token).toBe('org-b-access');
   });
+
+  it('called directly while the user is shown as logged in, says the session expired and goes to the login page', async () => {
+    useAuthStore.setState({ token: 'old-access', refreshToken: 'old-refresh', user, isAuthenticated: true });
+    fakeServer({ 'POST /auth/refresh': () => ({ status: 401 }) });
+
+    expect(await useAuthStore.getState().refresh()).toBe(false);
+
+    expect(toast.error).toHaveBeenCalledWith('Session expired. Please log in again.', { id: 'session-expired' });
+    expect(window.location.hash).toBe('#login');
+  });
+});
+
+/**
+ * A refresh with no answer (a slow connection, the 15 s timeout, offline) says
+ * nothing about the session. Only the failed request is refused.
+ */
+describe('a refresh that gets no answer', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    localStorage.clear();
+    window.location.hash = '#scan';
+  });
+
+  it('keeps a signed-in session, and does not revoke the refresh token', async () => {
+    useAuthStore.setState({ token: 'old-access', refreshToken: 'old-refresh', user, isAuthenticated: true });
+    const calls = fakeServer({
+      'GET /assets': () => ({ status: 401 }),
+      'POST /auth/refresh': () => {
+        throw new AxiosError('timeout of 15000ms exceeded', 'ECONNABORTED');
+      },
+      'POST /auth/logout': () => ({ status: 200 }),
+    });
+
+    expect(await outcome(apiClient.get('/assets'))).toBe('refused 401');
+
+    expect(calls).not.toContain('POST /auth/logout');
+    const auth = useAuthStore.getState();
+    expect(auth.refreshToken).toBe('old-refresh');
+    expect(auth.isAuthenticated).toBe(true);
+    expect(toast.error).not.toHaveBeenCalled();
+    expect(window.location.hash).toBe('#scan');
+  });
 });

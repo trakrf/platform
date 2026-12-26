@@ -1,6 +1,6 @@
 import axios, { AxiosError, type InternalAxiosRequestConfig } from 'axios';
-import toast from 'react-hot-toast';
 import { currentOrgContext, currentSession, useAuthStore, wasRefused } from '@/stores/authStore';
+import { tellSessionExpired } from '@/lib/auth/sessionExpired';
 
 const getApiUrl = (): string => {
   const apiUrl = import.meta.env.VITE_API_URL || '/api/v1';
@@ -50,8 +50,9 @@ apiClient.interceptors.request.use((config) => {
 
 // Response interceptor: on a 401 from anything except /auth/refresh itself,
 // try to refresh the access token once and replay the original request. If
-// the refresh fails (no refresh token held, revoked, expired, replay-detected,
-// etc.) fall back to the legacy behavior: clear auth state, toast, redirect.
+// the server refuses the refresh token (revoked, expired, replay-detected),
+// refresh() ends the session and tells the user. If the refresh gets no
+// answer, only the request fails.
 //
 // Concurrency dedupe: a page mount typically fans out several GETs in
 // parallel. When the access token has just expired, all of them 401 at the
@@ -93,9 +94,8 @@ const isAuthMaintenanceRequest = (url: string | undefined): boolean => {
   return AUTH_ENDPOINTS.some((endpoint) => url.endsWith(endpoint));
 };
 
-// wasSignedIn is read before the refresh, which may already have ended the
-// session by the time this runs. sentInSession is the session the failing
-// request went out in.
+// For a 401 with no refresh to try: no refresh token held, or the request
+// failed again after one. sentInSession is the session it went out in.
 const forceLogoutAndRedirect = (wasSignedIn: boolean, sentInSession: number | undefined) => {
   const { token, refreshToken } = useAuthStore.getState();
   const stored = !!(token || refreshToken);
@@ -113,9 +113,7 @@ const forceLogoutAndRedirect = (wasSignedIn: boolean, sentInSession: number | un
   // load with an expired access token, there is no session to tell them about
   // and no reason to move them off the screen they are on.
   if (!wasSignedIn) return;
-  // One id for the message, so requests failing together show it once.
-  toast.error('Session expired. Please log in again.', { id: 'session-expired' });
-  window.location.hash = '#login';
+  tellSessionExpired();
 };
 
 apiClient.interceptors.response.use(
@@ -161,9 +159,11 @@ apiClient.interceptors.response.use(
       return Promise.reject(error);
     }
 
+    // A refused refresh token has already ended the session, and told the
+    // user, inside refresh(). Any other failure (no answer, the timeout) says
+    // nothing about the session: only this request is refused.
     const refreshed = await performRefresh();
     if (!refreshed) {
-      forceLogoutAndRedirect(wasSignedIn, original._session);
       return Promise.reject(error);
     }
 

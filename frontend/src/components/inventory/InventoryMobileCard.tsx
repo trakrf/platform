@@ -17,6 +17,9 @@ interface InventoryMobileCardProps {
 export function InventoryMobileCard({ tag, hasReconciliation, onAssetUpdated }: InventoryMobileCardProps) {
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [isAssetFormOpen, setIsAssetFormOpen] = useState(false);
+  // While a stored session is resuming, whether the user is logged in is not
+  // known yet: asset buttons wait instead of sending them to log in.
+  const isResumingSession = useAuthStore((state) => state.isResumingSession);
 
   // The form writes org data: it closes when the session ends.
   useEffect(
@@ -142,6 +145,7 @@ export function InventoryMobileCard({ tag, hasReconciliation, onAssetUpdated }: 
 
       <div className="flex gap-2">
         <button
+          disabled={isResumingSession}
           onClick={() => {
             // Creating or editing an asset needs a login.
             if (!useAuthStore.getState().isAuthenticated) return sendToLogin();

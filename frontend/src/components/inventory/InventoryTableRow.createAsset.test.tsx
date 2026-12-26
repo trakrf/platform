@@ -25,7 +25,7 @@ describe('InventoryTableRow - creating an asset from a scanned tag', () => {
 
   // Creating and editing assets needs a login.
   beforeEach(() => {
-    useAuthStore.setState({ isAuthenticated: true });
+    useAuthStore.setState({ isAuthenticated: true, isResumingSession: false });
     sessionStorage.clear();
   });
 
@@ -55,6 +55,18 @@ describe('InventoryTableRow - creating an asset from a scanned tag', () => {
     expect(screen.queryByText('Create New Asset')).not.toBeInTheDocument();
     expect(window.location.hash).toBe('#login');
     expect(sessionStorage.getItem('redirectAfterLogin')).toBe('scan');
+  });
+
+  it('while a stored session is being resumed, does not send them to log in', () => {
+    useAuthStore.setState({ isAuthenticated: false, isResumingSession: true });
+    window.location.hash = '#scan';
+    renderWithQueryClient(<InventoryTableRow tag={unassignedTag} hasReconciliation={true} />);
+
+    const button = screen.getByTitle('Create Asset');
+    expect(button).toBeDisabled();
+    fireEvent.click(button);
+
+    expect(window.location.hash).toBe('#scan');
   });
 
   it('closes the asset form when the session ends while it is open', async () => {

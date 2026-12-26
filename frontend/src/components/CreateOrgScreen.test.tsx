@@ -66,4 +66,26 @@ describe('creating an organization', () => {
     expect(window.location.hash).toBe('#create-org');
     expect(toast.error).not.toHaveBeenCalled();
   });
+
+  it('says nothing to someone who logged out while it was out', async () => {
+    let refuse: () => void = () => {};
+    useOrgStore.setState({
+      createOrg: vi.fn(
+        () => new Promise((_, reject) => (refuse = () => reject({ response: { status: 401, data: {} } })))
+      ) as any,
+    });
+    useAuthStore.setState({ token: 'a-access', refreshToken: 'a-refresh', isAuthenticated: true });
+    vi.mocked(authApi.logout).mockResolvedValue({} as any);
+
+    render(<CreateOrgScreen />);
+    fireEvent.change(screen.getByPlaceholderText('My Organization'), { target: { value: 'Acme Logistics' } });
+    fireEvent.submit(screen.getByPlaceholderText('My Organization').closest('form')!);
+    await waitFor(() => expect(useOrgStore.getState().createOrg).toHaveBeenCalled());
+    await useAuthStore.getState().logout();
+    refuse();
+
+    await new Promise((r) => setTimeout(r, 0));
+    expect(window.location.hash).toBe('#create-org');
+    expect(toast.error).not.toHaveBeenCalled();
+  });
 });
