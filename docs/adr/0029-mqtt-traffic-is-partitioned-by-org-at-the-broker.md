@@ -73,23 +73,30 @@ In detail:
 
 6. **Deleting an org deletes all its logins.** Deletion frees the slug for reuse
    (`SoftDeleteOrganizationWithMangle`), so a login left behind would give the
-   old org's devices the new org's topics. Before the slug is freed:
-   - the broker has confirmed that the logins are gone, including from any copy
-     it keeps;
-   - connections still open on those logins are closed;
-   - retained messages under the slug are cleared. Readers leave their last
-     status on the broker, and a new org with the same slug could read it.
+   old org's devices the new org's topics. Before the slug is freed, in this
+   order:
+   1. The broker has confirmed that the logins are gone, including from any copy
+      it keeps.
+   2. Connections still open on those logins are closed.
+   3. Retained messages under the slug are cleared, once the last wills from
+      step 2 have gone out. Readers leave their last status on the broker, and a
+      new org with the same slug could read it. A reader's last will is retained
+      too, so clearing before its connection closes would put a status back.
+
+   The org's own logins are gone by step 3, so the backend clears the messages
+   with its own service login (rule 3).
 
    Renaming an org does not change its slug, so it needs nothing here.
 
-7. **A password changes by overlap.** A username has one password, so changing
-   it in place disconnects every device using it at once. Instead the org
-   gets a second login for the duration, also named `<slug>.<name>`, with an
-   explicit rule for all of the org's topics. Devices move one at a time, then
-   the old login is deleted and the second one becomes the org's login.
-   Recreating `<slug>` at that point would mean moving every device twice, and
-   some devices cannot roll back a failed move. The next password change can go
-   back to `<slug>`.
+7. **A password changes by overlap.** A username has one password, so after a
+   change in place, every device using it fails at its next reconnect until it
+   has the new one. Whether open connections are cut at once depends on the
+   broker and its plugin. Instead the org gets a second login for the duration,
+   also named `<slug>.<name>`, with an explicit rule for all of the org's
+   topics. Devices move one at a time, then the old login is deleted and the
+   second one becomes the org's login. Recreating `<slug>` at that point would
+   mean moving every device twice, and some devices cannot roll back a failed
+   move. The next password change can go back to `<slug>`.
 
 8. **A login belongs to one environment.** Each environment's broker has its
    own login store, holding only its own logins. The org rule grants any
