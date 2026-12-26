@@ -1,6 +1,8 @@
 import { useState, useEffect, useRef } from 'react';
 import { useOrgStore } from '@/stores';
 import { ArrowLeft } from 'lucide-react';
+import toast from 'react-hot-toast';
+import { currentSession, useAuthStore } from '@/stores/authStore';
 
 export default function CreateOrgScreen() {
   const [name, setName] = useState('');
@@ -35,11 +37,22 @@ export default function CreateOrgScreen() {
       return;
     }
 
+    const session = currentSession();
     try {
       await createOrg(name);
       // Redirect to home after successful creation
       window.location.hash = '#scan';
     } catch (err: unknown) {
+      // This screen is open without a login (it sits mid-signup), so the API
+      // client does not redirect a signed-out user. Creating an org needs a
+      // session: send someone whose session has ended to log in.
+      // Unless someone has logged in again since: their session is fine.
+      const replaced = currentSession() !== session && !!useAuthStore.getState().token;
+      if ((err as any).response?.status === 401 && !replaced) {
+        toast.error('Session expired. Please log in again.', { id: 'session-expired' });
+        window.location.hash = '#login';
+        return;
+      }
       const data = (err as any).response?.data;
       const errorObj = data?.error || data;
       let errorMessage =

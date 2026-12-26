@@ -6,7 +6,7 @@
  * org context before making org-scoped API calls.
  */
 import { jwtDecode } from 'jwt-decode';
-import { useAuthStore } from '@/stores/authStore';
+import { currentSession, orgContextChanged, useAuthStore } from '@/stores/authStore';
 import { orgsApi } from '@/lib/api/orgs';
 
 interface JwtClaims {
@@ -39,7 +39,14 @@ export function getTokenOrgId(): number | null {
  * Zustand persist middleware wraps setState, so the tokens persist to localStorage.
  */
 export async function setOrgToken(orgId: number): Promise<void> {
+  const session = currentSession();
   const response = await orgsApi.setCurrentOrg({ org_id: orgId });
+  // The session ended or was replaced while the exchange was out: its tokens
+  // must not come back.
+  if (currentSession() !== session) {
+    throw new Error('The session ended before the organization switch completed.');
+  }
+  orgContextChanged();
   useAuthStore.setState({
     token: response.data.access_token,
     refreshToken: response.data.refresh_token,

@@ -70,7 +70,9 @@ export default function App() {
   // Persisted token rehydrates synchronously, before the mount effect below
   // calls initialize() to flip isAuthenticated. Its presence on first paint
   // is the "answer not known yet" signal the auth gate needs (TRA-1057).
-  const hasPersistedToken = useAuthStore((state) => !!state.token);
+  // While the startup refresh is out the access token is already gone, but the
+  // answer is still not known.
+  const hasPersistedToken = useAuthStore((state) => !!state.token || state.isResumingSession);
   // TRA-1135 forced rotation. The profile is re-derived from the server on
   // every load, so it wins once it has landed; the persisted login user covers
   // the window before that. A session persisted before this field existed
