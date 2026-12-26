@@ -376,7 +376,7 @@ step_release() {   # release <reader> <place>: onto the newest signed release, o
       die "the newest release ($tag) predates READERD_MODEL and would run this $MODEL as a CS463. Leave it on the build 'install' put there until a newer release is cut (git fetch --tags if one was)"
   fi
   step_ready "$place"
-  (cd "$REPO" && sh deploy/edge/mqtt-rpc/update-to-release.sh "$READER") | tail -3
+  (cd "$REPO" && sh deploy/edge/mqtt-rpc/update-to-release.sh "$READER")
 }
 
 step_recover_login() {   # log in the way a site operator would; it reboots the reader
@@ -418,8 +418,8 @@ step_ready() {   # ready <reader> <place>: wait for the daemon's own word, not a
   die "not ready after 15 minutes; see docs/runbooks/cs463-status-and-updates.md for what that line means"
 }
 
-step_health() {   # health <reader> <place>: the reader's own evidence, then its reads on the broker
-  local place=${1:?usage: health <reader> <place>} topic xdg n
+step_health() {   # health <reader> <place>: the reader's own evidence, then its reads on the broker. No reads is an error
+  local place=${1:?usage: health <reader> <place>} topic xdg n bad=0
   topic=$ORG_SLUG/$place
   PORT=$BROKER_PORT remote PORT <<'EOF'
 date -u +%T
@@ -447,7 +447,9 @@ EOF
   # A zero with an error beside it is the check failing to reach the broker, not a silent reader.
   if grep -v 'Timed out' "$xdg/err" | grep -q .; then echo "BROKER CHECK FAILED: $(grep -v 'Timed out' "$xdg/err" | head -2 | tr '\n' ' ')"; fi
   rm -rf "$xdg"
-  [ -z "${API_URL:-}" ] || platform_reads "$topic"
+  [ "$n" -gt 0 ] || bad=1
+  [ -z "${API_URL:-}" ] || platform_reads "$topic" || bad=1
+  [ $bad = 0 ] || die "no reads from $READER: none on the broker, or none in the platform (see the lines above)"
 }
 
 step_rpc() {   # rpc <reader> <place>: a control round trip. It leaves the model's antenna enabled at 30 dBm, the daemon's default
@@ -475,7 +477,7 @@ for p in 1 2 3 4; do
   case "$r" in *"<Ack>OK"*|*">OK<"*) echo "GPO $p off: OK" ;; *) echo "GPO $p off: FAILED (${#r} bytes)"; ok=0 ;; esac
 done
 if [ "$MODE" = poweroff ] && [ $ok = 1 ]; then sync; echo poweroff; systemctl poweroff
-elif [ $ok = 0 ]; then echo "NOT powering off: an OFF was not acked"; systemctl start mqtt-rpcd
+elif [ $ok = 0 ]; then echo "NOT powering off: an OFF was not acked"; systemctl start mqtt-rpcd; exit 1
 else echo "check only: mqtt-rpcd is left STOPPED"; fi
 EOF
 }
