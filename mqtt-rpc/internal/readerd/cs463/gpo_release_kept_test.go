@@ -3,8 +3,11 @@ package cs463
 import (
 	"context"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/rs/zerolog"
 )
 
 // heldTimers replaces the adapter's timer factory with timers that never fire
@@ -128,5 +131,70 @@ func TestGpoSet_FailedOnKeepsReleasingUntilTheAPIAcceptsAnOff(t *testing.T) {
 				t.Errorf("%d timers after /API accepted the OFF, want no more than 2", len(h.fire))
 			}
 		})
+	}
+}
+
+// A restarted daemon cannot know whether the process before it left an ON
+// queued in a hung vendor app. So a start sweep that /API did not accept keeps
+// repeating the OFF, on every port, until it does.
+func TestOutputsOff_StartSweepRepeatsUntilTheAPIAcceptsAnOff(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		sysfsErr error
+	}{{"sysfs worked", nil}, {"every path failed", errVendorTimeout}} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &fakeOps{gpoOffErr: errVendorTimeout}
+			l := &fakeLines{f: f, setErr: tc.sysfsErr}
+			a := newSafeAdapter(f, l, nil)
+			h := &heldTimers{}
+			h.install(a)
+
+			if err := a.OutputsOff(context.Background(), false); (err != nil) != (tc.sysfsErr != nil) {
+				t.Fatalf("OutputsOff = %v", err)
+			}
+			if len(h.fire) != gpoPortCount {
+				t.Fatalf("%d timers after the start sweep, want one per port", len(h.fire))
+			}
+
+			// The vendor app recovers and applies the old process's ON.
+			l.setErr = nil
+			if err := l.Set(2, true); err != nil {
+				t.Fatal(err)
+			}
+			f.setGPOErrs(nil, nil)
+			for _, fire := range h.fire[:gpoPortCount] {
+				fire()
+			}
+			if l.value[2] {
+				t.Error("port 2 still on after the late ON")
+			}
+			if len(h.fire) != gpoPortCount {
+				t.Errorf("%d timers after /API accepted the OFFs, want no more than %d", len(h.fire), gpoPortCount)
+			}
+		})
+	}
+}
+
+// A release that has to repeat must not log like one that is finished.
+func TestGpoSet_ReleaseLogSaysWhenARetryIsArmed(t *testing.T) {
+	var buf syncBuffer
+	log := zerolog.New(&buf)
+	f := &fakeOps{gpoOnErr: errVendorTimeout, gpoOffErr: errVendorTimeout}
+	a := newSafeAdapter(f, &fakeLines{f: f}, &log)
+	h := &heldTimers{}
+	h.install(a)
+
+	if err := a.GpoSet(context.Background(), 2, true, 5000); err == nil {
+		t.Fatal("ON = nil, want the vendor error")
+	}
+	const repeating, done = `"message":"gpo auto-off repeating`, `"message":"gpo auto-off"`
+	h.fire[0]()
+	if out := buf.String(); !strings.Contains(out, repeating) || strings.Contains(out, done) {
+		t.Errorf("a release with a retry armed logged:\n%s", out)
+	}
+	f.setGPOErrs(nil, nil)
+	h.fire[1]()
+	if out := buf.String(); !strings.Contains(out, done) {
+		t.Errorf("the finished release was not logged:\n%s", out)
 	}
 }

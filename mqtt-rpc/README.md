@@ -91,7 +91,9 @@ Alarm outputs fail toward off: a horn stuck on is worse than one cut short
   starts (a crash, a `kill -9` or the previous version may have left one on) and
   again when it stops (a release timer dies with the process, and a halted
   board on PoE holds its last GPO state). After the stop sweep it refuses ON.
-  Each port's result is logged.
+  Each port's result is logged. The start sweep repeats every 5 s on each port
+  until `/API` accepts the OFF, because a hung vendor app may still hold an ON
+  from before the restart.
 - **Every OFF also goes below the vendor app.** It writes the kernel GPIO line
   (`/sys/class/gpio`, needs root), then `/API`, then the line again, so it
   lands while `/API` is wedged. ON uses `/API` only. Pin map and timings:

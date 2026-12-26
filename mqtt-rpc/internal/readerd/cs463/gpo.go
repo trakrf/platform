@@ -96,9 +96,10 @@ func (g sysfsGPO) Set(port int, on bool) error {
 // output in flight at once — but DIFFERENT ports must not contend with each
 // other, which is why this lock is not the adapter-wide gpoPortsMu.
 //
-// lateOn is set by a failed ON and cleared only by an OFF that /API accepted.
-// While it is set, the vendor app may still apply that ON after we gave up on
-// it, so an OFF that landed through sysfs alone is not the end (see turnOff).
+// lateOn is set by a failed ON, and by the start sweep for one the previous
+// process may have left. Only an OFF that /API accepted clears it. While it is
+// set, the vendor app may still apply that ON after we gave up on it, so an OFF
+// that landed through sysfs alone is not the end (see turnOff).
 type portGPO struct {
 	mu     sync.Mutex
 	timer  *time.Timer
@@ -225,6 +226,11 @@ func (a *Adapter) armRelease(p *portGPO, port int, d time.Duration) {
 			a.armRelease(p, port, gpoReleaseRetry)
 			return
 		}
+		if p.timer != nil { // turnOff armed a repeat
+			a.log.Info().Int("port", port).Int64("after_ms", d.Milliseconds()).
+				Int64("retry_ms", gpoReleaseRetry.Milliseconds()).Msg("gpo auto-off repeating: the line is off, but /API has not accepted the OFF")
+			return
+		}
 		a.log.Info().Int("port", port).Int64("after_ms", d.Milliseconds()).Msg("gpo auto-off")
 	})
 	p.timer = timer
@@ -304,7 +310,9 @@ func (a *Adapter) driveOff(ctx context.Context, port int) (apiErr, err error) {
 // pulled).
 //
 // final is the stop sweep: every later ON is refused, so an RPC still in flight
-// cannot re-energise an output after the sweep. A start sweep is not final.
+// cannot re-energise an output after the sweep. A start sweep is not final, and
+// a port whose OFF /API did not accept keeps repeating it: a hung vendor app may
+// still hold an ON from the process before this one.
 //
 // It tries every port whatever an earlier one did, and returns an error naming
 // each port it could not drive off.
@@ -320,9 +328,15 @@ func (a *Adapter) OutputsOff(ctx context.Context, final bool) error {
 	for port := 1; port <= gpoPortCount; port++ {
 		p := a.gpoPort(port)
 		p.mu.Lock()
+		if !final {
+			p.lateOn = true
+		}
 		pctx, cancel := context.WithTimeout(ctx, gpoSafeStateTimeout)
 		err := a.turnOff(pctx, p, port)
 		cancel()
+		if err != nil && !final && p.timer == nil {
+			a.armRelease(p, port, gpoReleaseRetry)
+		}
 		p.mu.Unlock()
 		if err != nil {
 			a.log.Error().Err(err).Int("port", port).Str("phase", phase).Msg("gpo safe state: port NOT driven off")

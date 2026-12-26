@@ -37,9 +37,10 @@ reader. An off that only goes through `/API` fails exactly when it is needed.
    `armRelease`)
 2. **The daemon puts every output in a safe state when it starts and when it
    stops.** Start clears whatever a crash, a `kill -9` or the previous version
-   left on. Stop runs before anything else in shutdown, does not depend on the
-   broker, and refuses every later ON. (`readerd/daemon.go`, `cs463/gpo.go`
-   `OutputsOff`)
+   left on, and repeats until `/API` accepts it, because a hung vendor app may
+   still hold an ON from before the restart. Stop runs before anything else in
+   shutdown, does not depend on the broker, and refuses every later ON.
+   (`readerd/daemon.go`, `cs463/gpo.go` `OutputsOff`)
 3. **Every OFF goes below the vendor app.** It writes the kernel GPIO line, then
    `/API`, then the line again. The second write is there because the vendor
    applies a write about 30 ms after acking it. ON goes through `/API` only, so
