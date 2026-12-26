@@ -1,0 +1,14 @@
+# Requests a maintainer's review on sensitive paths. Any one approval still
+# satisfies the ruleset; a code owner's is not required.
+/backend/migrations/                       @trakrf/maintainers
+/backend/internal/capability/              @trakrf/maintainers
+/backend/internal/handlers/auth/           @trakrf/maintainers
+/backend/internal/middleware/              @trakrf/maintainers
+/backend/internal/models/auth/             @trakrf/maintainers
+/backend/internal/services/auth/           @trakrf/maintainers
+/backend/internal/storage/apikeys.go       @trakrf/maintainers
+/backend/internal/storage/password_reset.go @trakrf/maintainers
+/backend/internal/storage/refresh_tokens.go @trakrf/maintainers
+/backend/internal/util/apisecret/          @trakrf/maintainers
+/backend/internal/util/jwt/                @trakrf/maintainers
+/backend/internal/util/password/           @trakrf/maintainers

@@ -11,7 +11,7 @@ name: Contract Tests Gate
 #
 #   * `completed` + `success`  →  pass (most PRs hit this immediately)
 #   * `completed` + anything else  →  fail. Main is broken; fix-forward in a
-#     follow-up PR. Admin-merge the fix PR to bypass this gate on it.
+#     follow-up PR. Label the fix PR `override-main-gate` to bypass this gate.
 #   * still `in_progress` / `queued` →  poll up to ~8 minutes. If main's run
 #     resolves green within that window, pass. If it resolves red, fail. If
 #     the timeout elapses with main still in flight, fail (the PR can be
@@ -51,9 +51,8 @@ name: Contract Tests Gate
 #     docs, infra) and shouldn't be blocked by a backend regression.
 #
 # The label is grep-able and survives in PR history, so the bypass is
-# auditable. Prefer this over admin-merge: admin-merge bypasses ALL
-# required checks (lint, build, codeql), losing safety nets that the
-# label-based override preserves.
+# auditable. It bypasses only this gate: the other required checks and the
+# approval still apply.
 #
 # Why not nightly cron?
 # =====================
@@ -142,7 +141,7 @@ jobs:
                 fi
                 echo "::error::Main's latest Contract Tests run is ${conclusion} (sha=${short_sha})"
                 echo "::error::Fix-forward in a follow-up PR before merging this one."
-                echo "::error::Recovery: verify the fix locally ('just backend test-contract'), then add the 'override-main-gate' label on the fix PR to bypass this gate. Prefer this over admin-merge — admin-merge bypasses every required check, not just this one."
+                echo "::error::Recovery: verify the fix locally ('just backend test-contract'), then add the 'override-main-gate' label on the fix PR to bypass this gate."
                 echo "::error::${url}"
                 exit 1
                 ;;

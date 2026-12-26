@@ -176,6 +176,12 @@ just test-contract
 
 4. **How changes land:**
     - Every change goes through a PR. Nothing is pushed directly to `main`.
+    - Every PR needs an approval from someone other than its author, given after
+      the last push. GitHub enforces this and nobody can bypass it. A new push
+      clears the approval, and so does a stacked PR moving onto `main` when its
+      parent merges.
+    - In an emergency, an org owner disables the ruleset in the repo settings,
+      merges, and enables it again.
     - PRs are merged with `gh pr merge --merge` — never squash, never rebase.
 
 ## Common Tasks
