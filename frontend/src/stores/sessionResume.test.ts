@@ -250,6 +250,57 @@ describe('two tabs sharing one stored session', () => {
     expect(useAuthStore.getState().refreshToken).toBe('R3');
   });
 
+  describe('on a page load while another tab is still resuming, with no access token stored', () => {
+    let grant: () => void = () => {};
+    beforeEach(() => {
+      const request = vi.fn((_name: string, _options: unknown, run: () => Promise<unknown>) => new Promise<void>((r) => (grant = r)).then(run));
+      Object.defineProperty(navigator, 'locks', { value: { request }, configurable: true });
+      useAuthStore.setState({ token: null, refreshToken: 'R1', user, isAuthenticated: false });
+      vi.mocked(authApi.refresh).mockResolvedValue(pair('new-access', 'R3'));
+    });
+
+    it('takes the pair the other tab got while this one waited for the lock', async () => {
+      useAuthStore.getState().initialize();
+      anotherTabRotated('tab2-access', 'R2');
+      grant();
+      await vi.waitFor(() => expect(useAuthStore.getState().isResumingSession).toBe(false));
+
+      expect(authApi.refresh).not.toHaveBeenCalled();
+      expect(useAuthStore.getState().refreshToken).toBe('R2');
+      expect(useAuthStore.getState().isAuthenticated).toBe(true);
+    });
+
+    it('does not take a stored pair whose access token has expired: exchanges its own', async () => {
+      useAuthStore.getState().initialize();
+      anotherTabRotated('old-access', 'R0');
+      grant();
+      await vi.waitFor(() => expect(useAuthStore.getState().isResumingSession).toBe(false));
+
+      expect(authApi.refresh).toHaveBeenCalledWith('R1');
+    });
+  });
+
+  it("a signed-in tab whose access token cannot be read never takes another org's pair", async () => {
+    // A page load with no access token stored leaves no claims from the resume.
+    useAuthStore.setState({ token: null, refreshToken: 'R0', user, isAuthenticated: false });
+    vi.mocked(authApi.refresh).mockResolvedValue(pair('new-access', 'R1'));
+    useAuthStore.getState().initialize();
+    await vi.waitFor(() => expect(useAuthStore.getState().isResumingSession).toBe(false));
+    const readable = vi.mocked(jwtDecode).getMockImplementation()!;
+    vi.mocked(jwtDecode).mockImplementation(((t: string) => {
+      if (t === 'unreadable') throw new Error('bad token');
+      return readable(t);
+    }) as typeof jwtDecode);
+    useAuthStore.setState({ token: 'unreadable', refreshToken: 'R1', isAuthenticated: true });
+    anotherTabRotated('org-b-access', 'R9');
+    vi.mocked(authApi.refresh).mockResolvedValue(pair('next-access', 'R2'));
+
+    await useAuthStore.getState().refresh();
+
+    expect(authApi.refresh).toHaveBeenLastCalledWith('R1');
+    expect(useAuthStore.getState().refreshToken).toBe('R2');
+  });
+
   it('exchanges the refresh token under a lock the tabs share', async () => {
     const request = vi.fn((_name: string, _options: unknown, run: () => Promise<unknown>) => run());
     Object.defineProperty(navigator, 'locks', { value: { request }, configurable: true });

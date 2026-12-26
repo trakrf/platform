@@ -322,7 +322,9 @@ export const useAuthStore = create<AuthState>()(
             try {
               // Another tab used this refresh token already: take the pair it
               // got instead of sending the used one again.
-              const stored = newerStoredPair(currentRefresh, tokenClaims(get().token) ?? resumedTokenClaims, get().user?.id);
+              const resuming = get().isResumingSession;
+              const ours = tokenClaims(get().token) ?? (resuming ? resumedTokenClaims : null);
+              const stored = newerStoredPair(currentRefresh, ours, get().user?.id, resuming);
               if (stored) {
                 if (replaced()) return !!get().token;
                 takeTokens(stored.token, stored.refreshToken);
@@ -383,7 +385,7 @@ export const useAuthStore = create<AuthState>()(
             // Another tab (a browser restoring tabs together) may have used
             // the refresh token since this one loaded. This write goes to the
             // shared store: take the newer one rather than write the old back.
-            const stored = newerStoredPair(get().refreshToken ?? '', resumedTokenClaims, get().user?.id);
+            const stored = newerStoredPair(get().refreshToken ?? '', resumedTokenClaims, get().user?.id, true);
             // Later pairs are measured against the one taken, not the expired one.
             if (stored) resumedTokenClaims = tokenClaims(stored.token);
             set({

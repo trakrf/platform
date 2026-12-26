@@ -61,16 +61,23 @@ export function tokenClaims(token: string | null): { orgId: number | null; exp: 
  * newer one than `ours` (the claims of this tab's access token). Never an older
  * one: a tab with an old copy may have written it back, and that refresh token
  * is used. Never another org's: an org switch leaves this tab's own valid.
+ * With no claims of its own, only while resuming and only a live pair.
  */
 export function newerStoredPair(
   ownRefresh: string,
   ours: ReturnType<typeof tokenClaims>,
-  userId: number | undefined
+  userId: number | undefined,
+  resuming: boolean
 ): { token: string; refreshToken: string } | null {
   const stored = storedSession();
-  if (!stored || !ours || stored.refreshToken === ownRefresh || stored.userId !== userId) return null;
+  if (!stored || stored.refreshToken === ownRefresh || stored.userId !== userId) return null;
   const theirs = tokenClaims(stored.token);
-  if (!theirs?.exp || theirs.orgId !== ours.orgId) return null;
+  if (!theirs?.exp) return null;
+  // No access token of its own to compare (it loaded while another tab was
+  // resuming): that tab's pair, if still live. Only while resuming, which
+  // loads the profile and its org after; a signed-in tab keeps its own.
+  if (!ours) return resuming && theirs.exp > Date.now() / 1000 ? stored : null;
+  if (theirs.orgId !== ours.orgId) return null;
   if (ours.exp && theirs.exp <= ours.exp) return null;
   return stored;
 }
