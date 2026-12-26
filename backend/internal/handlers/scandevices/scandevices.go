@@ -12,6 +12,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-playground/validator/v10"
+	"github.com/trakrf/platform/backend/internal/liveness"
 	"github.com/trakrf/platform/backend/internal/middleware"
 	modelerrors "github.com/trakrf/platform/backend/internal/models/errors"
 	"github.com/trakrf/platform/backend/internal/models/scandevice"
@@ -32,10 +33,34 @@ var validate = func() *validator.Validate {
 type Handler struct {
 	storage  *storage.Storage
 	registry *topicroute.Registry // TRA-922: reconciled after CRUD so the subscriber tracks topic changes
+	liveness *liveness.Tracker    // nil when MQTT ingestion is off
 }
 
 func NewHandler(storage *storage.Storage, registry *topicroute.Registry) *Handler {
 	return &Handler{storage: storage, registry: registry}
+}
+
+// WithLiveness makes List, Get and Update add last_heard_at and silent_since
+// from t. Without it, or with a nil t, the two keys are absent.
+func (h *Handler) WithLiveness(t *liveness.Tracker) *Handler {
+	h.liveness = t
+	return h
+}
+
+// addLiveness sets the liveness fields of d from the tracker. A zero time means
+// "unknown" and the field stays nil: omitempty drops a nil pointer, but it
+// keeps a pointer to a zero time.
+func (h *Handler) addLiveness(d *scandevice.ScanDevice) {
+	if h.liveness == nil {
+		return
+	}
+	lastHeard, silentSince := h.liveness.Snapshot(d.ID)
+	if !lastHeard.IsZero() {
+		d.LastHeardAt = &lastHeard
+	}
+	if !silentSince.IsZero() {
+		d.SilentSince = &silentSince
+	}
 }
 
 // validateTopicPrefix enforces the {org_slug}/ prefix on a publish_topic
@@ -135,6 +160,9 @@ func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 		httputil.WriteJSONError(w, r, http.StatusInternalServerError, modelerrors.ErrInternal, err.Error(), reqID)
 		return
 	}
+	for i := range devices {
+		h.addLiveness(&devices[i]) // the element, not a copy of it
+	}
 	httputil.WriteJSON(w, http.StatusOK, map[string]any{
 		"data":       devices,
 		"pagination": shared.Pagination{Page: offset/max(limit, 1) + 1, PerPage: limit, Total: total},
@@ -207,6 +235,7 @@ func (h *Handler) Get(w http.ResponseWriter, r *http.Request) {
 		httputil.Respond404(w, r, "scan device not found", reqID)
 		return
 	}
+	h.addLiveness(device)
 	httputil.WriteJSON(w, http.StatusOK, scandevice.ScanDeviceResponse{Data: *device})
 }
 
@@ -259,6 +288,9 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.reconcile(r.Context())
+	// After the reconcile: it syncs the tracker, so a device that this update
+	// made inactive shows no liveness.
+	h.addLiveness(device)
 	httputil.WriteJSON(w, http.StatusOK, scandevice.ScanDeviceResponse{Data: *device})
 }
 
