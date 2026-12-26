@@ -55,7 +55,9 @@ const (
 	slowRetryPolls = 20
 
 	sessionWait = 3 * time.Second
-	closeWait   = 15 * time.Second // an RPC's 10 s, and a rearm
+	// closeWait covers a write that meets a hung vendor app: an RPC's 10 s, a web
+	// logout, and a rearm with its logout.
+	closeWait = 30 * time.Second
 )
 
 // GetReaderError returns the reader's unresolved errors; empty when it has none.
@@ -122,10 +124,9 @@ func (a *Adapter) Close() {
 // started first.
 func (a *Adapter) currentProfile(ctx context.Context, session string) (Profile, error) {
 	if a.disarmed {
-		if err := a.ops.EnableEvent(ctx, session, a.cfg.EventID, true); err != nil {
+		if err := a.cycleEvent(ctx, session); err != nil {
 			return Profile{}, fmt.Errorf("cs463: the inventory event is stopped and did not start: %w", err)
 		}
-		a.disarmed = false
 	}
 	return a.ops.GetActiveProfile(ctx, session)
 }
@@ -198,17 +199,26 @@ func (a *Adapter) savedPorts(profileID string) (map[int]bool, error) {
 	return nil, fmt.Errorf("%s has no profile %q", a.cfg.ProfileFile, profileID)
 }
 
+// cycleEvent stops the event and starts it. A start alone can do nothing: see
+// Reconcile.
+func (a *Adapter) cycleEvent(ctx context.Context, session string) error {
+	a.disarmed = true // even on an error: the reader may have stopped it
+	if err := a.ops.EnableEvent(ctx, session, a.cfg.EventID, false); err != nil {
+		return fmt.Errorf("stop the inventory event: %w", err)
+	}
+	if err := a.ops.EnableEvent(ctx, session, a.cfg.EventID, true); err != nil {
+		return fmt.Errorf("start the inventory event: %w", err)
+	}
+	a.disarmed = false
+	return nil
+}
+
 func (a *Adapter) restartEvent(ctx context.Context) error {
 	session, err := a.login(ctx, false)
 	if err != nil {
 		return err
 	}
-	a.disarmed = true
-	if err = a.ops.EnableEvent(ctx, session, a.cfg.EventID, false); err == nil {
-		if err = a.ops.EnableEvent(ctx, session, a.cfg.EventID, true); err == nil {
-			a.disarmed = false
-		}
-	}
+	err = a.cycleEvent(ctx, session)
 	_ = a.ops.Logout(ctx, session)
 	if err != nil {
 		a.rearm(ctx)
@@ -224,9 +234,7 @@ func (a *Adapter) rearm(ctx context.Context) {
 	defer cancel()
 	session, err := a.login(ctx, false)
 	if err == nil {
-		if err = a.ops.EnableEvent(ctx, session, a.cfg.EventID, true); err == nil {
-			a.disarmed = false
-		}
+		err = a.cycleEvent(ctx, session)
 		_ = a.ops.Logout(ctx, session)
 	}
 	if err != nil {

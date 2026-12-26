@@ -254,8 +254,8 @@ func TestSetOperProfile_AFailedWriteStillRearms(t *testing.T) {
 			if err == nil {
 				t.Fatal("want an error")
 			}
-			if !reflect.DeepEqual(r.f.enableSeq, []bool{false, true}) {
-				t.Errorf("event calls %v, want stopped and started again", r.f.enableSeq)
+			if !reflect.DeepEqual(r.f.enableSeq, []bool{false, false, true}) {
+				t.Errorf("event calls %v, want stopped, then a full restart", r.f.enableSeq)
 			}
 			if !slices.Contains(r.f.callOrder, "LogoutServlet") {
 				t.Error("the web session was left open; it holds the only login slot")
@@ -443,7 +443,7 @@ func TestSetOperProfile_ForcesItsWayBackToStartTheEvent(t *testing.T) {
 	r.f.onServletLogin = func() { r.f.holderIP = "192.0.2.9" }
 	_, err := r.a.SetOperProfile(context.Background(), readerrpc.ReaderConfig{
 		Antennas: []readerrpc.AntennaConfig{{Antenna: 4, Enabled: true, PowerDBm: 25}}}, false)
-	if err == nil || !r.f.forced || !reflect.DeepEqual(r.f.enableSeq, []bool{false, true}) {
+	if err == nil || !r.f.forced || !reflect.DeepEqual(r.f.enableSeq, []bool{false, false, true}) {
 		t.Errorf("err %v, forced %v, events %v; want the write's error and the event started", err, r.f.forced, r.f.enableSeq)
 	}
 
@@ -465,6 +465,40 @@ func TestSetOperProfile_RestartsTheEventAfterWritingIt(t *testing.T) {
 	i := slices.Index(r.f.callOrder, "ModEvent")
 	if i < 0 || !slices.Equal(r.f.callOrder[i+1:], []string{"EnableEvent(false)", "EnableEvent(true)", "Logout"}) {
 		t.Errorf("calls %v, want a stop and a start after ModEvent", r.f.callOrder)
+	}
+}
+
+// A change that fails after the event was written leaves it armed but silent, also
+// when only the event was changed. A bare start would not help.
+func TestSetOperProfile_AFailureAfterWritingTheEventRestartsIt(t *testing.T) {
+	r := newFaultRig(t, "", "4", map[int]float64{4: 30})
+	dedup := 700
+	r.f.modEventErr = errors.New("timeout")
+	if _, err := r.a.SetOperProfile(context.Background(), readerrpc.ReaderConfig{DedupWindowMs: &dedup}, false); err == nil {
+		t.Fatal("want an error")
+	}
+	if !reflect.DeepEqual(r.f.enableSeq, []bool{false, true}) {
+		t.Errorf("event calls %v, want a full restart", r.f.enableSeq)
+	}
+}
+
+// 1.3.23 keeps listing an antenna that was turned off. Without the vendor's file
+// it cannot be told from a faulted one, and the settings panel would turn it on.
+func TestGetOperProfile_DoesNotGuessWhichAntennasAreOn(t *testing.T) {
+	r := newFaultRig(t, "", "1", map[int]float64{1: 30, 2: 30})
+	r.trip(2)
+	if cfg, err := r.a.GetOperProfile(context.Background(), false); err != nil || cfg.Antennas[1].Enabled {
+		t.Errorf("got %+v, %v; want antenna 2 off", cfg.Antennas, err)
+	}
+	if err := os.Remove(r.saved); err != nil {
+		t.Fatal(err)
+	}
+	if cfg, err := r.a.GetOperProfile(context.Background(), false); err == nil {
+		t.Errorf("got %+v, want an error", cfg.Antennas)
+	}
+	r.f.running = "1,2" // listed, but running: nothing to guess
+	if _, err := r.a.GetOperProfile(context.Background(), false); err != nil {
+		t.Errorf("every listed antenna runs: %v", err)
 	}
 }
 
@@ -512,11 +546,11 @@ func TestCheckAntennas_StartsAnEventThatStayedStopped(t *testing.T) {
 	}
 	r.f.enableEr, r.f.enableSeq = nil, nil
 	r.check(t)
-	if !reflect.DeepEqual(r.f.enableSeq, []bool{true}) {
-		t.Errorf("event calls %v, want it started", r.f.enableSeq)
+	if !reflect.DeepEqual(r.f.enableSeq, []bool{false, true}) {
+		t.Errorf("event calls %v, want it restarted", r.f.enableSeq)
 	}
 	r.check(t)
-	if len(r.f.enableSeq) != 1 {
+	if len(r.f.enableSeq) != 2 {
 		t.Errorf("event calls %v, want it left alone once it runs", r.f.enableSeq)
 	}
 }

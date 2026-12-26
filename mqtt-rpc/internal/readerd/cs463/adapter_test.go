@@ -45,6 +45,8 @@ type fakeOps struct {
 	logics    map[string]EntityRow
 	modEvents []url.Values // recorded ModEvent calls
 
+	modEventErr error
+
 	// GPO: guarded because a pulse releases from its own goroutine.
 	mu       sync.Mutex
 	gpoCalls []gpoCall
@@ -220,7 +222,7 @@ func (f *fakeOps) ListTriggeringLogic(ctx context.Context, session string) (map[
 func (f *fakeOps) ModEvent(ctx context.Context, session string, p url.Values) error {
 	f.callOrder = append(f.callOrder, "ModEvent")
 	f.modEvents = append(f.modEvents, p)
-	return nil
+	return f.modEventErr
 }
 
 func profile(id, antennaPort string, powers map[int]float64) Profile {
@@ -409,7 +411,7 @@ func TestSetOperProfile_PowerNotAppliedFails(t *testing.T) {
 	if !strings.Contains(err.Error(), "power not applied") {
 		t.Errorf("error = %v, want it to say the power was not applied", err)
 	}
-	if !reflect.DeepEqual(f.enableSeq, []bool{false, true}) {
+	if !reflect.DeepEqual(f.enableSeq, []bool{false, false, true}) {
 		t.Errorf("event calls %v, want it started again after a failed write", f.enableSeq)
 	}
 }

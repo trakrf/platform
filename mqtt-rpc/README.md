@@ -94,7 +94,8 @@ the port, a loose connector, a bad cable or antenna. The daemon checks every
    5 minutes.
 2. **Reports it**: `antenna_faults` on the retained status and in `GetStatus`.
 3. **Tries it again** at the same power on the first check, for a brief fault.
-4. **Lowers its power** if it is still faulted on the next check: 3 dB a check,
+4. **Lowers its power** if it is still faulted on the next check, or faults again
+   within 10 minutes: 3 dB a check,
    to a floor of **20 dBm**, where a port with nothing on it no longer trips.
    `power_reduced` then shows what was asked for and what is applied, also after
    a restart (`/opt/trakrf/recovery/power-reduced.json`). An antenna that still

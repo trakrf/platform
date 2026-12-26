@@ -152,7 +152,9 @@ func main() {
 		Log:             &logger,
 	})
 	d.SetHealth(monitor.Health())
-	go monitor.Run(ctx)
+	mctx, stopMonitor := context.WithCancel(ctx)
+	defer stopMonitor() // first of the defers: Close waits for what it is doing
+	go monitor.Run(mctx)
 
 	logger.Info().
 		Str("base_topic", cfg.Broker.BaseTopic).

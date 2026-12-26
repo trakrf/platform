@@ -158,7 +158,9 @@ cat > "$T/mqtt-rpcctl" <<'EOF'
 case "$*" in
   *GetStatus*) printf '%s\n' "$STATUS" ;;
   *GetOperProfile*) echo '{"result":{"antennas":[{"antenna":1,"enabled":true,"power_dbm":27.5}]}}' ;;
-  *SetOperProfile*) grep -oE '"power_dbm":[0-9.]+' <<<"$*" >> "$POWERS"; echo '{"result":{}}' ;;
+  *SetOperProfile*) grep -oE '"power_dbm":[0-9.]+' <<<"$*" >> "$POWERS"
+    case " ${FAIL_SETS:-} " in *" $(wc -l < "$POWERS") "*) echo "reader busy" >&2; exit 1 ;; esac
+    echo '{"result":{}}' ;;
 esac
 EOF
 chmod +x "$T/mqtt-rpcctl"; export MQTT_RPCCTL=$T/mqtt-rpcctl POWERS=$T/powers STATUS='{"result":{"reading":true}}'
@@ -197,6 +199,13 @@ eq "rpc puts the power back" "$(tr '\n' ' ' < "$POWERS")" '"power_dbm":26.5 "pow
 out=$(STATUS=$lowered rpc); eq "rpc on a lowered antenna is no error" $? 0
 eq "rpc keeps the lowered power" "$(cat "$POWERS")" ""
 out=$(STATUS=$other rpc); eq "rpc runs beside an error of no antenna" "$(wc -l < "$POWERS")" 2
+# shellcheck disable=SC2317,SC2329
+sleep() { :; }; export -f sleep
+out=$(FAIL_SETS=2 rpc); eq "rpc tries again to put the power back" "$? $(tail -1 "$POWERS")" '0 "power_dbm":27.5'
+out=$(FAIL_SETS="2 3 4 5 6 7 8 9" rpc); eq "rpc fails when it cannot" $? 2
+eq "and says which power to set" "$(grep -c '27.5 dBm' <<<"$(tail -1 <<<"$out")")" 1
+out=$(FAIL_SETS=1 rpc); eq "rpc fails when the first change does" "$? $(tail -1 "$POWERS")" '2 "power_dbm":27.5'
+unset -f sleep
 unset MQTT_RPCCTL
 # `check` only: it never reaches the power-off line, so this is safe to run here
 poweroff_check() { SSH_STUB=run bash "$HERE/commission.sh" poweroff cs463-0a1b2c check 2>&1 < /dev/null; }

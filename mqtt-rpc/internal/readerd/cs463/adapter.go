@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -243,15 +244,17 @@ func (a *Adapter) GetOperProfile(ctx context.Context, force bool) (readerrpc.Rea
 	}
 	defer func() { _ = a.ops.Logout(ctx, session) }()
 
-	prof, _, err := a.activeProfile(ctx, session)
+	prof, err := a.currentProfile(ctx, session)
 	if err != nil {
-		a.log.Warn().Err(err).Msg("cannot check for faulted antennas; showing the saved ones")
-		if prof, err = a.currentProfile(ctx, session); err != nil {
-			return readerrpc.ReaderConfig{}, err
-		}
-		// The running profile leaves a faulted antenna out. Shown as off, it would be
-		// turned off for good by a settings panel that sends back what it read.
-		if prof.Attrs["reconfigAntennaPortError"] == "true" {
+		return readerrpc.ReaderConfig{}, err
+	}
+	// With reconfigure on, the running profile leaves a faulted antenna out, so the
+	// saved one says which are on. A wrong answer here does not stay a wrong answer:
+	// a settings panel sends back what it read.
+	if prof.Attrs["reconfigAntennaPortError"] == "true" {
+		running := enabledSet(prof)
+		listed, err := a.ops.GetReaderError(ctx, session)
+		if err != nil || slices.ContainsFunc(listed, func(f readerrpc.AntennaFault) bool { return f.Antenna != 0 && !running[f.Antenna] }) {
 			saved, err := a.savedPorts(prof.ID)
 			if err != nil {
 				return readerrpc.ReaderConfig{}, fmt.Errorf("cs463: cannot tell which antennas are on: %w", err)
@@ -439,27 +442,24 @@ func (a *Adapter) setOperProfile(ctx context.Context, cfg readerrpc.ReaderConfig
 		if cfg.AntennaDifferentiation != nil {
 			p.Set("antennaDifferentiation", strconv.FormatBool(*cfg.AntennaDifferentiation))
 		}
+		// It is written with enable=true, which can leave it armed but silent. From
+		// here only a stop and a start will do, also when this change fails.
+		a.disarmed = true
 		if err := a.ops.ModEvent(ctx, session, p); err != nil {
 			_ = a.ops.Logout(ctx, session)
 			return readerrpc.SetConfigResult{}, fmt.Errorf("cs463: write event knobs: %w", err)
 		}
 	}
-	// Re-arm the inventory event so changes take effect on the next cycle. ModEvent
-	// wrote it with enable=true, after which a bare start can do nothing (see
-	// Reconcile), so it is stopped again first.
-	if !a.disarmed || needEvent {
-		if err := a.ops.EnableEvent(ctx, session, a.cfg.EventID, false); err != nil {
-			_ = a.ops.Logout(ctx, session)
-			return readerrpc.SetConfigResult{}, fmt.Errorf("cs463: re-arm disable: %w", err)
-		}
-		a.disarmed = true
+	// Re-arm the inventory event so changes take effect on the next cycle.
+	if needEvent {
+		err = a.cycleEvent(ctx, session)
+	} else if err = a.ops.EnableEvent(ctx, session, a.cfg.EventID, true); err == nil {
+		a.disarmed = false // Phase A stopped it
 	}
-	if err := a.ops.EnableEvent(ctx, session, a.cfg.EventID, true); err != nil {
-		_ = a.ops.Logout(ctx, session)
-		return readerrpc.SetConfigResult{}, fmt.Errorf("cs463: re-arm enable: %w", err)
-	}
-	a.disarmed = false
 	_ = a.ops.Logout(ctx, session)
+	if err != nil {
+		return readerrpc.SetConfigResult{}, fmt.Errorf("cs463: re-arm: %w", err)
+	}
 
 	if len(a.reduced) > 0 && len(cfg.Antennas) > 0 && profileID == NameProfile {
 		for _, ac := range cfg.Antennas {

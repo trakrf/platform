@@ -3,6 +3,7 @@ package readerd
 import (
 	"context"
 	"errors"
+	"maps"
 	"reflect"
 	"sync"
 	"time"
@@ -42,6 +43,10 @@ func DefaultHealthPolicy() HealthPolicy {
 		AutoRecover:    true,
 	}
 }
+
+// faultMemory is how long an antenna has to stay clean before a new fault counts
+// as its first.
+const faultMemory = 10 * time.Minute
 
 const (
 	probeTimeout      = 10 * time.Second
@@ -87,8 +92,8 @@ type MonitorDeps struct {
 	CloudServer func() string
 	// Antennas returns the antennas the reader has shut off and the ones running
 	// lowered. It is called every tick /API is healthy and the config is not
-	// pending. RecoverAntennas tries the faulted ones again, given how many checks
-	// in a row, this one included, tried each of them. nil turns either off.
+	// pending. RecoverAntennas tries the faulted ones again, given how many checks,
+	// this one included, tried each of them (see faultMemory). nil turns either off.
 	Antennas func(ctx context.Context) ([]readerrpc.AntennaFault, []readerrpc.PowerReduction, error)
 	// FaultRecovery turns on the setting that keeps the good antennas reading
 	// beside a faulted one. It runs after each reconcile, until it succeeds.
@@ -128,8 +133,9 @@ type Monitor struct {
 	lastRecovery  time.Time
 	recoveryErr   string      // why the last FaultRecovery failed
 	antennaErrs   int         // consecutive antenna checks that failed
-	faultPolls    map[int]int // consecutive checks that tried each faulted antenna
-	recoverFailed time.Time   // when RecoverAntennas last failed; zero after it worked
+	faultPolls    map[int]int // checks that tried each faulted antenna
+	lastFault     map[int]time.Time
+	recoverFailed time.Time // when RecoverAntennas last failed; zero after it worked
 }
 
 // NewMonitor builds a monitor. It reads the persisted reboot count once so the
@@ -147,6 +153,8 @@ func NewMonitor(p HealthPolicy, deps MonitorDeps) *Monitor {
 		deps:          deps,
 		log:           log.With().Str("component", "health").Logger(),
 		needReconcile: deps.Reconcile != nil,
+		faultPolls:    map[int]int{},
+		lastFault:     map[int]time.Time{},
 	}
 	m.h = readerrpc.Health{API: readerrpc.APIUnknown, GoldenConfig: readerrpc.GoldenOff}
 	if deps.Reconcile != nil {
@@ -306,12 +314,18 @@ func (m *Monitor) checkAntennas(ctx context.Context, h *readerrpc.Health) {
 	}
 	h.AntennaFaults, h.PowerReduced = faults, reduced
 	// Only a try that happened counts: the second one lowers the power for good.
-	tried, polls := map[int]int{}, map[int]int{}
-	for _, f := range faults {
-		tried[f.Antenna] = m.faultPolls[f.Antenna]
-		polls[f.Antenna] = tried[f.Antenna] + 1
+	now := m.deps.Now()
+	for antenna, last := range m.lastFault {
+		if now.Sub(last) >= faultMemory {
+			delete(m.lastFault, antenna)
+			delete(m.faultPolls, antenna)
+		}
 	}
-	m.faultPolls = tried
+	polls := maps.Clone(m.faultPolls)
+	for _, f := range faults {
+		m.lastFault[f.Antenna] = now
+		polls[f.Antenna]++
+	}
 	if h.GoldenConfig == readerrpc.GoldenPending {
 		return // the reconcile comes first, and starts the event itself
 	}
@@ -322,7 +336,6 @@ func (m *Monitor) checkAntennas(ctx context.Context, h *readerrpc.Health) {
 	if len(faults) == 0 || !m.policy.AutoRecover || m.deps.RecoverAntennas == nil {
 		return
 	}
-	now := m.deps.Now()
 	if !m.recoverFailed.IsZero() && now.Sub(m.recoverFailed) < m.policy.ReconcileRetry {
 		return
 	}

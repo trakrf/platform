@@ -72,10 +72,25 @@ func TestAntennaFault_ABriefOneKeepsItsPower(t *testing.T) {
 		r.faults = trip
 		r.tick()
 		r.faults = nil
-		r.tick()
+		r.run(H, faultMemory+r.m.policy.Interval)
 	}
 	if r.lowered != 0 {
 		t.Errorf("lowered %d times for faults that cleared on the first try", r.lowered)
+	}
+}
+
+// Every try pauses all antennas. One that runs for half a minute and trips again
+// has to be lowered, not tried at the same power for ever.
+func TestAntennaFault_OneThatKeepsComingBackIsLowered(t *testing.T) {
+	r := newAntennaRig(t, true)
+	r.faults = trip
+	r.tick()
+	r.faults = nil
+	r.tick()
+	r.faults = trip
+	r.tick()
+	if r.retried != 1 || r.lowered != 1 {
+		t.Errorf("retried %d, lowered %d; want one try, then a step", r.retried, r.lowered)
 	}
 }
 

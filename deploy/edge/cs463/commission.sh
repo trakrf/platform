@@ -462,8 +462,13 @@ EOF
   case $ants in *"FAULT antenna"*) die "an antenna on $READER is shut off (see the lines above)" ;; esac
 }
 
+set_power() {   # set_power <place> <antenna> <dBm>
+  say "SetOperProfile antenna $2 $3 dBm"
+  ctl "$1" call -method Reader.SetOperProfile -params "{\"antennas\":[{\"antenna\":$2,\"enabled\":true,\"power_dbm\":$3}]}"
+}
+
 step_rpc() {   # rpc <reader> <place>: a control round trip. It lowers the model's antenna 1 dB, then puts its power back
-  local place=${1:?usage: rpc <reader> <place>} ant p v
+  local place=${1:?usage: rpc <reader> <place>} ant p v changed=1
   ant=$(model_antenna "$MODEL")
   say GetCapabilities; ctl "$place" call -method Reader.GetCapabilities
   # A power change clears the daemon's record of what it lowered, and why.
@@ -473,9 +478,14 @@ step_rpc() {   # rpc <reader> <place>: a control round trip. It lowers the model
     return 0 ;;
   esac
   p=$(ctl "$place" call -method Reader.GetOperProfile | jq -er --argjson a "$ant" '.result.antennas[] | select(.antenna == $a and .enabled) | .power_dbm') || die "antenna $ant is not enabled on $READER"
-  for v in "$(jq -n "$p - 1")" "$p"; do
-    say "SetOperProfile antenna $ant $v dBm"; ctl "$place" call -method Reader.SetOperProfile -params "{\"antennas\":[{\"antenna\":$ant,\"enabled\":true,\"power_dbm\":$v}]}"
+  set_power "$place" "$ant" "$(jq -n "$p - 1")" || changed=0
+  # Also after a failed change: one that timed out may still have landed.
+  for v in 1 2 3 4; do
+    set_power "$place" "$ant" "$p" && break
+    [ "$v" != 4 ] || die "the power is NOT back: set antenna $ant to $p dBm with ctl"
+    sleep 10
   done
+  [ $changed = 1 ] || die "the reader refused a power change; antenna $ant is back at $p dBm"
   say GetOperProfile; ctl "$place" call -method Reader.GetOperProfile
 }
 
