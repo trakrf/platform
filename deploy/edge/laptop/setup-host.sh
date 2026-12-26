@@ -207,15 +207,17 @@ step_demo_lan() {
   fi
 
   nmcli con up br-demo >/dev/null
-  # The dispatcher runs just after the bridge is up; give it a few seconds.
+  nmcli con up br-demo-wired >/dev/null 2>&1 || log "  $WIRED_IF: no carrier (fine until the PoE switch is plugged in)"
+  con_exists br-demo-ap && { nmcli con up br-demo-ap >/dev/null || log "  WARNING: AP failed to start"; }
+  # Checked after the wired port and the access point are up, so a missing
+  # address does not leave them down. The dispatcher runs just after the bridge
+  # is up; give it a few seconds.
   for _ in 1 2 3 4 5; do
     ip -4 addr show br-demo | grep -qF "inet $FACTORY_ADDR " && break
     sleep 1
   done
   ip -4 addr show br-demo | grep -qF "inet $FACTORY_ADDR " \
     || die "br-demo did not take $FACTORY_ADDR (is NetworkManager-dispatcher enabled?)"
-  nmcli con up br-demo-wired >/dev/null 2>&1 || log "  $WIRED_IF: no carrier (fine until the PoE switch is plugged in)"
-  con_exists br-demo-ap && { nmcli con up br-demo-ap >/dev/null || log "  WARNING: AP failed to start"; }
   ip -4 route show default dev "$UPLINK_IF" | grep -q . || die "uplink default route lost after demo-lan"
 }
 

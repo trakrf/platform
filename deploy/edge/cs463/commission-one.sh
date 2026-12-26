@@ -2,8 +2,7 @@
 # Run every commission.sh step for one factory-fresh reader, in order.
 # Runs on the operator machine. Stops at the first step that exits with an
 # error, and pauses for the three things a person has to do: plug in, antenna,
-# tag. `health` and `poweroff` report what they found without failing, so read
-# their last lines: no reads, or "NOT powering off", does not stop this script.
+# tag.
 #
 #   ./commission-one.sh <reader-key> <place> <location-key> "<Location name>"
 #   ./commission-one.sh cs463-aabbcc dock-door-3 dock "Dock"
@@ -12,15 +11,15 @@
 #   FROM=install ./commission-one.sh cs463-aabbcc dock-door-3 dock "Dock"
 set -euo pipefail
 
-[ $# -eq 4 ] || { sed -n '2,12p' "$0"; exit 1; }
-# commission.sh only accepts a lower-case reader key
+[ $# -eq 4 ] || { sed -n '2,11p' "$0"; exit 1; }
+# lower case, as the SSH alias that commission.sh writes
 R=${1,,} P=$2 LOC=$3 LOCNAME=$4
 FROM=${FROM:-first}
 cd "$(dirname "$0")"
 FACTORY_IP=${FACTORY_IP:-192.168.25.160}   # from the environment only; commission.env is not read here
 
 STEPS=(first link setup register cloudserver heartbeat seed install recover ready release health rpc poweroff)
-[[ " ${STEPS[*]} " == *" $FROM "* ]] || { echo "FROM must be one of: ${STEPS[*]}"; exit 1; }
+[[ $FROM != *" "* && " ${STEPS[*]} " == *" $FROM "* ]] || { echo "FROM must be one of: ${STEPS[*]}"; exit 1; }
 
 pause() { read -rp ">>> $1 Press Enter to continue (Ctrl-C to stop). " || { echo; echo "stopped: no answer"; exit 1; }; }
 
@@ -51,13 +50,19 @@ for step in "${STEPS[@]}"; do
       sudo -v
       run first "$R" ;;
     register)   run register "$R" "$P" "$LOC" "$LOCNAME" ;;
-    cloudserver|ready|release|rpc)
-      [ "$step" = release ] && echo "(release prints nothing for about 3 minutes. It is not hung.)"
-      run "$step" "$R" "$P" ;;
+    cloudserver|ready|release|rpc) run "$step" "$R" "$P" ;;
     seed)
       run seed "$R"
       echo "Waiting for the reader to accept SSH again..."
-      until ssh -o ConnectTimeout=5 "$R" true 2>/dev/null; do sleep 5; done ;;
+      tries=0
+      until ssh -o ConnectTimeout=5 "$R" true 2>/dev/null; do
+        tries=$((tries + 1))
+        if [ $tries -ge 60 ]; then   # 5 to 10 minutes
+          echo "$R did not accept SSH in 60 tries. When it does, resume with: FROM=install ./commission-one.sh $R $P $LOC \"$LOCNAME\""
+          exit 1
+        fi
+        sleep 5
+      done ;;
     install)
       pause "Connect an antenna to ANT 1."
       run install "$R" ;;
@@ -71,4 +76,4 @@ for step in "${STEPS[@]}"; do
   esac
 done
 
-echo; echo "DONE: $R at $P. Check the health and poweroff lines above."
+echo; echo "DONE: $R at $P."
