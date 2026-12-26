@@ -393,6 +393,98 @@ func TestRecoverAntennas_DoesNotLowerBlind(t *testing.T) {
 	}
 }
 
+// READERD_RECONCILE=false pins the reader's config, and a profile that is not
+// ours is an operator's: a write would also clear its filters.
+func TestRecoverAntennas_LeavesAPinnedOrForeignProfile(t *testing.T) {
+	r := newFaultRig(t, "", "1,2", map[int]float64{1: 30, 2: 30})
+	r.a.cfg.Pinned = true
+	r.f.profiles[0].Attrs["reconfigAntennaPortError"] = "false"
+	r.trip(2)
+	if _, err := r.a.RecoverAntennas(context.Background(), map[int]int{2: 2}); err != nil || r.f.setPorts != nil {
+		t.Errorf("pinned: %v, wrote %v; want nothing written", err, r.f.setPorts)
+	}
+
+	for _, reconfig := range []string{"false", "true"} {
+		r = newFaultRig(t, "", "1,2", map[int]float64{1: 30, 2: 30})
+		r.f.profiles[0].ID = "Default Profile"
+		r.f.profiles[0].Attrs["reconfigAntennaPortError"] = reconfig
+		r.trip(1)
+		if faults, _ := r.check(t); len(faults) != 1 {
+			t.Errorf("faults = %+v, want it reported", faults)
+		}
+		if _, err := r.a.RecoverAntennas(context.Background(), map[int]int{1: 2}); err != nil || r.f.setPorts != nil || r.f.enableSeq != nil {
+			t.Errorf("foreign, reconfigure %s: %v, wrote %v, events %v; want it left alone", reconfig, err, r.f.setPorts, r.f.enableSeq)
+		}
+	}
+}
+
+// Another profile being active for a while says nothing about the antenna that
+// was lowered in ours.
+func TestPowerReduction_KeptWhileAnotherProfileIsActive(t *testing.T) {
+	r := newFaultRig(t, "", "4", map[int]float64{4: 30})
+	want := []readerrpc.PowerReduction{{Antenna: 4, RequestedDBm: 30, AppliedDBm: 27}}
+	r.a.reduced = want
+	r.f.profiles[0].ID = "Default Profile"
+	r.check(t)
+	if _, err := r.a.SetOperProfile(context.Background(), readerrpc.ReaderConfig{
+		Antennas: []readerrpc.AntennaConfig{{Antenna: 4, Enabled: true, PowerDBm: 25}}}, false); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(r.a.reduced, want) {
+		t.Errorf("reduced = %+v, want %+v", r.a.reduced, want)
+	}
+}
+
+// Someone can take the reader's only login slot while the daemon has the event
+// stopped. Waiting for them would leave the reader silent.
+func TestSetOperProfile_ForcesItsWayBackToStartTheEvent(t *testing.T) {
+	r := newFaultRig(t, "", "4", map[int]float64{4: 30})
+	r.f.setErr = errors.New("html")
+	r.f.onServletLogin = func() { r.f.holderIP = "192.0.2.9" }
+	_, err := r.a.SetOperProfile(context.Background(), readerrpc.ReaderConfig{
+		Antennas: []readerrpc.AntennaConfig{{Antenna: 4, Enabled: true, PowerDBm: 25}}}, false)
+	if err == nil || !r.f.forced || !reflect.DeepEqual(r.f.enableSeq, []bool{false, true}) {
+		t.Errorf("err %v, forced %v, events %v; want the write's error and the event started", err, r.f.forced, r.f.enableSeq)
+	}
+
+	r = newFaultRig(t, "", "4", map[int]float64{4: 30})
+	r.f.holderIP = "192.0.2.9"
+	if _, _, err := r.a.CheckAntennas(context.Background()); err == nil || r.f.forced {
+		t.Errorf("err %v, forced %v; a running reader must not log anyone out", err, r.f.forced)
+	}
+}
+
+// Writing the event with enable=true can leave it armed but silent. Only a stop
+// and a start after that write is known to make it read.
+func TestSetOperProfile_RestartsTheEventAfterWritingIt(t *testing.T) {
+	r := newFaultRig(t, "", "4", map[int]float64{4: 30})
+	dwell, dedup := 300, 700
+	if _, err := r.a.SetOperProfile(context.Background(), readerrpc.ReaderConfig{DwellMs: &dwell, DedupWindowMs: &dedup}, false); err != nil {
+		t.Fatal(err)
+	}
+	i := slices.Index(r.f.callOrder, "ModEvent")
+	if i < 0 || !slices.Equal(r.f.callOrder[i+1:], []string{"EnableEvent(false)", "EnableEvent(true)", "Logout"}) {
+		t.Errorf("calls %v, want a stop and a start after ModEvent", r.f.callOrder)
+	}
+}
+
+// The settings panel sends back what it read, so an antenna wrongly shown as off
+// would be turned off for good.
+func TestGetOperProfile_NoFaultListKeepsAFaultedAntennaOn(t *testing.T) {
+	r := newFaultRig(t, "", "1,2", map[int]float64{1: 30, 2: 30})
+	r.trip(2)
+	r.f.faultErr = errors.New("timeout")
+	if cfg, err := r.a.GetOperProfile(context.Background(), false); err != nil || !cfg.Antennas[0].Enabled || !cfg.Antennas[1].Enabled || cfg.Antennas[2].Enabled {
+		t.Errorf("got %+v, %v; want 1 and 2 on", cfg.Antennas, err)
+	}
+	if err := os.Remove(r.saved); err != nil {
+		t.Fatal(err)
+	}
+	if cfg, err := r.a.GetOperProfile(context.Background(), false); err == nil {
+		t.Errorf("got %+v, want an error: which antennas are on is not known", cfg.Antennas)
+	}
+}
+
 // With reconfigure off the list cannot be trusted and every antenna stops, so
 // the setting is turned on first and the power left alone.
 func TestRecoverAntennas_TurnsReconfigureOnFirst(t *testing.T) {

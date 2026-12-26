@@ -39,6 +39,9 @@ type readerOps interface {
 
 // AdapterConfig holds the static facts the adapter needs about this reader.
 type AdapterConfig struct {
+	// Pinned is READERD_RECONCILE=false: the daemon does not turn on settings of its
+	// own in the operation profile.
+	Pinned bool
 	// AntennaCount is the highest antenna port number (4 on both models: a
 	// CS203X's two antennas are ports 3 and 4).
 	AntennaCount int
@@ -242,9 +245,19 @@ func (a *Adapter) GetOperProfile(ctx context.Context, force bool) (readerrpc.Rea
 
 	prof, _, err := a.activeProfile(ctx, session)
 	if err != nil {
-		a.log.Warn().Err(err).Msg("cannot check for faulted antennas; one may be shown as off")
+		a.log.Warn().Err(err).Msg("cannot check for faulted antennas; showing the saved ones")
 		if prof, err = a.currentProfile(ctx, session); err != nil {
 			return readerrpc.ReaderConfig{}, err
+		}
+		// The running profile leaves a faulted antenna out. Shown as off, it would be
+		// turned off for good by a settings panel that sends back what it read.
+		if prof.Attrs["reconfigAntennaPortError"] == "true" {
+			saved, err := a.savedPorts(prof.ID)
+			if err != nil {
+				return readerrpc.ReaderConfig{}, fmt.Errorf("cs463: cannot tell which antennas are on: %w", err)
+			}
+			prof.Attrs = cloneAttrs(prof.Attrs)
+			prof.Attrs["antenna_port"] = joinPorts(sortedEnabledPorts(saved))
 		}
 	}
 
@@ -299,19 +312,7 @@ func (a *Adapter) SetOperProfile(ctx context.Context, cfg readerrpc.ReaderConfig
 		return readerrpc.SetConfigResult{}, err
 	}
 	defer unlock()
-	res, err := a.setOperProfile(ctx, cfg, force)
-	if err == nil && len(a.reduced) > 0 && len(cfg.Antennas) > 0 {
-		for _, ac := range cfg.Antennas {
-			for _, r := range a.reduced {
-				// The same power sent back is a settings panel saving what it read.
-				if r.Antenna == ac.Antenna && (!ac.Enabled || ac.PowerDBm != r.AppliedDBm) {
-					a.reduced = withoutAntenna(a.reduced, ac.Antenna)
-				}
-			}
-		}
-		a.saveReduced()
-	}
-	return res, err
+	return a.setOperProfile(ctx, cfg, force)
 }
 
 func (a *Adapter) setOperProfile(ctx context.Context, cfg readerrpc.ReaderConfig, force bool) (readerrpc.SetConfigResult, error) {
@@ -443,8 +444,10 @@ func (a *Adapter) setOperProfile(ctx context.Context, cfg readerrpc.ReaderConfig
 			return readerrpc.SetConfigResult{}, fmt.Errorf("cs463: write event knobs: %w", err)
 		}
 	}
-	// Re-arm the inventory event so changes take effect on the next cycle.
-	if !a.disarmed {
+	// Re-arm the inventory event so changes take effect on the next cycle. ModEvent
+	// wrote it with enable=true, after which a bare start can do nothing (see
+	// Reconcile), so it is stopped again first.
+	if !a.disarmed || needEvent {
 		if err := a.ops.EnableEvent(ctx, session, a.cfg.EventID, false); err != nil {
 			_ = a.ops.Logout(ctx, session)
 			return readerrpc.SetConfigResult{}, fmt.Errorf("cs463: re-arm disable: %w", err)
@@ -458,6 +461,18 @@ func (a *Adapter) setOperProfile(ctx context.Context, cfg readerrpc.ReaderConfig
 	a.disarmed = false
 	_ = a.ops.Logout(ctx, session)
 
+	if len(a.reduced) > 0 && len(cfg.Antennas) > 0 && profileID == NameProfile {
+		for _, ac := range cfg.Antennas {
+			for _, r := range a.reduced {
+				// The same power sent back is a settings panel saving what it read, or
+				// the daemon's own step.
+				if r.Antenna == ac.Antenna && (!ac.Enabled || ac.PowerDBm != r.AppliedDBm) {
+					a.reduced = withoutAntenna(a.reduced, ac.Antenna)
+				}
+			}
+		}
+		a.saveReduced()
+	}
 	return readerrpc.SetConfigResult{
 		Applied:     readerrpc.AppliedPendingReload,
 		EffectiveAt: "next_inventory_cycle",
@@ -502,7 +517,9 @@ func busyErr(holderIP string) error {
 }
 
 // login opens an /API session, force-logging-out a held session first when force
-// is set. On a busy reader without force it returns a *readerrpc.BusyError.
+// is set. On a busy reader without force it returns a *readerrpc.BusyError. It
+// always forces while the daemon has the inventory event stopped: whoever took the
+// slot would otherwise keep the reader silent until they log out.
 func (a *Adapter) login(ctx context.Context, force bool) (string, error) {
 	session, holderIP, err := a.ops.Login(ctx)
 	if err != nil {
@@ -511,16 +528,16 @@ func (a *Adapter) login(ctx context.Context, force bool) (string, error) {
 	if session != "" {
 		return session, nil
 	}
-	if !force {
+	if !force && !a.disarmed {
 		return "", busyErr(holderIP)
 	}
 	// The daemon logs in as its own reader user, so a held slot for that user
 	// is normally the daemon's own leftover session. But forceLogout is not
 	// per-user: it ends ALL reader sessions, a person in the vendor UI included.
-	// It stays the operator-confirmed last resort (force=true) and is never
-	// silent. Waiting out the session timeout instead does not fit the 10 s RPC
+	// It stays the last resort, operator-confirmed (force=true) or to start reads
+	// again, and is never silent. Waiting out the session timeout instead does not fit the 10 s RPC
 	// budget, so it is not attempted.
-	a.log.Warn().Str("held_by", holderIP).Msg("reader session held; force=true, so forcing logout of all reader sessions (vendor UI included)")
+	a.log.Warn().Str("held_by", holderIP).Bool("force", force).Bool("reads_stopped", a.disarmed).Msg("reader session held; forcing logout of all reader sessions (vendor UI included)")
 	if err := a.ops.ForceLogout(ctx); err != nil {
 		return "", fmt.Errorf("cs463: force logout: %w", err)
 	}

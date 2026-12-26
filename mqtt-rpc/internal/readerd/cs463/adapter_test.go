@@ -70,6 +70,8 @@ type fakeOps struct {
 	faults   []readerrpc.AntennaFault
 	faultErr error
 	onSet    func()
+	// onServletLogin runs on each web login.
+	onServletLogin func()
 	// running, when set, is antenna_port while the event runs: the saved ports
 	// without the faulted ones. Only used with faults listed.
 	running string
@@ -135,6 +137,9 @@ func (f *fakeOps) GetProfile(ctx context.Context, session, id string) (Profile, 
 
 func (f *fakeOps) LoginServlet(ctx context.Context) error {
 	f.callOrder = append(f.callOrder, "LoginServlet")
+	if f.onServletLogin != nil {
+		f.onServletLogin()
+	}
 	return f.loginServletEr
 }
 

@@ -319,7 +319,13 @@ func (a *Adapter) RecoverAntennas(ctx context.Context, polls map[int]int) ([]rea
 	if err != nil || len(faults) == 0 {
 		return a.reduced, err
 	}
+	if prof.ID != NameProfile {
+		return a.reduced, nil // an operator's own profile; a write would clear its filters
+	}
 	if prof.Attrs["reconfigAntennaPortError"] != "true" {
+		if a.cfg.Pinned {
+			return a.reduced, nil
+		}
 		// Without it the fault list cannot be trusted, so nothing is lowered on it.
 		return a.reduced, a.turnOnFaultRecovery(ctx, prof)
 	}
@@ -368,6 +374,9 @@ func (a *Adapter) RecoverAntennas(ctx context.Context, polls map[int]int) ([]rea
 // the two figures is a step that did not land; anything else means a person
 // changed it, and it is no longer the daemon's reduction.
 func (a *Adapter) syncReduced(prof Profile) {
+	if prof.ID != NameProfile {
+		return // only our profile is ever lowered; another says nothing about it
+	}
 	on := enabledSet(prof)
 	var out []readerrpc.PowerReduction
 	changed := false

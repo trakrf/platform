@@ -2,6 +2,7 @@ package readerd
 
 import (
 	"context"
+	"errors"
 	"reflect"
 	"sync"
 	"time"
@@ -87,7 +88,7 @@ type MonitorDeps struct {
 	// Antennas returns the antennas the reader has shut off and the ones running
 	// lowered. It is called every tick /API is healthy and the config is not
 	// pending. RecoverAntennas tries the faulted ones again, given how many checks
-	// in a row found each of them faulted. nil turns either off.
+	// in a row, this one included, tried each of them. nil turns either off.
 	Antennas func(ctx context.Context) ([]readerrpc.AntennaFault, []readerrpc.PowerReduction, error)
 	// FaultRecovery turns on the setting that keeps the good antennas reading
 	// beside a faulted one. It runs after each reconcile, until it succeeds.
@@ -127,7 +128,8 @@ type Monitor struct {
 	lastRecovery  time.Time
 	recoveryErr   string      // why the last FaultRecovery failed
 	antennaErrs   int         // consecutive antenna checks that failed
-	faultPolls    map[int]int // consecutive checks that found each antenna faulted
+	faultPolls    map[int]int // consecutive checks that tried each faulted antenna
+	recoverFailed time.Time   // when RecoverAntennas last failed; zero after it worked
 }
 
 // NewMonitor builds a monitor. It reads the persisted reboot count once so the
@@ -303,11 +305,13 @@ func (m *Monitor) checkAntennas(ctx context.Context, h *readerrpc.Health) {
 		m.log.Warn().Interface("was", h.AntennaFaults).Interface("now", faults).Msg("antenna faults changed")
 	}
 	h.AntennaFaults, h.PowerReduced = faults, reduced
-	polls := map[int]int{}
+	// Only a try that happened counts: the second one lowers the power for good.
+	tried, polls := map[int]int{}, map[int]int{}
 	for _, f := range faults {
-		polls[f.Antenna] = m.faultPolls[f.Antenna] + 1
+		tried[f.Antenna] = m.faultPolls[f.Antenna]
+		polls[f.Antenna] = tried[f.Antenna] + 1
 	}
-	m.faultPolls = polls
+	m.faultPolls = tried
 	if h.GoldenConfig == readerrpc.GoldenPending {
 		return // the reconcile comes first, and starts the event itself
 	}
@@ -318,11 +322,21 @@ func (m *Monitor) checkAntennas(ctx context.Context, h *readerrpc.Health) {
 	if len(faults) == 0 || !m.policy.AutoRecover || m.deps.RecoverAntennas == nil {
 		return
 	}
+	now := m.deps.Now()
+	if !m.recoverFailed.IsZero() && now.Sub(m.recoverFailed) < m.policy.ReconcileRetry {
+		return
+	}
 	reduced, err = m.deps.RecoverAntennas(actx, polls)
 	if err != nil {
 		m.log.Error().Err(err).Msg("could not recover the faulted antenna; will retry")
+		// A failed write paused the good antennas, so it waits. A busy reader was not touched.
+		var busy *readerrpc.BusyError
+		if !errors.As(err, &busy) {
+			m.recoverFailed = now
+		}
 		return
 	}
+	m.faultPolls, m.recoverFailed = polls, time.Time{}
 	h.PowerReduced = reduced
 }
 

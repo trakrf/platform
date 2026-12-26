@@ -25,6 +25,7 @@ Every command here is `mqtt-rpcctl` with the broker URL in `MQTT_URL` (§8).
 | `offline` alone | the broker's Last Will: the daemon died or lost its link | check power and network |
 | `cloudserver_fault="…"` | the reader's own publishing entry is wrong; reads have stopped or will | "CloudServer faults" below |
 | `ANTENNA_FAULT="antenna N: 0309 …"` | the reader shut antenna N off: too much power is coming back. The others keep reading | check the antenna, its cable and both connectors. The daemon tries it once more, then lowers its power |
+| `READER_ERROR="0316 …"` | an error the reader ties to no antenna. It stays listed until the vendor app restarts | if the reads look right, nothing. If not, reboot the reader and see whether it comes back |
 | `power_reduced="antenna N: 30 to 27 dBm"` | antenna N faulted at 30 dBm and runs at 27 | "Reduced power" below |
 | `antenna_check_error="…"` | the daemon could not ask the reader about its antennas, twice running | if it stays, someone may be logged in as the daemon's user |
 

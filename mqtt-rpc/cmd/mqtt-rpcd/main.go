@@ -75,6 +75,7 @@ func main() {
 	client := cs463.New(baseURL, user, pass, 0)
 
 	adapter := cs463.NewAdapter(client, cs463.AdapterConfig{
+		Pinned:         !cfg.Reconcile,
 		AntennaCount:   cfg.AntennaCount,
 		DefaultAntenna: cfg.DefaultAntenna,
 		FirstAntenna:   cfg.FirstAntenna,

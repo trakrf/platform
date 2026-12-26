@@ -418,9 +418,9 @@ step_ready() {   # ready <reader> <place>: wait for the daemon's own word, not a
   die "not ready after 15 minutes; see docs/runbooks/cs463-status-and-updates.md for what that line means"
 }
 
-antenna_problems() {   # antenna_problems <place>: a line per antenna the reader shut off, or the daemon lowered for it
+antenna_problems() {   # antenna_problems <place>: a line per antenna the reader shut off, or the daemon lowered for it, and per error of no antenna
   ctl "$1" call -method Reader.GetStatus | jq -nr 'input | (.result // error("Reader.GetStatus failed"))
-    | (.antenna_faults // [] | .[] | "FAULT antenna \(.antenna): \(.code) \(.detail)"),
+    | (.antenna_faults // [] | .[] | if .antenna == 0 then "READER ERROR \(.code) \(.detail // "")" else "FAULT antenna \(.antenna): \(.code) \(.detail // "")" end),
       (.power_reduced // [] | .[] | "LOWERED antenna \(.antenna): \(.requested_dbm) to \(.applied_dbm) dBm")'
 }
 
@@ -456,9 +456,10 @@ EOF
   [ "$n" -gt 0 ] || bad=1
   [ -z "${API_URL:-}" ] || platform_reads "$topic" || bad=1
   ants=$(antenna_problems "$place") || die "the daemon did not answer Reader.GetStatus"
-  [ -z "$ants" ] || printf '%s\nCheck that antenna, its cable and both connectors; see "Reduced power" in docs/runbooks/cs463-status-and-updates.md\n' "$ants"
+  [ -z "$ants" ] || printf '%s\n' "$ants"
+  case $ants in *"FAULT antenna"* | *"LOWERED antenna"*) echo 'Check that antenna, its cable and both connectors; see "Reduced power" in docs/runbooks/cs463-status-and-updates.md' ;; esac
   [ $bad = 0 ] || die "no reads from $READER: none on the broker, or none in the platform (see the lines above)"
-  case $ants in *FAULT*) die "an antenna on $READER is shut off (see the lines above)" ;; esac
+  case $ants in *"FAULT antenna"*) die "an antenna on $READER is shut off (see the lines above)" ;; esac
 }
 
 step_rpc() {   # rpc <reader> <place>: a control round trip. It lowers the model's antenna 1 dB, then puts its power back
@@ -467,10 +468,10 @@ step_rpc() {   # rpc <reader> <place>: a control round trip. It lowers the model
   say GetCapabilities; ctl "$place" call -method Reader.GetCapabilities
   # A power change clears the daemon's record of what it lowered, and why.
   v=$(antenna_problems "$place") || die "the daemon did not answer Reader.GetStatus"
-  if [ -n "$v" ]; then
+  case $v in *"FAULT antenna"* | *"LOWERED antenna"*)
     echo "SKIPPED the power change: the daemon found a fault on an antenna of this reader (see health). Fix it, set the power with ctl, and run rpc again"
-    return 0
-  fi
+    return 0 ;;
+  esac
   p=$(ctl "$place" call -method Reader.GetOperProfile | jq -er --argjson a "$ant" '.result.antennas[] | select(.antenna == $a and .enabled) | .power_dbm') || die "antenna $ant is not enabled on $READER"
   for v in "$(jq -n "$p - 1")" "$p"; do
     say "SetOperProfile antenna $ant $v dBm"; ctl "$place" call -method Reader.SetOperProfile -params "{\"antennas\":[{\"antenna\":$ant,\"enabled\":true,\"power_dbm\":$v}]}"

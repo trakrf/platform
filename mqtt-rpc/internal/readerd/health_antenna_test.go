@@ -166,3 +166,46 @@ func TestAntennaFault_ReportedWhileTheReconcileFails(t *testing.T) {
 		t.Errorf("%+v, changed %d times; want the fault reported and nothing written", h, r.lowered+r.retried)
 	}
 }
+
+// A try that did not happen, because someone held the session, is not a try: the
+// antenna still gets one at the same power before it is lowered for good.
+func TestAntennaFault_ABusyReaderIsNotATry(t *testing.T) {
+	r := newAntennaRig(t, true)
+	recover := r.m.deps.RecoverAntennas
+	r.m.deps.RecoverAntennas = func(context.Context, map[int]int) ([]readerrpc.PowerReduction, error) {
+		return nil, &readerrpc.BusyError{}
+	}
+	r.faults = trip
+	r.tick()
+	r.tick()
+	r.m.deps.RecoverAntennas = recover
+	r.tick()
+	if r.retried != 1 || r.lowered != 0 {
+		t.Fatalf("retried %d, lowered %d; want one try at the same power first", r.retried, r.lowered)
+	}
+	r.tick()
+	if r.lowered != 1 {
+		t.Errorf("lowered %d, want the step after it", r.lowered)
+	}
+}
+
+// Each try pauses the good antennas, so one that failed waits.
+func TestAntennaFault_AFailedWriteWaits(t *testing.T) {
+	r := newAntennaRig(t, true)
+	tries := 0
+	r.m.deps.RecoverAntennas = func(context.Context, map[int]int) ([]readerrpc.PowerReduction, error) {
+		tries++
+		return nil, errors.New("form refused")
+	}
+	r.faults = trip
+	r.tick()
+	r.tick()
+	r.tick()
+	if tries != 1 {
+		t.Errorf("%d tries in three checks, want 1", tries)
+	}
+	r.run(H, r.m.policy.ReconcileRetry)
+	if tries != 2 {
+		t.Errorf("%d tries after the retry interval, want 2", tries)
+	}
+}

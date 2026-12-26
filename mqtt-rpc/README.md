@@ -73,7 +73,9 @@ is versioned via `contract_version`.
   auth — the `/API` `setOperProfile` can't set antenna enablement on web-app
   1.3.23). It stops the inventory event first, because a write beside a faulted
   antenna does not stick, verifies that enablement and power took, then starts
-  the event again, also when the write failed (a brief read pause). The form
+  the event again, also when the write failed (a brief read pause). If someone
+  takes the reader's only login slot in between, the daemon logs every reader
+  session out to start reads again, and logs a warning. The form
   fills power and dwell **by position over the ports the reader has**: a CS203X
   has ports 3 and 4 and takes two values. Given four, it puts port 2's power on
   port 4.
@@ -106,6 +108,7 @@ the entry.
 works**: a missing one also runs clean there. `READERD_AUTO_RECOVERY=false`
 reports faults, and neither tries an antenna again nor lowers it. The setting in
 step 1 is part of the golden config, so only `READERD_RECONCILE=false` stops it.
+While another operation profile than ours is active, faults are only reported.
 
 An error the reader ties to no antenna is reported as antenna 0. It stays listed
 until the vendor app restarts, and the daemon does nothing about it.
