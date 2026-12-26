@@ -367,3 +367,20 @@ func TestSetProfilePower_AlwaysTurnsOnFaultRecovery(t *testing.T) {
 		t.Errorf("retryerrorantennaporttime = %q, want 0", got)
 	}
 }
+
+// A filter or checkbox left out of the form is cleared on the reader.
+func TestSetProfilePower_SendsBackFiltersAndCheckboxes(t *testing.T) {
+	f := newFakeServlet(200, "Successful!")
+	defer f.close()
+	err := f.client().SetProfilePower(context.Background(), NameProfile, []int{1, 2, 3, 4}, []int{1}, map[int]float64{1: 20},
+		map[string]string{"preFilterId1": "E2018", "preFilterId2": "B4", "postFilterId": "P1", "fastId": "true", "tagFocus": "false"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(f.gotForm["prefilter"], ","); got != "E2018,B4,none,none,none,none,none" {
+		t.Errorf("prefilter = %s", got)
+	}
+	if f.gotForm.Get("postfilter") != "P1" || f.gotForm.Get("fastid") != "enable" || f.gotForm.Has("tagfocus") {
+		t.Errorf("form = %v, want the post-filter and fastid sent, tagfocus left out", f.gotForm)
+	}
+}

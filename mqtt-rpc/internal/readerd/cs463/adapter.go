@@ -2,6 +2,7 @@ package cs463
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/url"
 	"slices"
@@ -93,9 +94,10 @@ type Adapter struct {
 
 	// sessionMu: see lockSession. It also guards the fields below it and
 	// cfg.EventID.
-	sessionMu sync.Mutex
-	disarmed  bool // the inventory event was stopped and not yet started again
-	reduced   []readerrpc.PowerReduction
+	sessionMu  sync.Mutex
+	disarmed   bool // the inventory event was stopped and not yet started again
+	stopUnsure bool // a stop failed, so it may still land (see currentProfile)
+	reduced    []readerrpc.PowerReduction
 
 	// gpoPortsMu guards ONLY the gpoPorts map's lookup/lazy-create step — it is
 	// never held across a reader HTTP call. Each port gets its OWN portGPO
@@ -314,8 +316,24 @@ func (a *Adapter) SetOperProfile(ctx context.Context, cfg readerrpc.ReaderConfig
 	if err != nil {
 		return readerrpc.SetConfigResult{}, err
 	}
-	defer unlock()
-	return a.setOperProfile(ctx, cfg, force)
+	// Alarm commands queue behind this RPC, so it answers at its deadline. Cleaning up
+	// after a hung vendor app takes longer, and keeps the session lock until it is done.
+	type result struct {
+		res readerrpc.SetConfigResult
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		defer unlock()
+		res, err := a.setOperProfile(ctx, cfg, force)
+		done <- result{res, err}
+	}()
+	select {
+	case r := <-done:
+		return r.res, r.err
+	case <-ctx.Done():
+		return readerrpc.SetConfigResult{}, fmt.Errorf("cs463: the reader did not finish the change in time; read the settings back: %w", ctx.Err())
+	}
 }
 
 func (a *Adapter) setOperProfile(ctx context.Context, cfg readerrpc.ReaderConfig, force bool) (readerrpc.SetConfigResult, error) {
@@ -332,6 +350,7 @@ func (a *Adapter) setOperProfile(ctx context.Context, cfg readerrpc.ReaderConfig
 	needProfile := len(cfg.Antennas) > 0 || cfg.DwellMs != nil || !needEvent
 
 	var enabledPorts []int
+	var powers map[int]float64
 	var profileID string
 	defer func() {
 		if a.disarmed {
@@ -349,8 +368,7 @@ func (a *Adapter) setOperProfile(ctx context.Context, cfg readerrpc.ReaderConfig
 		}
 		prof, err := a.currentProfile(ctx, session)
 		if err == nil {
-			a.disarmed = true // even on an error: the reader may have stopped it
-			err = a.ops.EnableEvent(ctx, session, a.cfg.EventID, false)
+			err = a.stopEvent(ctx, session)
 		}
 		if err == nil {
 			prof, err = a.ops.GetProfile(ctx, session, prof.ID)
@@ -366,7 +384,7 @@ func (a *Adapter) setOperProfile(ctx context.Context, cfg readerrpc.ReaderConfig
 		for _, p := range parseAntennaPorts(prof.Attrs["antenna_port"]) {
 			enabled[p] = true
 		}
-		powers := make(map[int]float64, a.cfg.AntennaCount)
+		powers = make(map[int]float64, a.cfg.AntennaCount)
 		for port, pw := range prof.Powers {
 			powers[port] = pw
 		}
@@ -379,9 +397,13 @@ func (a *Adapter) setOperProfile(ctx context.Context, cfg readerrpc.ReaderConfig
 		// Dwell is applied uniformly to all ports via the servlet's profileFields
 		// (SetProfilePower sources dwell from dwellTime{port}); clone so we don't
 		// mutate the read profile.
-		fields := prof.Attrs
+		fields := cloneAttrs(prof.Attrs)
+		if saved, err := a.savedProfile(prof.ID); err == nil {
+			saved.keep(fields)
+		} else {
+			a.log.Warn().Err(err).Msg("cannot read the reader's saved profile; tag filters on it, if any, are cleared by this change")
+		}
 		if cfg.DwellMs != nil {
-			fields = cloneAttrs(prof.Attrs)
 			for port := 1; port <= a.cfg.AntennaCount; port++ {
 				fields["dwellTime"+strconv.Itoa(port)] = strconv.Itoa(*cfg.DwellMs)
 			}
@@ -421,13 +443,18 @@ func (a *Adapter) setOperProfile(ctx context.Context, cfg readerrpc.ReaderConfig
 		// it was sent, at one decimal place: a CS463 stores exactly what the servlet
 		// was given (16.25 reads back as 16.2), so a finer request is not a failure.
 		oneDecimal := func(v float64) string { return strconv.FormatFloat(v, 'f', 1, 64) }
-		for _, ac := range cfg.Antennas {
-			if got, ok := after.Powers[ac.Antenna]; ac.Enabled && (!ok || oneDecimal(got) != oneDecimal(ac.PowerDBm)) {
+		for _, port := range enabledPorts {
+			if want, sent := powers[port]; sent && oneDecimal(after.Powers[port]) != oneDecimal(want) {
 				_ = a.ops.Logout(ctx, session)
 				return readerrpc.SetConfigResult{}, fmt.Errorf(
 					"cs463: antenna %d power not applied (wanted %.1f dBm, reader has %.1f) — refusing to report success",
-					ac.Antenna, ac.PowerDBm, got)
+					port, want, after.Powers[port])
 			}
+		}
+		// Only when it is the point of the write: an operator's change stands without it.
+		if len(cfg.Antennas) == 0 && cfg.DwellMs == nil && !faultRecoveryOn(after) {
+			_ = a.ops.Logout(ctx, session)
+			return readerrpc.SetConfigResult{}, errors.New("cs463: the reader did not store the fault recovery setting")
 		}
 	}
 	if needEvent {

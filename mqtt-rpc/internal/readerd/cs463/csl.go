@@ -237,6 +237,8 @@ func (c *Client) Logout(ctx context.Context, session string) error {
 	return nil
 }
 
+var errNoProfile = errors.New("no operation profile found")
+
 // GetActiveProfile returns the operation profile flagged active="true".
 func (c *Client) GetActiveProfile(ctx context.Context, session string) (Profile, error) {
 	return c.findProfile(ctx, session, "active", "true")
@@ -264,7 +266,7 @@ func (c *Client) findProfile(ctx context.Context, session, attr, value string) (
 			return Profile{ID: attrs["profile_id"], Attrs: attrs, Powers: extractPowers(attrs)}, nil
 		}
 	}
-	return Profile{}, fmt.Errorf("cs463: no operation profile found with %s %q", attr, value)
+	return Profile{}, fmt.Errorf("cs463: %w with %s %q", errNoProfile, attr, value)
 }
 
 // EnableEvent enables or disables a reader event. It is used to re-arm the event

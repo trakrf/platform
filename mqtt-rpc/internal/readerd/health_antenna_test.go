@@ -224,3 +224,24 @@ func TestAntennaFault_AFailedWriteWaits(t *testing.T) {
 		t.Errorf("%d tries after the retry interval, want 2", tries)
 	}
 }
+
+// The runbook says the daemon lowers a faulted antenna. When it cannot, the status
+// has to say so: not every reader keeps the daemon's log.
+func TestAntennaFault_AFailedRecoveryIsSurfaced(t *testing.T) {
+	r := newAntennaRig(t, true)
+	r.m.deps.RecoverAntennas = func(context.Context, map[int]int) ([]readerrpc.PowerReduction, error) {
+		return nil, errors.New("not ours")
+	}
+	r.faults = trip
+	for range 3 { // the first fails, the others wait
+		r.tick()
+		if h := r.m.Health(); h.AntennaCheckError != "not ours" {
+			t.Fatalf("antenna_check_error = %q, want the reason", h.AntennaCheckError)
+		}
+	}
+	r.faults = nil
+	r.tick()
+	if h := r.m.Health(); h.AntennaCheckError != "" {
+		t.Errorf("antenna_check_error = %q after the fault cleared", h.AntennaCheckError)
+	}
+}

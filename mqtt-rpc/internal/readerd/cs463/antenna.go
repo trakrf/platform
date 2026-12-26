@@ -28,6 +28,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -128,7 +129,29 @@ func (a *Adapter) currentProfile(ctx context.Context, session string) (Profile, 
 			return Profile{}, fmt.Errorf("cs463: the inventory event is stopped and did not start: %w", err)
 		}
 	}
-	return a.ops.GetActiveProfile(ctx, session)
+	prof, err := a.ops.GetActiveProfile(ctx, session)
+	if a.stopUnsure && errors.Is(err, errNoProfile) {
+		// The vendor's web server passes on a request the daemon gave up on, so a stop
+		// that failed can land after the restart. Only then: a person may have stopped it.
+		a.log.Warn().Msg("the inventory event is stopped, by an earlier stop that seemed to fail; starting it again")
+		a.stopUnsure = false
+		if err := a.cycleEvent(ctx, session); err != nil {
+			return Profile{}, fmt.Errorf("cs463: the inventory event is stopped and did not start: %w", err)
+		}
+		return a.ops.GetActiveProfile(ctx, session)
+	}
+	return prof, err
+}
+
+// stopEvent stops the inventory event. Also after an error the reader may have
+// stopped it, now or later.
+func (a *Adapter) stopEvent(ctx context.Context, session string) error {
+	a.disarmed = true
+	err := a.ops.EnableEvent(ctx, session, a.cfg.EventID, false)
+	if err != nil {
+		a.stopUnsure = true
+	}
+	return err
 }
 
 // activeProfile returns the active profile and its faulted antennas. With
@@ -173,37 +196,58 @@ func (a *Adapter) activeProfile(ctx context.Context, session string) (Profile, [
 	return prof, faults, nil
 }
 
-// savedPorts reads which ports a profile has enabled from the vendor's own file.
-// /API only shows that while no event runs.
-func (a *Adapter) savedPorts(profileID string) (map[int]bool, error) {
+// savedProfile is what the vendor's own file has on a profile and /API does not
+// show: the enabled ports while an event runs, and the filters.
+type savedProfile struct {
+	ID            string   `json:"profileId"`
+	On            []bool   `json:"enableAntenna"`
+	PreFilters    []string `json:"preFilterIdList"`
+	PostFilter    string   `json:"postFilterId"`
+	NonContinuous bool     `json:"nonContinuousInventory"`
+}
+
+func (a *Adapter) savedProfile(profileID string) (savedProfile, error) {
 	b, err := os.ReadFile(a.cfg.ProfileFile)
 	if err != nil {
-		return nil, err
+		return savedProfile{}, err
 	}
-	var profiles []struct {
-		ID string `json:"profileId"`
-		On []bool `json:"enableAntenna"`
-	}
+	var profiles []savedProfile
 	if err := json.Unmarshal(b, &profiles); err != nil {
-		return nil, fmt.Errorf("parse %s: %w", a.cfg.ProfileFile, err)
+		return savedProfile{}, fmt.Errorf("parse %s: %w", a.cfg.ProfileFile, err)
 	}
 	for _, p := range profiles {
 		if p.ID == profileID {
-			on := map[int]bool{}
-			for i, v := range p.On {
-				on[i+1] = v
-			}
-			return on, nil
+			return p, nil
 		}
 	}
-	return nil, fmt.Errorf("%s has no profile %q", a.cfg.ProfileFile, profileID)
+	return savedProfile{}, fmt.Errorf("%s has no profile %q", a.cfg.ProfileFile, profileID)
+}
+
+func (a *Adapter) savedPorts(profileID string) (map[int]bool, error) {
+	p, err := a.savedProfile(profileID)
+	if err != nil {
+		return nil, err
+	}
+	on := map[int]bool{}
+	for i, v := range p.On {
+		on[i+1] = v
+	}
+	return on, nil
+}
+
+// keep adds what the web form would clear to the fields of a write.
+func (p savedProfile) keep(fields map[string]string) {
+	for i, id := range p.PreFilters {
+		fields["preFilterId"+strconv.Itoa(i+1)] = id
+	}
+	fields["postFilterId"] = p.PostFilter
+	fields["nonContinuousInventory"] = strconv.FormatBool(p.NonContinuous)
 }
 
 // cycleEvent stops the event and starts it. A start alone can do nothing: see
 // Reconcile.
 func (a *Adapter) cycleEvent(ctx context.Context, session string) error {
-	a.disarmed = true // even on an error: the reader may have stopped it
-	if err := a.ops.EnableEvent(ctx, session, a.cfg.EventID, false); err != nil {
+	if err := a.stopEvent(ctx, session); err != nil {
 		return fmt.Errorf("stop the inventory event: %w", err)
 	}
 	if err := a.ops.EnableEvent(ctx, session, a.cfg.EventID, true); err != nil {
@@ -324,15 +368,17 @@ func (a *Adapter) RecoverAntennas(ctx context.Context, polls map[int]int) ([]rea
 	}
 	defer unlock()
 	prof, faults, err := a.checkAntennas(ctx)
+	// Antenna 0 is an error of no antenna: trying them again cannot clear it.
+	faults = slices.DeleteFunc(faults, func(f readerrpc.AntennaFault) bool { return f.Antenna == 0 })
 	if err != nil || len(faults) == 0 {
 		return a.reduced, err
 	}
 	if prof.ID != NameProfile {
-		return a.reduced, nil // an operator's own profile; a write would clear its filters
+		return a.reduced, fmt.Errorf("not recovering a faulted antenna: %q is not the daemon's own profile", prof.ID)
 	}
 	if prof.Attrs["reconfigAntennaPortError"] != "true" {
 		if a.cfg.Pinned {
-			return a.reduced, nil
+			return a.reduced, errors.New("not recovering a faulted antenna: its profile has fault recovery off, and READERD_RECONCILE=false keeps it off")
 		}
 		// Without it the fault list cannot be trusted, so nothing is lowered on it.
 		return a.reduced, a.turnOnFaultRecovery(ctx, prof)
@@ -344,11 +390,8 @@ func (a *Adapter) RecoverAntennas(ctx context.Context, polls map[int]int) ([]rea
 	var antennas []readerrpc.AntennaConfig
 	tryAgain := false
 	for _, f := range faults {
-		if f.Antenna == 0 {
-			continue // not tied to an antenna; trying them again cannot clear it
-		}
 		now, n := prof.Powers[f.Antenna], polls[f.Antenna]
-		if n < lowerPowerPolls || f.Code != codeReflectedPower || now <= powerFloorDBm {
+		if n < lowerPowerPolls || f.Code != codeReflectedPower || now <= powerFloorDBm || a.cfg.Pinned {
 			tryAgain = tryAgain || n < lowerPowerPolls || n%slowRetryPolls == 0
 			continue
 		}
@@ -467,18 +510,28 @@ func writeSynced(path string, b []byte) error {
 	return d.Sync()
 }
 
+func faultRecoveryOn(prof Profile) bool {
+	return prof.Attrs["reconfigAntennaPortError"] == "true" && prof.Attrs["retryErrorAntennaPortTime"] == goldenRetryErrorPortS
+}
+
 // turnOnFaultRecovery turns on the vendor setting that keeps the good antennas
 // reading beside a faulted one, on a profile that does not have it. The verified
 // write does it; it reads antennas and power with the event stopped, and writes
 // them back as they are.
 func (a *Adapter) turnOnFaultRecovery(ctx context.Context, prof Profile) error {
-	if prof.Attrs["reconfigAntennaPortError"] == "true" && prof.Attrs["retryErrorAntennaPortTime"] == goldenRetryErrorPortS {
+	if faultRecoveryOn(prof) {
 		return nil
 	}
 	if prof.Attrs["antenna_port"] == "" {
 		return nil
 	}
-	if _, err := a.setOperProfile(ctx, readerrpc.ReaderConfig{}, false); err != nil {
+	// An operator's change goes ahead without the file. The daemon's own does not: it
+	// would clear filters nobody asked it to touch.
+	_, err := a.savedProfile(prof.ID)
+	if err == nil {
+		_, err = a.setOperProfile(ctx, readerrpc.ReaderConfig{}, false)
+	}
+	if err != nil {
 		return fmt.Errorf("antenna fault recovery not turned on, one bad antenna can stop every antenna: %w", err)
 	}
 	a.log.Info().Msg("antenna fault recovery turned on in the operation profile")

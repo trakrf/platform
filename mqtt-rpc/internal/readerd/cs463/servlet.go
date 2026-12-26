@@ -24,6 +24,9 @@ const successMarker = "Successful!"
 // back to GoldenDwellMs (golden.go), never 2000.
 const defaultPowerDBm = 30.0
 
+// maxPreFilters is how many the form takes.
+const maxPreFilters = 7
+
 // SetProfilePower writes an operation profile via the reader's web-UI servlet
 // POST /OperationProfileDetail. The /API setOperProfile cannot set antenna
 // enablement on this firmware; the servlet can (verified on hardware).
@@ -117,11 +120,21 @@ func (c *Client) SetProfilePower(ctx context.Context, profileID string, ports, e
 	form.Set("reconfigantennaporterror", "enable")
 	form.Set("retryerrorantennaporttime", goldenRetryErrorPortS)
 
-	// prefilter (x7) + postfilter: "none" when unset.
-	for i := 0; i < 7; i++ {
-		form.Add("prefilter", "none")
+	// The form clears what it is not sent, so filters and checkboxes go back as they
+	// are (see savedProfile.keep).
+	for i := 1; i <= maxPreFilters; i++ {
+		id := profileFields["preFilterId"+strconv.Itoa(i)]
+		if id == "" {
+			id = "none"
+		}
+		form.Add("prefilter", id)
 	}
-	form.Set("postfilter", "none")
+	setField(form, "postfilter", profileFields, "postFilterId", "none")
+	for field, attr := range map[string]string{"fastid": "fastId", "tagfocus": "tagFocus", "noncontinuousinventory": "nonContinuousInventory"} {
+		if profileFields[attr] == "true" {
+			form.Set(field, "enable")
+		}
+	}
 
 	// "Modify" submit (plain, NOT lock/permalock) + empty password fields.
 	form.Set("modifyprofile", "")

@@ -79,6 +79,8 @@ is versioned via `contract_version`.
   fills power and dwell **by position over the ports the reader has**: a CS203X
   has ports 3 and 4 and takes two values. Given four, it puts port 2's power on
   port 4.
+  It also clears every tag filter and checkbox it is not sent, so the daemon reads
+  those from the vendor's own file and sends them back.
 
 ### Antenna faults
 The reader shuts an antenna off when too much of its power comes back (MAC error
@@ -109,7 +111,9 @@ the entry.
 works**: a missing one also runs clean there. `READERD_AUTO_RECOVERY=false`
 reports faults, and neither tries an antenna again nor lowers it. The setting in
 step 1 is part of the golden config, so only `READERD_RECONCILE=false` stops it.
+With it, a faulted antenna is still tried again, but its power is never lowered.
 While another operation profile than ours is active, faults are only reported.
+Whenever the daemon cannot recover an antenna, `antenna_check_error` says why.
 
 An error the reader ties to no antenna is reported as antenna 0. It stays listed
 until the vendor app restarts, and the daemon does nothing about it.

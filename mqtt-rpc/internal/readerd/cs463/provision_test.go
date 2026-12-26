@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -127,6 +129,9 @@ func (f *fakeReco) LoginServlet(ctx context.Context) error  { return nil }
 func (f *fakeReco) LogoutServlet(ctx context.Context) error { return nil }
 func (f *fakeReco) SetProfilePower(ctx context.Context, profileID string, ports, enabledPorts []int, powers map[int]float64, profileFields map[string]string) error {
 	f.servletPorts = enabledPorts
+	if f.active.Attrs != nil { // the form always sends both
+		f.active.Attrs["reconfigAntennaPortError"], f.active.Attrs["retryErrorAntennaPortTime"] = "true", "0"
+	}
 	return nil
 }
 func (f *fakeReco) CreateProfile(ctx context.Context, s, profileID string, antennaPort int, txPowerDBm float64) error {
@@ -359,7 +364,11 @@ func TestAdapterReconcileNoOpStillRearms(t *testing.T) {
 func TestAdapterReconcileTurnsOnFaultRecovery(t *testing.T) {
 	f := newMatchingFake(2)
 	f.active = Profile{Attrs: map[string]string{"antenna_port": "2"}, Powers: map[int]float64{2: 25}}
-	a := &Adapter{cfg: AdapterConfig{AntennaCount: 2}, rec: f, ops: f}
+	saved := filepath.Join(t.TempDir(), "OperationProfile")
+	if err := os.WriteFile(saved, []byte(`[{"profileId":"`+NameProfile+`","enableAntenna":[false,true]}]`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a := &Adapter{cfg: AdapterConfig{AntennaCount: 2, ProfileFile: saved}, rec: f, ops: f}
 	if err := a.Reconcile(context.Background()); err != nil {
 		t.Fatalf("Reconcile: %v", err)
 	}

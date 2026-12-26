@@ -1,6 +1,7 @@
 package readerd
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"maps"
@@ -136,6 +137,7 @@ type Monitor struct {
 	faultPolls    map[int]int // checks that tried each faulted antenna
 	lastFault     map[int]time.Time
 	recoverFailed time.Time // when RecoverAntennas last failed; zero after it worked
+	recoverErr    string    // why it did
 }
 
 // NewMonitor builds a monitor. It reads the persisted reboot count once so the
@@ -308,7 +310,10 @@ func (m *Monitor) checkAntennas(ctx context.Context, h *readerrpc.Health) {
 		}
 		return
 	}
-	m.antennaErrs, h.AntennaCheckError = 0, m.recoveryErr
+	if len(faults) == 0 {
+		m.recoverErr = ""
+	}
+	m.antennaErrs, h.AntennaCheckError = 0, cmp.Or(m.recoveryErr, m.recoverErr)
 	if !reflect.DeepEqual(faults, h.AntennaFaults) {
 		m.log.Warn().Interface("was", h.AntennaFaults).Interface("now", faults).Msg("antenna faults changed")
 	}
@@ -345,11 +350,13 @@ func (m *Monitor) checkAntennas(ctx context.Context, h *readerrpc.Health) {
 		// A failed write paused the good antennas, so it waits. A busy reader was not touched.
 		var busy *readerrpc.BusyError
 		if !errors.As(err, &busy) {
-			m.recoverFailed = now
+			m.recoverFailed, m.recoverErr = now, err.Error()
+			h.AntennaCheckError = m.recoverErr
 		}
 		return
 	}
-	m.faultPolls, m.recoverFailed = polls, time.Time{}
+	m.faultPolls, m.recoverFailed, m.recoverErr = polls, time.Time{}, ""
+	h.AntennaCheckError = m.recoveryErr
 	h.PowerReduced = reduced
 }
 

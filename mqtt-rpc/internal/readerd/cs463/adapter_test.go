@@ -46,6 +46,10 @@ type fakeOps struct {
 	modEvents []url.Values // recorded ModEvent calls
 
 	modEventErr error
+	// noActive: no event runs, so no profile is active. A start clears it.
+	noActive bool
+	// disableErr fails only the stop of the event.
+	disableErr error
 
 	// GPO: guarded because a pulse releases from its own goroutine.
 	mu       sync.Mutex
@@ -115,6 +119,9 @@ func (f *fakeOps) GetActiveProfile(ctx context.Context, session string) (Profile
 	if f.profErr != nil {
 		return Profile{}, f.profErr
 	}
+	if f.noActive {
+		return Profile{}, errNoProfile
+	}
 	i := f.getCalls
 	f.getCalls++
 	if i >= len(f.profiles) {
@@ -179,6 +186,12 @@ func (f *fakeOps) EnableEvent(ctx context.Context, session, eventID string, enab
 		f.callOrder = append(f.callOrder, "EnableEvent(false)")
 	}
 	f.enableSeq = append(f.enableSeq, enable)
+	if !enable && f.disableErr != nil {
+		return f.disableErr
+	}
+	if enable {
+		f.noActive = false
+	}
 	return f.enableEr
 }
 

@@ -27,6 +27,8 @@ type faultRig struct {
 	f     *fakeOps
 	a     *Adapter
 	saved string // the vendor's own profile file
+
+	settingSticks bool
 }
 
 func newFaultRig(t *testing.T, statePath, ports string, powers map[int]float64) *faultRig {
@@ -34,13 +36,16 @@ func newFaultRig(t *testing.T, statePath, ports string, powers map[int]float64) 
 	p := profile(NameProfile, ports, powers)
 	p.Attrs["reconfigAntennaPortError"] = "true"
 	f := &fakeOps{profiles: []Profile{p}}
-	r := &faultRig{f: f, saved: filepath.Join(t.TempDir(), "OperationProfile")}
+	r := &faultRig{f: f, settingSticks: true, saved: filepath.Join(t.TempDir(), "OperationProfile")}
 	r.save(t, parseAntennaPorts(ports))
 	f.onSet = func() {
 		for port, pw := range f.setPowers {
 			p.Powers[port] = pw
 		}
 		p.Attrs["antenna_port"] = joinPorts(f.setPorts)
+		if r.settingSticks { // the form always sends both
+			p.Attrs["reconfigAntennaPortError"], p.Attrs["retryErrorAntennaPortTime"] = "true", "0"
+		}
 		r.save(t, f.setPorts)
 	}
 	r.a = NewAdapter(f, AdapterConfig{AntennaCount: 4, EventID: "evt1", PowerStatePath: statePath, ProfileFile: r.saved})
@@ -340,14 +345,104 @@ func TestEnsureFaultRecovery_LeavesAnAntennaOff(t *testing.T) {
 	r := newFaultRig(t, "", "1", map[int]float64{1: 15, 2: 30})
 	r.f.profiles[0].Attrs["reconfigAntennaPortError"] = "false"
 	r.trip(2)
-	if err := os.Remove(r.saved); err != nil {
-		t.Fatal(err)
-	}
 	if err := r.a.EnsureFaultRecovery(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	if !reflect.DeepEqual(r.f.setPorts, []int{1}) {
 		t.Errorf("wrote antennas %v, want only 1", r.f.setPorts)
+	}
+
+	// Without the vendor's file a write would clear filters it cannot see.
+	r.f.profiles[0].Attrs["reconfigAntennaPortError"] = "false"
+	r.f.setPorts = nil
+	if err := os.Remove(r.saved); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.a.EnsureFaultRecovery(context.Background()); err == nil || r.f.setPorts != nil {
+		t.Errorf("%v, wrote %v; want an error and nothing written", err, r.f.setPorts)
+	}
+}
+
+// The form can say it worked and not store the setting. Taken as done, one bad
+// antenna would silence every antenna with nobody told.
+func TestEnsureFaultRecovery_ChecksThatItTook(t *testing.T) {
+	r := newFaultRig(t, "", "1", map[int]float64{1: 15})
+	r.f.profiles[0].Attrs["reconfigAntennaPortError"] = "false"
+	r.settingSticks = false
+	if err := r.a.EnsureFaultRecovery(context.Background()); err == nil {
+		t.Error("want an error")
+	}
+}
+
+// The form clears what it is not sent, so a write sends back what the profile has.
+func TestSetOperProfile_KeepsTheProfilesFilters(t *testing.T) {
+	r := newFaultRig(t, "", "4", map[int]float64{4: 30})
+	r.f.onSet = nil
+	b := `[{"profileId":"` + NameProfile + `","enableAntenna":[false,false,false,true],"preFilterIdList":["E2018","B4"],"postFilterId":"P1","nonContinuousInventory":true}]`
+	if err := os.WriteFile(r.saved, []byte(b), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dwell := 300
+	if _, err := r.a.SetOperProfile(context.Background(), readerrpc.ReaderConfig{DwellMs: &dwell}, false); err != nil {
+		t.Fatal(err)
+	}
+	for k, want := range map[string]string{"preFilterId1": "E2018", "preFilterId2": "B4", "preFilterId3": "", "postFilterId": "P1", "nonContinuousInventory": "true"} {
+		if got := r.f.setFields[k]; got != want {
+			t.Errorf("%s = %q, want %q", k, got, want)
+		}
+	}
+}
+
+// Alarm commands queue behind an RPC, so one that meets a hung vendor app answers
+// at its deadline and cleans up after that.
+func TestSetOperProfile_AnswersAtItsDeadline(t *testing.T) {
+	r := newFaultRig(t, "", "4", map[int]float64{4: 30})
+	release := make(chan struct{})
+	r.f.setErr = errors.New("hung")
+	r.f.onServletLogin = func() { <-release }
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		dwell := 300
+		_, err := r.a.SetOperProfile(ctx, readerrpc.ReaderConfig{DwellMs: &dwell}, false)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Error("want an error")
+		}
+	case <-time.After(2 * time.Second):
+		t.Error("still waiting for the vendor app")
+	}
+	close(release)
+	r.a.Close() // waits for the cleanup
+	if !reflect.DeepEqual(r.f.enableSeq, []bool{false, false, true}) {
+		t.Errorf("events %v, want the event started again", r.f.enableSeq)
+	}
+}
+
+// The web server passes on a request the daemon gave up on, so a stop that timed
+// out can land after the restart. Nobody else would start the event then.
+func TestCheckAntennas_AStopThatLandsLate(t *testing.T) {
+	r := newFaultRig(t, "", "4", map[int]float64{4: 30})
+	r.f.noActive = true
+	if _, _, err := r.a.CheckAntennas(context.Background()); err == nil || r.f.enableSeq != nil {
+		t.Errorf("%v, events %v; an event someone else stopped is theirs", err, r.f.enableSeq)
+	}
+	r.f.noActive = false
+	r.f.disableErr = errors.New("timeout")
+	dwell := 300
+	if _, err := r.a.SetOperProfile(context.Background(), readerrpc.ReaderConfig{DwellMs: &dwell}, false); err == nil {
+		t.Fatal("want an error")
+	}
+	r.f.disableErr = nil
+	r.check(t)
+	r.f.noActive, r.f.enableSeq = true, nil
+	r.check(t)
+	if !reflect.DeepEqual(r.f.enableSeq, []bool{false, true}) {
+		t.Errorf("events %v, want it started again", r.f.enableSeq)
 	}
 }
 
@@ -400,8 +495,20 @@ func TestRecoverAntennas_LeavesAPinnedOrForeignProfile(t *testing.T) {
 	r.a.cfg.Pinned = true
 	r.f.profiles[0].Attrs["reconfigAntennaPortError"] = "false"
 	r.trip(2)
-	if _, err := r.a.RecoverAntennas(context.Background(), map[int]int{2: 2}); err != nil || r.f.setPorts != nil {
-		t.Errorf("pinned: %v, wrote %v; want nothing written", err, r.f.setPorts)
+	if _, err := r.a.RecoverAntennas(context.Background(), map[int]int{2: 2}); err == nil || r.f.setPorts != nil {
+		t.Errorf("pinned: %v, wrote %v; want the reason and nothing written", err, r.f.setPorts)
+	}
+	// With the setting on, a pinned reader still gets its tries, never a lower power.
+	r = newFaultRig(t, "", "1,2", map[int]float64{1: 30, 2: 30})
+	r.a.cfg.Pinned = true
+	r.trip(2)
+	for _, n := range []int{1, 2, slowRetryPolls} {
+		if got, err := r.a.RecoverAntennas(context.Background(), map[int]int{2: n}); err != nil || len(got) != 0 || r.f.setPorts != nil {
+			t.Errorf("pinned, check %d: %+v, %v, wrote %v; want no write", n, got, err, r.f.setPorts)
+		}
+	}
+	if len(r.f.enableSeq) != 4 {
+		t.Errorf("events %v, want two tries", r.f.enableSeq)
 	}
 
 	for _, reconfig := range []string{"false", "true"} {
@@ -412,8 +519,8 @@ func TestRecoverAntennas_LeavesAPinnedOrForeignProfile(t *testing.T) {
 		if faults, _ := r.check(t); len(faults) != 1 {
 			t.Errorf("faults = %+v, want it reported", faults)
 		}
-		if _, err := r.a.RecoverAntennas(context.Background(), map[int]int{1: 2}); err != nil || r.f.setPorts != nil || r.f.enableSeq != nil {
-			t.Errorf("foreign, reconfigure %s: %v, wrote %v, events %v; want it left alone", reconfig, err, r.f.setPorts, r.f.enableSeq)
+		if _, err := r.a.RecoverAntennas(context.Background(), map[int]int{1: 2}); err == nil || r.f.setPorts != nil || r.f.enableSeq != nil {
+			t.Errorf("foreign, reconfigure %s: %v, wrote %v, events %v; want the reason, and it left alone", reconfig, err, r.f.setPorts, r.f.enableSeq)
 		}
 	}
 }
