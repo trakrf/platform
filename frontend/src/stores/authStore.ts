@@ -9,7 +9,7 @@ import { jwtDecode } from 'jwt-decode';
 import * as Sentry from '@sentry/react';
 import { authErrorMessage } from './authErrorMessage';
 import { tellSessionExpired } from '@/lib/auth/sessionExpired';
-import { storedSession, tokenClaims, withRefreshLock } from '@/lib/auth/refreshLock';
+import { newerStoredPair, tokenClaims, withRefreshLock } from '@/lib/auth/refreshLock';
 
 interface AuthState {
   // State
@@ -320,18 +320,10 @@ export const useAuthStore = create<AuthState>()(
             // this session's to send.
             if (replaced()) return !!get().token;
             try {
-              // Another tab of the same user, in the same org, used this
-              // refresh token already: take the pair it got instead of sending
-              // the used one again. Only a newer pair: a tab with an old copy
-              // may have written it back, and that refresh token is used.
-              // Another org's pair is left alone: an org switch leaves this
-              // tab's own refresh token valid.
-              const stored = storedSession();
-              const theirs = tokenClaims(stored?.token ?? null);
-              const ours = tokenClaims(get().token) ?? resumedTokenClaims;
-              const newer = !!theirs?.exp && (!ours?.exp || theirs.exp > ours.exp);
-              const sameOrg = !!ours && theirs?.orgId === ours.orgId;
-              if (stored && newer && sameOrg && stored.refreshToken !== currentRefresh && stored.userId === get().user?.id) {
+              // Another tab used this refresh token already: take the pair it
+              // got instead of sending the used one again.
+              const stored = newerStoredPair(currentRefresh, tokenClaims(get().token) ?? resumedTokenClaims, get().user?.id);
+              if (stored) {
                 if (replaced()) return !!get().token;
                 takeTokens(stored.token, stored.refreshToken);
                 return true;
@@ -388,7 +380,18 @@ export const useAuthStore = create<AuthState>()(
             }
             const session = sessionNumber;
             resumedTokenClaims = tokenClaims(get().token);
-            set({ token: null, isAuthenticated: false, isResumingSession: true });
+            // Another tab (a browser restoring tabs together) may have used
+            // the refresh token since this one loaded. This write goes to the
+            // shared store: take the newer one rather than write the old back.
+            const stored = newerStoredPair(get().refreshToken ?? '', resumedTokenClaims, get().user?.id);
+            // Later pairs are measured against the one taken, not the expired one.
+            if (stored) resumedTokenClaims = tokenClaims(stored.token);
+            set({
+              token: null,
+              ...(stored && { refreshToken: stored.refreshToken }),
+              isAuthenticated: false,
+              isResumingSession: true,
+            });
             void get().refresh().then((refreshed) => {
               set({ isResumingSession: false });
               // A login or logout since, or a refusal refresh() already acted

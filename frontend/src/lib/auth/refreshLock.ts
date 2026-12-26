@@ -55,3 +55,22 @@ export function tokenClaims(token: string | null): { orgId: number | null; exp: 
     return null;
   }
 }
+
+/**
+ * The stored pair, when another tab of the same user, in the same org, holds a
+ * newer one than `ours` (the claims of this tab's access token). Never an older
+ * one: a tab with an old copy may have written it back, and that refresh token
+ * is used. Never another org's: an org switch leaves this tab's own valid.
+ */
+export function newerStoredPair(
+  ownRefresh: string,
+  ours: ReturnType<typeof tokenClaims>,
+  userId: number | undefined
+): { token: string; refreshToken: string } | null {
+  const stored = storedSession();
+  if (!stored || !ours || stored.refreshToken === ownRefresh || stored.userId !== userId) return null;
+  const theirs = tokenClaims(stored.token);
+  if (!theirs?.exp || theirs.orgId !== ours.orgId) return null;
+  if (ours.exp && theirs.exp <= ours.exp) return null;
+  return stored;
+}

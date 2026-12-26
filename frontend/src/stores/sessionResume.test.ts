@@ -197,6 +197,59 @@ describe('two tabs sharing one stored session', () => {
     expect(useAuthStore.getState().refreshToken).toBe('b-refresh');
   });
 
+  it('on a page load just after another tab got a new pair, does not write its old copy back over it', async () => {
+    // Both tabs loaded holding R1, as when a browser restores them together; the other got R2 first.
+    useAuthStore.setState({ token: 'expired-access', refreshToken: 'R1', user, isAuthenticated: false });
+    anotherTabRotated('tab2-access', 'R2');
+    vi.mocked(authApi.refresh).mockResolvedValue(pair('new-access', 'R3'));
+
+    useAuthStore.getState().initialize();
+    await vi.waitFor(() => expect(useAuthStore.getState().isResumingSession).toBe(false));
+
+    expect(authApi.refresh).not.toHaveBeenCalledWith('R1');
+    expect(useAuthStore.getState().isAuthenticated).toBe(true);
+  });
+
+  it.each([
+    ['an older pair a tab with a stale copy wrote back', 'old-access'],
+    ["another org's pair", 'org-b-access'],
+  ])('on a page load, does not take %s', async (_case, storedAccess) => {
+    useAuthStore.setState({ token: 'expired-access', refreshToken: 'R1', user, isAuthenticated: false });
+    vi.mocked(jwtDecode).mockImplementation(((t: string) => ({
+      exp: Math.floor(Date.now() / 1000) + (t === 'old-access' ? -120 : t === 'expired-access' ? -60 : 900),
+      current_org_id: t.startsWith('org-b') ? 8 : 7,
+    })) as typeof jwtDecode);
+    anotherTabRotated(storedAccess, 'R0');
+    vi.mocked(authApi.refresh).mockResolvedValue(pair('new-access', 'R2'));
+
+    useAuthStore.getState().initialize();
+    await vi.waitFor(() => expect(useAuthStore.getState().isResumingSession).toBe(false));
+
+    expect(authApi.refresh).toHaveBeenCalledWith('R1');
+    expect(authApi.refresh).not.toHaveBeenCalledWith('R0');
+  });
+
+  it('after taking a newer refresh token on a page load, does not take an older one written while it waits for the lock', async () => {
+    let grant: () => void = () => {};
+    const request = vi.fn((_name: string, _options: unknown, run: () => Promise<unknown>) => new Promise<void>((r) => (grant = r)).then(run));
+    Object.defineProperty(navigator, 'locks', { value: { request }, configurable: true });
+    const now = Math.floor(Date.now() / 1000);
+    const exps: Record<string, number> = { 'expired-access': now - 60, 'stale-access': now + 300, 'tab2-access': now + 900 };
+    vi.mocked(jwtDecode).mockImplementation(((t: string) => ({ exp: exps[t] ?? now + 900, current_org_id: 7 })) as typeof jwtDecode);
+    useAuthStore.setState({ token: 'expired-access', refreshToken: 'R0', user, isAuthenticated: false });
+    anotherTabRotated('tab2-access', 'R2');
+    vi.mocked(authApi.refresh).mockResolvedValue(pair('new-access', 'R3'));
+
+    useAuthStore.getState().initialize();
+    // A tab with an old copy writes it back while this one waits for the lock.
+    anotherTabRotated('stale-access', 'R1');
+    grant();
+    await vi.waitFor(() => expect(useAuthStore.getState().isResumingSession).toBe(false));
+
+    expect(authApi.refresh).toHaveBeenCalledWith('R2');
+    expect(useAuthStore.getState().refreshToken).toBe('R3');
+  });
+
   it('exchanges the refresh token under a lock the tabs share', async () => {
     const request = vi.fn((_name: string, _options: unknown, run: () => Promise<unknown>) => run());
     Object.defineProperty(navigator, 'locks', { value: { request }, configurable: true });
