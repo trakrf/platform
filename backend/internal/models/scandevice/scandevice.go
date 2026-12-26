@@ -35,6 +35,24 @@ type ScanDevice struct {
 	CreatedAt    time.Time  `json:"created_at"`
 	UpdatedAt    *time.Time `json:"updated_at,omitempty"`
 	DeletedAt    *time.Time `json:"deleted_at,omitempty"`
+
+	// Device liveness. These are not columns: the scan devices handler reads
+	// them from the liveness tracker, which holds them in memory only.
+	//
+	// LastHeardAt is the last signal that counts: any message for a gateway, a
+	// heartbeat for a CS463. SilentSince is the deadline that passed with no
+	// such signal; it is absent while the device is not silent.
+	//
+	// Both keys are absent for a device that is not tracked (inactive, a
+	// handheld, no publish topic, a CS463 before its first heartbeat) and when
+	// MQTT ingestion is off. LastHeardAt is also absent for a tracked device
+	// that was not heard yet.
+	//
+	// Limits: a backend restart clears both values, so a dead device shows no
+	// keys until one threshold after the broker connects. While the broker
+	// connection is down, the values do not change.
+	LastHeardAt *time.Time `json:"last_heard_at,omitempty"`
+	SilentSince *time.Time `json:"silent_since,omitempty"`
 }
 
 type CreateScanDeviceRequest struct {

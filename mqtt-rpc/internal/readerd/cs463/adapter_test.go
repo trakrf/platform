@@ -52,6 +52,10 @@ type fakeOps struct {
 	// gpoOffErr, when set, fails only off writes: the vendor app wedged
 	// after the port was energised.
 	gpoOffErr error
+	// gpoOnErr fails only on writes, after gpoOnDelay: an ON the vendor app
+	// never answered.
+	gpoOnErr   error
+	gpoOnDelay time.Duration
 	// ioOrder records every GPO write, /API and sysfs, as "api|sysfs:port:on",
 	// in the order they happened.
 	ioOrder []string
@@ -153,12 +157,18 @@ func (f *fakeOps) DirectIOOutput(ctx context.Context, port int, on bool) error {
 		// a real HTTP round-trip to the reader would.
 		time.Sleep(f.gpoOffDelay)
 	}
+	if on && f.gpoOnDelay > 0 {
+		time.Sleep(f.gpoOnDelay)
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.gpoCalls = append(f.gpoCalls, gpoCall{port: port, on: on})
 	f.ioOrder = append(f.ioOrder, "api:"+strconv.Itoa(port)+":"+strconv.FormatBool(on))
 	if !on && f.gpoOffErr != nil {
 		return f.gpoOffErr
+	}
+	if on && f.gpoOnErr != nil {
+		return f.gpoOnErr
 	}
 	return f.gpoErr
 }
@@ -676,21 +686,6 @@ func TestGpoSet_OffIgnoresPulse(t *testing.T) {
 	}
 }
 
-// A transport failure surfaces to the caller and schedules nothing.
-func TestGpoSet_TransportErrorPropagates(t *testing.T) {
-	f := &fakeOps{gpoErr: errors.New("reader unreachable")}
-	a := NewAdapter(f, AdapterConfig{AntennaCount: 4})
-
-	if err := a.GpoSet(context.Background(), 1, true, 40); err == nil {
-		t.Fatal("expected error from transport")
-	}
-	time.Sleep(120 * time.Millisecond)
-
-	if got := f.gpoSnapshot(); len(got) != 1 {
-		t.Errorf("calls = %+v, want exactly one (no release after a failed on)", got)
-	}
-}
-
 // TRA-1028 whole-branch-review finding: each pulsed Gpo.Set used to spawn an
 // INDEPENDENT release goroutine with no per-port state. If a second tag exited
 // (a second GpoSet on the same port) before the first pulse elapsed, the FIRST
@@ -706,14 +701,14 @@ func TestGpoSet_LongerPulseSupersedesPendingRelease(t *testing.T) {
 	f := &fakeOps{}
 	a := NewAdapter(f, AdapterConfig{AntennaCount: 4})
 
-	if err := a.GpoSet(context.Background(), 5, true, 40); err != nil {
+	if err := a.GpoSet(context.Background(), 1, true, 40); err != nil {
 		t.Fatalf("GpoSet #1: %v", err)
 	}
 	time.Sleep(15 * time.Millisecond) // well before pulse #1's 40ms deadline
 
 	// A second, longer pulse arrives on the SAME port before #1 elapses — the
 	// two-tags-in-one-window scenario from the finding.
-	if err := a.GpoSet(context.Background(), 5, true, 200); err != nil {
+	if err := a.GpoSet(context.Background(), 1, true, 200); err != nil {
 		t.Fatalf("GpoSet #2: %v", err)
 	}
 
@@ -721,7 +716,7 @@ func TestGpoSet_LongerPulseSupersedesPendingRelease(t *testing.T) {
 	// from test start) but well before #2's (~15+200=215ms from test start).
 	time.Sleep(70 * time.Millisecond) // ~85ms since test start
 	got := f.gpoSnapshot()
-	want := []gpoCall{{port: 5, on: true}, {port: 5, on: true}}
+	want := []gpoCall{{port: 1, on: true}, {port: 1, on: true}}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("calls at the ~85ms checkpoint = %+v, want %+v (pulse #1's stale timer must NOT have released the port)", got, want)
 	}
@@ -729,7 +724,7 @@ func TestGpoSet_LongerPulseSupersedesPendingRelease(t *testing.T) {
 	// Past #2's deadline: exactly one release, timed off the SECOND pulse.
 	time.Sleep(200 * time.Millisecond) // ~285ms since test start
 	got = f.gpoSnapshot()
-	want = []gpoCall{{port: 5, on: true}, {port: 5, on: true}, {port: 5, on: false}}
+	want = []gpoCall{{port: 1, on: true}, {port: 1, on: true}, {port: 1, on: false}}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("final calls = %+v, want %+v (exactly one release, driven by pulse #2's timer)", got, want)
 	}
@@ -742,19 +737,19 @@ func TestGpoSet_NoPulseOnSupersedesPendingRelease(t *testing.T) {
 	f := &fakeOps{}
 	a := NewAdapter(f, AdapterConfig{AntennaCount: 4, DefaultOn: 250 * time.Millisecond})
 
-	if err := a.GpoSet(context.Background(), 6, true, 40); err != nil {
+	if err := a.GpoSet(context.Background(), 2, true, 40); err != nil {
 		t.Fatalf("GpoSet #1 (pulse): %v", err)
 	}
 	time.Sleep(15 * time.Millisecond)
 
-	if err := a.GpoSet(context.Background(), 6, true, 0); err != nil {
+	if err := a.GpoSet(context.Background(), 2, true, 0); err != nil {
 		t.Fatalf("GpoSet #2 (no pulse): %v", err)
 	}
 
 	// Past pulse #1's original deadline: the port must still be on.
 	time.Sleep(120 * time.Millisecond)
 	got := f.gpoSnapshot()
-	want := []gpoCall{{port: 6, on: true}, {port: 6, on: true}}
+	want := []gpoCall{{port: 2, on: true}, {port: 2, on: true}}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("calls = %+v, want %+v (the superseded pulse's deadline must not release the port)", got, want)
 	}
@@ -762,7 +757,7 @@ func TestGpoSet_NoPulseOnSupersedesPendingRelease(t *testing.T) {
 	// Past #2's default on-time: exactly one release.
 	time.Sleep(250 * time.Millisecond)
 	got = f.gpoSnapshot()
-	want = append(want, gpoCall{port: 6, on: false})
+	want = append(want, gpoCall{port: 2, on: false})
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("calls = %+v, want %+v (one release, from #2's default on-time)", got, want)
 	}
@@ -775,19 +770,19 @@ func TestGpoSet_OffCancelsPendingRelease(t *testing.T) {
 	f := &fakeOps{}
 	a := NewAdapter(f, AdapterConfig{AntennaCount: 4})
 
-	if err := a.GpoSet(context.Background(), 7, true, 40); err != nil {
+	if err := a.GpoSet(context.Background(), 3, true, 40); err != nil {
 		t.Fatalf("GpoSet #1 (pulse): %v", err)
 	}
 	time.Sleep(15 * time.Millisecond)
 
-	if err := a.GpoSet(context.Background(), 7, false, 0); err != nil {
+	if err := a.GpoSet(context.Background(), 3, false, 0); err != nil {
 		t.Fatalf("GpoSet #2 (explicit off): %v", err)
 	}
 
 	// Wait well past pulse #1's original deadline: no second off must appear.
 	time.Sleep(120 * time.Millisecond)
 	got := f.gpoSnapshot()
-	want := []gpoCall{{port: 7, on: true}, {port: 7, on: false}}
+	want := []gpoCall{{port: 3, on: true}, {port: 3, on: false}}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("calls = %+v, want %+v (the stale pulse timer must have been cancelled, not just superseded in effect)", got, want)
 	}
@@ -818,7 +813,7 @@ func TestGpoSet_StaleReleaseNeverOutracesSupersedingWrite(t *testing.T) {
 	f := &fakeOps{gpoOffDelay: offDelay}
 	a := NewAdapter(f, AdapterConfig{AntennaCount: 4})
 
-	if err := a.GpoSet(context.Background(), 8, true, shortPulseMs); err != nil {
+	if err := a.GpoSet(context.Background(), 4, true, shortPulseMs); err != nil {
 		t.Fatalf("GpoSet #1 (short pulse): %v", err)
 	}
 
@@ -826,7 +821,7 @@ func TestGpoSet_StaleReleaseNeverOutracesSupersedingWrite(t *testing.T) {
 	// still be in flight.
 	time.Sleep(supersedeDelay)
 
-	if err := a.GpoSet(context.Background(), 8, true, 0); err != nil {
+	if err := a.GpoSet(context.Background(), 4, true, 0); err != nil {
 		t.Fatalf("GpoSet #2 (superseding latch): %v", err)
 	}
 

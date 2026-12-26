@@ -81,11 +81,19 @@ Alarm outputs fail toward off: a horn stuck on is worse than one cut short
   default on-time when it names none (30 s, `READERD_GPO_DEFAULT_ON`), and never
   later than the **60 s hard cap**, whatever is asked for (a longer request is
   cut, with a warning). The cloud holds a wanted output on by re-sending ON.
+- **A failed command never cancels a release.** If a repeat ON fails, the output
+  still goes off when the last good ON runs out. A failed first ON also gets a
+  release, because a call that timed out may still have moved the pin. A release
+  whose OFF fails is logged and retried every 5 s until it lands. After a failed
+  ON, the OFF also repeats every 5 s until `/API` accepts one: a vendor app that
+  was hung can apply the ON late, after sysfs has turned the output off.
 - **Safe state at start and stop.** The daemon drives all four ports off when it
   starts (a crash, a `kill -9` or the previous version may have left one on) and
   again when it stops (a release timer dies with the process, and a halted
   board on PoE holds its last GPO state). After the stop sweep it refuses ON.
-  Each port's result is logged.
+  Each port's result is logged. The start sweep repeats every 5 s on each port
+  until `/API` accepts the OFF, because a hung vendor app may still hold an ON
+  from before the restart.
 - **Every OFF also goes below the vendor app.** It writes the kernel GPIO line
   (`/sys/class/gpio`, needs root), then `/API`, then the line again, so it
   lands while `/API` is wedged. ON uses `/API` only. Pin map and timings:

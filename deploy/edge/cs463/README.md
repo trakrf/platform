@@ -39,10 +39,9 @@ bench router:
    `/srv/trakrf/secrets/.env` and the login in `/srv/trakrf/secrets/logins.passwords`.
    The login's current org must be the one `ORG_SLUG` names. Both files are
    readable only by the stack's own user, so read them with `sudo`.
-6. The lease table is readable only by root. In `commission.env`, set
-   `DHCP_LEASES_CMD='sudo cat /var/lib/NetworkManager/dnsmasq-br-demo.leases'`,
-   and run `sudo -v` just before `first`. Without it `first` ends in "no DHCP
-   lease after 90 s" with the real error hidden.
+6. The lease table is readable only by root, so `DHCP_LEASES_CMD` reads it with
+   `sudo cat`. Run `sudo -v` just before `first`, or `sudo` asks for the password
+   in the middle of it.
 
 `just test-commission` runs the scripts' own checks, with no reader attached.
 
@@ -75,17 +74,13 @@ already generated, and never replaces a factory backup.
 `./commission-one.sh <reader> <place> <location-key> "<Location name>"` runs
 steps 1 to 10 and `poweroff` for one factory-fresh reader, in order. It stops at
 the first step that exits with an error, pauses for the plug-in, the antenna and
-the tag, and resumes from a named step with `FROM=<step>`. `health` and
-`poweroff` report without failing, so read their last lines.
+the tag, and resumes from a named step with `FROM=<step>`.
 
 What to expect:
 
 - **Wait for the vendor app, not for ping.** A reader answers ping about a
   minute before its app does. `first` run in that gap stops with "model: not
   reported". Run it again; `commission-one.sh` waits for the app itself.
-- **The reader key is lower case.** A key typed off the label in capitals is
-  refused.
-- **`release` prints nothing for about three minutes.** It is not hung.
 - **`dhcp_reserve` leaves the SSH alias on the old lease.** Once the reader takes
   the pinned address, every step fails with "No route to host" until `HostName`
   for that reader in `~/.ssh/config` is changed to the pinned address.
