@@ -12,6 +12,8 @@ func TestSummarizeStatus(t *testing.T) {
 			"online v1 api=degraded WEDGED recovery=reboot auto_reboots=2 EXHAUSTED golden=pending"},
 		{"cloudserver fault on a healthy reader", `{"online":true,"version":"v1","health":{"api":"healthy","wedged":false,"auto_reboots":0,"auto_reboots_exhausted":false,"golden_config":"applied","cloudserver_fault":"cleanSession is false; golden is true"}}`,
 			`online v1 api=healthy golden=applied cloudserver_fault="cleanSession is false; golden is true"`},
+		{"antenna fault", `{"online":true,"version":"v1","health":{"api":"healthy","golden_config":"applied","antenna_faults":[{"antenna":3,"code":"0309","detail":"Reverse Power Too High"}],"power_reduced":[{"antenna":4,"requested_dbm":30,"applied_dbm":27}],"antenna_check_error":"reader busy"}}`,
+			`online v1 api=healthy golden=applied ANTENNA_FAULT="antenna 3: 0309 Reverse Power Too High" power_reduced="antenna 4: 30 to 27 dBm" antenna_check_error="reader busy"`},
 		{"planned offline", `{"online":false,"reason":"auto-recovery","version":"v1"}`,
 			"offline (auto-recovery) v1"},
 		{"operator reboot", `{"online":false,"reason":"reboot","version":"v1"}`,

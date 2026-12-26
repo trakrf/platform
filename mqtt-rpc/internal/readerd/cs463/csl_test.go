@@ -257,7 +257,7 @@ func TestLoginServlet_SetsCookieAndCarriesIt(t *testing.T) {
 	}
 
 	// A subsequent request from the SAME client must carry JSESSIONID.
-	err := c.SetProfilePower(context.Background(), "TrakRF", 4,
+	err := c.SetProfilePower(context.Background(), "TrakRF", []int{1, 2, 3, 4},
 		[]int{1}, map[int]float64{1: 30, 2: 30, 3: 30, 4: 30}, sampleProfileFields())
 	if err != nil {
 		t.Fatalf("SetProfilePower after LoginServlet: %v", err)

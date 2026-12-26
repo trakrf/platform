@@ -2,6 +2,7 @@ package readerd
 
 import (
 	"context"
+	"reflect"
 	"sync"
 	"time"
 
@@ -83,8 +84,14 @@ type MonitorDeps struct {
 	// every tick so an operator's fix, or a firmware update reverting one,
 	// shows without a daemon restart. nil checks nothing.
 	CloudServer func() string
-	Log         *zerolog.Logger
-	Now         func() time.Time
+	// Antennas returns the antennas the reader has shut off and the ones running
+	// lowered. It is called every tick /API is healthy and the config is not
+	// pending. RecoverAntennas tries the faulted ones again, given how many checks
+	// in a row found each of them faulted. nil turns either off.
+	Antennas        func(ctx context.Context) ([]readerrpc.AntennaFault, []readerrpc.PowerReduction, error)
+	RecoverAntennas func(ctx context.Context, polls map[int]int) ([]readerrpc.PowerReduction, error)
+	Log             *zerolog.Logger
+	Now             func() time.Time
 }
 
 // Monitor probes the reader API and drives the golden-config reconcile and the
@@ -113,6 +120,8 @@ type Monitor struct {
 	lastReconcile time.Time
 	needHeartbeat bool
 	lastHeartbeat time.Time
+	antennaErrs   int         // consecutive antenna checks that failed
+	faultPolls    map[int]int // consecutive checks that found each antenna faulted
 }
 
 // NewMonitor builds a monitor. It reads the persisted reboot count once so the
@@ -183,6 +192,7 @@ func (m *Monitor) Tick(ctx context.Context) {
 	case readerrpc.APIHealthy:
 		m.healthy(ctx, now, &h)
 		m.heartbeat(ctx, now)
+		m.checkAntennas(ctx, &h)
 	default:
 		m.unhealthy(ctx, now, &h)
 	}
@@ -263,6 +273,42 @@ func (m *Monitor) heartbeat(ctx context.Context, now time.Time) {
 		return
 	}
 	m.needHeartbeat = false
+}
+
+// checkAntennas refreshes the antenna faults and tries to recover them.
+func (m *Monitor) checkAntennas(ctx context.Context, h *readerrpc.Health) {
+	if m.deps.Antennas == nil || h.GoldenConfig == readerrpc.GoldenPending {
+		return
+	}
+	actx, cancel := context.WithTimeout(ctx, reconcileTimeout)
+	defer cancel()
+	faults, reduced, err := m.deps.Antennas(actx)
+	if err != nil {
+		// Someone else may hold the session for a moment; the last answer stands.
+		if m.antennaErrs++; m.antennaErrs == 2 {
+			m.log.Error().Err(err).Msg("cannot check the antennas for faults")
+			h.AntennaCheckError = err.Error()
+		}
+		return
+	}
+	m.antennaErrs, h.AntennaCheckError = 0, ""
+	if !reflect.DeepEqual(faults, h.AntennaFaults) {
+		m.log.Warn().Interface("was", h.AntennaFaults).Interface("now", faults).Msg("antenna faults changed")
+	}
+	h.AntennaFaults, h.PowerReduced = faults, reduced
+	polls := map[int]int{}
+	for _, f := range faults {
+		polls[f.Antenna] = m.faultPolls[f.Antenna] + 1
+	}
+	m.faultPolls = polls
+	if len(faults) == 0 || !m.policy.AutoRecover || m.deps.RecoverAntennas == nil {
+		return
+	}
+	reduced, err = m.deps.RecoverAntennas(actx, polls)
+	if err != nil {
+		m.log.Error().Err(err).Msg("could not recover the faulted antenna; will retry")
+	}
+	h.PowerReduced = reduced
 }
 
 func (m *Monitor) unhealthy(ctx context.Context, now time.Time, h *readerrpc.Health) {
@@ -360,7 +406,7 @@ func (m *Monitor) set(h readerrpc.Health) {
 	m.mu.Lock()
 	m.h = h
 	m.mu.Unlock()
-	if m.published != nil && *m.published == h {
+	if m.published != nil && reflect.DeepEqual(*m.published, h) {
 		return
 	}
 	m.published = &h

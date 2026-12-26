@@ -35,11 +35,12 @@ const defaultPowerDBm = 30.0
 //
 // Parameters:
 //   - profileID:     the profile to modify (servlet field "profileid").
-//   - antennaCount:  total physical ports on the reader (e.g. 4). transmitpower[]
-//     and dwelltime[] are POSITIONAL and emitted once per port 1..antennaCount.
+//   - ports:         the ports the reader HAS, in order. transmitpower[] and
+//     dwelltime[] are POSITIONAL over them: a CS203X has 3 and 4 and takes two
+//     values, and given four it puts port 2's power on port 4.
 //   - enabledPorts:  the ports to enable; emits antenna[]=enable{N} for each, in
 //     order. Disabled ports send NO antenna[] entry.
-//   - powers:        full positional power per port (1..antennaCount) in dBm. The
+//   - powers:        full positional power per port in dBm. The
 //     adapter is expected to pass a complete set; a missing port falls back to
 //     profileFields["transmitPower{N}"] then defaultPowerDBm.
 //   - profileFields: the remaining profile attributes from GetActiveProfile (GET
@@ -48,21 +49,7 @@ const defaultPowerDBm = 30.0
 //
 // Success is HTTP 200 with "Successful!" in the body. Any other status, or a 200
 // without the marker, is returned as an error including a body snippet.
-func (c *Client) SetProfilePower(ctx context.Context, profileID string, antennaCount int, enabledPorts []int, powers map[int]float64, profileFields map[string]string) error {
-	if antennaCount <= 0 {
-		// derive from the highest port we were told about
-		for p := range powers {
-			if p > antennaCount {
-				antennaCount = p
-			}
-		}
-		for _, p := range enabledPorts {
-			if p > antennaCount {
-				antennaCount = p
-			}
-		}
-	}
-
+func (c *Client) SetProfilePower(ctx context.Context, profileID string, ports, enabledPorts []int, powers map[int]float64, profileFields map[string]string) error {
 	form := url.Values{}
 	form.Set("profileid", profileID)
 
@@ -75,8 +62,8 @@ func (c *Client) SetProfilePower(ctx context.Context, profileID string, antennaC
 		form.Add("antenna[]", "enable"+strconv.Itoa(p))
 	}
 
-	// transmitpower[] and dwelltime[]: POSITIONAL, one per port 1..N in order.
-	for port := 1; port <= antennaCount; port++ {
+	// transmitpower[] and dwelltime[]: POSITIONAL, one per port the reader has.
+	for _, port := range ports {
 		pw, ok := powers[port]
 		if !ok {
 			if v, fok := profileFields["transmitPower"+strconv.Itoa(port)]; fok {
@@ -125,7 +112,10 @@ func (c *Client) SetProfilePower(ctx context.Context, profileID string, antennaC
 	setField(form, "moistavgwindow", profileFields, "moistAvgWindow", "0")
 	setField(form, "tempavgwindow", profileFields, "tempAvgWindow", "0")
 	setField(form, "reflectedpowerthreshold", profileFields, "reflectedPowerThreshold", "0.0")
-	setField(form, "retryerrorantennaporttime", profileFields, "retryErrorAntennaPortTime", "0")
+	// Always on, whatever the profile had (see antenna.go). A checkbox left out
+	// of the form turns the setting off.
+	form.Set("reconfigantennaporterror", "enable")
+	form.Set("retryerrorantennaporttime", goldenRetryErrorPortS)
 
 	// prefilter (x7) + postfilter: "none" when unset.
 	for i := 0; i < 7; i++ {

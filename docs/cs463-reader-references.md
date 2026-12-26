@@ -172,8 +172,12 @@ the CS463. What a bench unit showed (web application 1.4.92, RFID firmware
   only its start-up lines.
 - **`setOperProfile` over `/API` enables the antenna it is given**, which it
   does not on 1.3.23. The web form the daemon uses instead (`OperationProfileDetail`)
-  enables the antenna and then throws a `NullPointerException`, leaving power
-  unchanged. Dwell reads back as 2000 ms on the ports the form touched.
+  fills power and dwell by position over the ports the reader has, so it takes
+  two values here, for ports 3 and 4. Ports 1 and 2 keep 30 dBm and 2000 ms in
+  the profile and mean nothing.
+- **The bench unit's internal antenna trips the reflected-power guard at
+  30 dBm** and reads at 27. The daemon lowers it by itself ("Antenna faults" in
+  `mqtt-rpc/README.md`). Why it reflects that much is not known.
 - **All four GPO ports are acknowledged** by `directIOOutput`, and the same four
   kernel GPIO lines are exported as on a CS463.
 - **The vendor app connects to the broker with its first read**, not at boot.

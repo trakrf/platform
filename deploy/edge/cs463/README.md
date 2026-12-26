@@ -128,11 +128,9 @@ differs, each seen on a bench unit (web application 1.4.92, RFID firmware 2.6.47
 - **Its vendor app stops the system journal when it starts**, so the daemon's log
   lines are not kept and `journalctl -u mqtt-rpcd` shows nothing. `health` says
   so. `ready` and `release` use the daemon's status on the broker instead.
-- **A power change over RPC does not take.** The vendor's profile form throws on
-  this version after enabling the antenna. `Reader.SetOperProfile` refuses to
-  report success, so `rpc` shows an error on its first power change. Enabling
-  and disabling antennas works. The profile's dwell also read back as 2000 ms,
-  not the daemon's 500.
+- **The bench unit does not run at the default 30 dBm.** Its internal antenna
+  trips the reflected-power guard there, and the daemon lowers it to 27, so its
+  status line shows `power_reduced`.
 - `reboot_cycle.sh` classifies a boot from the CS463's log file, which this
   version of the vendor app barely writes to. It has not been adapted.
 - It registers as device type `csl_cs463`, with model `CS203X`, until the

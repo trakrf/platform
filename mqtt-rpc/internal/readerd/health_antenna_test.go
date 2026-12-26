@@ -1,0 +1,123 @@
+package readerd
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/trakrf/platform/mqtt-rpc/internal/readerrpc"
+)
+
+type antennaRig struct {
+	*rig
+	faults  []readerrpc.AntennaFault
+	reduced []readerrpc.PowerReduction
+	err     error
+	lowered int
+	retried int
+	polls   []map[int]int
+}
+
+func newAntennaRig(t *testing.T, autoRecover bool) *antennaRig {
+	p := DefaultHealthPolicy()
+	p.AutoRecover = autoRecover
+	r := &antennaRig{rig: newRig(t, p, true)}
+	r.m.deps.Antennas = func(context.Context) ([]readerrpc.AntennaFault, []readerrpc.PowerReduction, error) {
+		return r.faults, r.reduced, r.err
+	}
+	r.m.deps.RecoverAntennas = func(_ context.Context, polls map[int]int) ([]readerrpc.PowerReduction, error) {
+		r.polls = append(r.polls, polls)
+		if polls[4] < 2 {
+			r.retried++
+			return r.reduced, nil
+		}
+		r.lowered++
+		r.reduced = []readerrpc.PowerReduction{{Antenna: 4, RequestedDBm: 30, AppliedDBm: 27}}
+		return r.reduced, nil
+	}
+	return r
+}
+
+func (r *antennaRig) tick() { r.run(H, r.m.policy.Interval) }
+
+var trip = []readerrpc.AntennaFault{{Antenna: 4, Code: "0309"}}
+
+func TestAntennaFault_PublishedAtOnceAndLoweredOnTheSecondPoll(t *testing.T) {
+	r := newAntennaRig(t, true)
+	r.faults = trip
+	r.tick()
+	if last := r.published[len(r.published)-1]; len(last.AntennaFaults) != 1 || r.lowered != 0 || r.retried != 1 {
+		t.Fatalf("first poll: published %+v, lowered %d, retried %d; want the fault, and one try at the same power", last, r.lowered, r.retried)
+	}
+	r.tick()
+	if last := r.published[len(r.published)-1]; r.lowered != 1 || len(last.PowerReduced) != 1 {
+		t.Fatalf("second poll: lowered %d, published %+v; want one step, published", r.lowered, last)
+	}
+	r.faults = nil
+	r.tick()
+	if last := r.published[len(r.published)-1]; len(last.AntennaFaults) != 0 || len(last.PowerReduced) != 1 {
+		t.Errorf("after it cleared: %+v; want no fault, the reduction still shown", last)
+	}
+	n := len(r.published)
+	r.run(H, 5*time.Minute)
+	if len(r.published) != n {
+		t.Errorf("published %d more times with nothing changed", len(r.published)-n)
+	}
+}
+
+func TestAntennaFault_ABriefOneKeepsItsPower(t *testing.T) {
+	r := newAntennaRig(t, true)
+	for range 3 {
+		r.faults = trip
+		r.tick()
+		r.faults = nil
+		r.tick()
+	}
+	if r.lowered != 0 {
+		t.Errorf("lowered %d times for faults that cleared on the first try", r.lowered)
+	}
+}
+
+func TestAntennaFault_ReportOnlyWithoutAutoRecover(t *testing.T) {
+	r := newAntennaRig(t, false)
+	r.faults = trip
+	r.run(H, 5*time.Minute)
+	if r.lowered+r.retried != 0 || len(r.m.Health().AntennaFaults) != 1 {
+		t.Errorf("lowered %d, health %+v; want the fault reported and nothing changed", r.lowered, r.m.Health())
+	}
+}
+
+// A check that cannot run must not look like a clean one, but one lost race for
+// the reader's single session is not worth reporting.
+func TestAntennaCheck_FailureIsSurfaced(t *testing.T) {
+	r := newAntennaRig(t, true)
+	r.faults = trip
+	r.tick()
+	r.err = errors.New("reader busy")
+	r.tick()
+	if h := r.m.Health(); h.AntennaCheckError != "" || len(h.AntennaFaults) != 1 {
+		t.Errorf("one failure: %+v; want the last known fault and no error yet", h)
+	}
+	r.tick()
+	if h := r.m.Health(); h.AntennaCheckError != "reader busy" {
+		t.Errorf("two failures: %+v; want the error", h)
+	}
+	r.err = nil
+	r.tick()
+	if h := r.m.Health(); h.AntennaCheckError != "" {
+		t.Errorf("after a good check: %+v", h)
+	}
+}
+
+func TestAntennaFault_CountedPerAntenna(t *testing.T) {
+	r := newAntennaRig(t, true)
+	r.faults = []readerrpc.AntennaFault{{Antenna: 1, Code: "0309"}}
+	r.tick()
+	r.tick()
+	r.faults = append(r.faults, trip...)
+	r.tick()
+	if got := r.polls[len(r.polls)-1]; got[1] != 3 || got[4] != 1 {
+		t.Errorf("polls = %v, want 3 for antenna 1 and 1 for the new fault", got)
+	}
+}

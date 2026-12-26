@@ -34,7 +34,7 @@ type fakeOps struct {
 	forced       bool
 	getCalls     int
 	setProfileID string
-	setAntCount  int
+	setAntPorts  []int
 	setPorts     []int
 	setPowers    map[int]float64
 	setFields    map[string]string
@@ -64,6 +64,15 @@ type fakeOps struct {
 	// in-flight release can be observed racing a superseding command's write
 	// (TRA-1028 review finding). on-writes are never delayed.
 	gpoOffDelay time.Duration
+
+	// faults is what GetReaderError lists; onSet runs on a successful profile
+	// write, so a test can make the write land.
+	faults   []readerrpc.AntennaFault
+	faultErr error
+	onSet    func()
+	// running, when set, is antenna_port while the event runs: the saved ports
+	// without the faulted ones. Only used with faults listed.
+	running string
 
 	// callOrder records method names in the order they were invoked, used to
 	// assert LoginServlet runs before SetProfilePower.
@@ -107,7 +116,21 @@ func (f *fakeOps) GetActiveProfile(ctx context.Context, session string) (Profile
 	if i >= len(f.profiles) {
 		i = len(f.profiles) - 1
 	}
-	return f.profiles[i], nil
+	p := f.profiles[i]
+	if len(f.faults) > 0 {
+		p.Attrs = cloneAttrs(p.Attrs)
+		p.Attrs["antenna_port"] = f.running
+	}
+	return p, nil
+}
+
+// GetProfile serves the profile last read, or the next one once it was written.
+func (f *fakeOps) GetProfile(ctx context.Context, session, id string) (Profile, error) {
+	f.callOrder = append(f.callOrder, "GetProfile")
+	if f.setProfileID != "" {
+		f.getCalls++
+	}
+	return f.profiles[min(max(f.getCalls-1, 0), len(f.profiles)-1)], f.profErr
 }
 
 func (f *fakeOps) LoginServlet(ctx context.Context) error {
@@ -120,14 +143,21 @@ func (f *fakeOps) LogoutServlet(ctx context.Context) error {
 	return nil
 }
 
-func (f *fakeOps) SetProfilePower(ctx context.Context, profileID string, antennaCount int, enabledPorts []int, powers map[int]float64, profileFields map[string]string) error {
+func (f *fakeOps) SetProfilePower(ctx context.Context, profileID string, ports, enabledPorts []int, powers map[int]float64, profileFields map[string]string) error {
 	f.callOrder = append(f.callOrder, "SetProfilePower")
 	f.setProfileID = profileID
-	f.setAntCount = antennaCount
+	f.setAntPorts = ports
 	f.setPorts = enabledPorts
 	f.setPowers = powers
 	f.setFields = profileFields
+	if f.setErr == nil && f.onSet != nil {
+		f.onSet()
+	}
 	return f.setErr
+}
+
+func (f *fakeOps) GetReaderError(ctx context.Context, session string) ([]readerrpc.AntennaFault, error) {
+	return f.faults, f.faultErr
 }
 
 func (f *fakeOps) CreateProfile(ctx context.Context, session, profileID string, antennaPort int, txPowerDBm float64) error {
@@ -374,8 +404,8 @@ func TestSetOperProfile_PowerNotAppliedFails(t *testing.T) {
 	if !strings.Contains(err.Error(), "power not applied") {
 		t.Errorf("error = %v, want it to say the power was not applied", err)
 	}
-	if len(f.enableSeq) != 0 {
-		t.Errorf("the event must not be re-armed after a failed write, got %v", f.enableSeq)
+	if !reflect.DeepEqual(f.enableSeq, []bool{false, true}) {
+		t.Errorf("event calls %v, want it started again after a failed write", f.enableSeq)
 	}
 }
 
@@ -519,14 +549,15 @@ func TestSetOperProfile_PhaseSequencingReleasesSessions(t *testing.T) {
 
 	want := []string{
 		"Login",            // Phase A: read via /API
-		"GetActiveProfile", // Phase A
-		"Logout",           // Phase A: release /API session BEFORE form login
-		"LoginServlet",     // Phase B: web/cookie auth
-		"SetProfilePower",  // Phase B: write
-		"LogoutServlet",    // Phase B: release web session BEFORE 2nd /API login
-		"Login",            // Phase C: verify + re-arm via /API
-		"GetActiveProfile", // Phase C: verify re-read BEFORE re-arm (profile still active)
+		"GetActiveProfile", // Phase A: which profile is active
 		"EnableEvent(false)",
+		"GetProfile",      // Phase A: what is saved in it, now that nothing runs
+		"Logout",          // Phase A: release /API session BEFORE form login
+		"LoginServlet",    // Phase B: web/cookie auth
+		"SetProfilePower", // Phase B: write
+		"LogoutServlet",   // Phase B: release web session BEFORE 2nd /API login
+		"Login",           // Phase C: verify + re-arm via /API
+		"GetProfile",      // Phase C: verify re-read BEFORE re-arm
 		"EnableEvent(true)",
 		"Logout", // Phase C: release /API session
 	}
