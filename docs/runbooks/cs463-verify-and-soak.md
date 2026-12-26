@@ -91,7 +91,7 @@ can't account for. These are accounted for:
 | Line | When |
 |---|---|
 | a `502` while the vendor app is still starting | every boot |
-| four `gpo off: vendor /API failed; drove the line off through sysfs` (warn) | every boot: the start-up sweep of the alarm outputs runs before the vendor app serves |
+| `gpo off: vendor /API failed; drove the line off through sysfs` (warn), then `gpo auto-off repeating` | every boot, for all four ports about every 5 s until the vendor app serves: the start-up sweep of the alarm outputs repeats until `/API` accepts it. It must stop once the app is up |
 | `this build is an update on probation; …` (warn), then `update committed: answered an rpc through the broker` | the first start after an update |
 | `reader api wedged` (error), `auto-recovery: restarting the reader app`, `reader app processes still running` (warn) | a wedged boot the daemon recovered. The journal does not survive a reboot, so after an automatic reboot the only trace is `auto_reboots=N` on the status line |
 
