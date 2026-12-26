@@ -363,8 +363,8 @@ func TestAdapterReconcileTurnsOnFaultRecovery(t *testing.T) {
 	if err := a.Reconcile(context.Background()); err != nil {
 		t.Fatalf("Reconcile: %v", err)
 	}
-	if _, _, err := a.CheckAntennas(context.Background()); err != nil {
-		t.Fatalf("CheckAntennas: %v", err)
+	if err := a.EnsureFaultRecovery(context.Background()); err != nil {
+		t.Fatalf("EnsureFaultRecovery: %v", err)
 	}
 	if a.cfg.EventID != NameEvent {
 		t.Errorf("EventID = %q, want the event the reconcile armed", a.cfg.EventID)

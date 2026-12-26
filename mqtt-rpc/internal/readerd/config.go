@@ -313,6 +313,9 @@ func LoadConfig() (Config, error) {
 		}
 		cfg.AntennaCount = n
 	}
+	if cfg.AntennaCount < cfg.FirstAntenna {
+		return Config{}, fmt.Errorf("readerd: READERD_ANTENNA_COUNT %d is below this model's first antenna port (%d); it is the highest port number", cfg.AntennaCount, cfg.FirstAntenna)
+	}
 
 	return cfg, nil
 }

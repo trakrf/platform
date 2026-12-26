@@ -395,3 +395,14 @@ func TestModel_UnknownIsRefused(t *testing.T) {
 		}
 	}
 }
+
+// The count is the highest port number. A CS203X's two antennas are 3 and 4, so
+// 2 would leave the daemon with no port to write.
+func TestAntennaCount_BelowTheFirstPortErrors(t *testing.T) {
+	brokerEnv(t)
+	t.Setenv("READERD_MODEL", "cs203x")
+	t.Setenv("READERD_ANTENNA_COUNT", "2")
+	if _, err := LoadConfig(); err == nil {
+		t.Error("an antenna count below the model's first port must error")
+	}
+}

@@ -91,6 +91,10 @@ func summarizeStatus(b []byte) string {
 			parts = append(parts, fmt.Sprintf("cloudserver_fault=%q", h.CloudServerFault))
 		}
 		for _, f := range h.AntennaFaults {
+			if f.Antenna == 0 { // an error the reader did not tie to an antenna
+				parts = append(parts, fmt.Sprintf("READER_ERROR=%q", strings.TrimSpace(f.Code+" "+f.Detail)))
+				continue
+			}
 			parts = append(parts, fmt.Sprintf("ANTENNA_FAULT=%q", strings.TrimSpace(fmt.Sprintf("antenna %d: %s %s", f.Antenna, f.Code, f.Detail))))
 		}
 		for _, r := range h.PowerReduced {

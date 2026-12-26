@@ -183,7 +183,11 @@ func (c *Client) LoginServlet(ctx context.Context) error {
 // the /API session_id does; releasing the web session here frees the slot so a
 // subsequent /API login can succeed (verified on hardware). Best-effort: the
 // reader replies 200 or a redirect; both 2xx and 3xx are treated as success.
+//
+// It runs on its own deadline, for the reason Logout does.
 func (c *Client) LogoutServlet(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), defaultTimeout)
+	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/Logout", nil)
 	if err != nil {
 		return fmt.Errorf("cs463: build servlet-logout request: %w", err)

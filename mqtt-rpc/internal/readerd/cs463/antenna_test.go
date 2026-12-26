@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -256,6 +257,9 @@ func TestSetOperProfile_AFailedWriteStillRearms(t *testing.T) {
 			if !reflect.DeepEqual(r.f.enableSeq, []bool{false, true}) {
 				t.Errorf("event calls %v, want stopped and started again", r.f.enableSeq)
 			}
+			if !slices.Contains(r.f.callOrder, "LogoutServlet") {
+				t.Error("the web session was left open; it holds the only login slot")
+			}
 		})
 	}
 }
@@ -306,37 +310,57 @@ func TestPowerReduction_FollowsThePowerTheReaderHas(t *testing.T) {
 	}
 }
 
-// A reader installed before this has reconfigure off. After a reconcile the check
-// turns it on, leaves power and antennas alone, and keeps trying until it takes.
-func TestCheckAntennas_TurnsOnFaultRecovery(t *testing.T) {
+// A reader installed before this has reconfigure off. Turning it on leaves power
+// and antennas alone.
+func TestEnsureFaultRecovery(t *testing.T) {
 	r := newFaultRig(t, "", "1,4", map[int]float64{1: 5, 4: 16}) // 5: below what an RPC may set, but the vendor UI may
 	r.f.profiles[0].Attrs["reconfigAntennaPortError"] = "false"
 	r.check(t)
 	if r.f.setPorts != nil {
-		t.Fatal("wrote the profile without a reconcile (READERD_RECONCILE=false)")
+		t.Fatal("a check must not write the profile")
 	}
-	r.a.needRecovery = true
-	r.f.setErr = errors.New("timeout")
-	if _, _, err := r.a.CheckAntennas(context.Background()); err == nil {
-		t.Error("a failure must be reported, not dropped")
+	if err := r.a.EnsureFaultRecovery(context.Background()); err != nil {
+		t.Fatal(err)
 	}
-	r.f.setErr, r.f.setPorts = nil, nil
-	r.check(t)
 	if !reflect.DeepEqual(r.f.setPorts, []int{1, 4}) || r.f.setPowers[1] != 5 || r.f.setPowers[4] != 16 {
 		t.Fatalf("wrote ports %v powers %v, want 1 and 4 at 5 and 16", r.f.setPorts, r.f.setPowers)
 	}
-	r.f.setPorts = nil
-	r.check(t)
-	if r.f.setPorts != nil {
-		t.Error("written again after it took")
-	}
 
-	r.a.needRecovery = true
 	r.f.profiles[0].Attrs["reconfigAntennaPortError"] = "true"
 	r.f.profiles[0].Attrs["retryErrorAntennaPortTime"] = "0"
-	r.check(t)
-	if r.f.setPorts != nil {
-		t.Error("a profile that already has both settings must not be written")
+	r.f.setPorts = nil
+	if err := r.a.EnsureFaultRecovery(context.Background()); err != nil || r.f.setPorts != nil {
+		t.Errorf("%v, wrote %v; a profile that already has both settings must not be written", err, r.f.setPorts)
+	}
+}
+
+// Without the vendor's file an antenna that is off but still listed looks
+// faulted. Turning the setting on must not turn that antenna on as well.
+func TestEnsureFaultRecovery_LeavesAnAntennaOff(t *testing.T) {
+	r := newFaultRig(t, "", "1", map[int]float64{1: 15, 2: 30})
+	r.f.profiles[0].Attrs["reconfigAntennaPortError"] = "false"
+	r.trip(2)
+	if err := os.Remove(r.saved); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.a.EnsureFaultRecovery(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(r.f.setPorts, []int{1}) {
+		t.Errorf("wrote antennas %v, want only 1", r.f.setPorts)
+	}
+}
+
+// An error the reader does not tie to an antenna stays listed until its app
+// restarts. It is reported, but pausing every antenna for it cannot help.
+func TestRecoverAntennas_IgnoresAnErrorWithNoAntenna(t *testing.T) {
+	r := newFaultRig(t, "", "4", map[int]float64{4: 30})
+	r.f.faults, r.f.running = []readerrpc.AntennaFault{{Code: "0316"}}, "4"
+	if faults, _ := r.check(t); len(faults) != 1 {
+		t.Errorf("faults = %+v, want it reported", faults)
+	}
+	if _, err := r.a.RecoverAntennas(context.Background(), map[int]int{0: 1}); err != nil || r.f.enableSeq != nil {
+		t.Errorf("%v, events %v; want reads left alone", err, r.f.enableSeq)
 	}
 }
 

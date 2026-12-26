@@ -121,3 +121,48 @@ func TestAntennaFault_CountedPerAntenna(t *testing.T) {
 		t.Errorf("polls = %v, want 3 for antenna 1 and 1 for the new fault", got)
 	}
 }
+
+func TestAntennaFault_AFailedRecoveryKeepsTheReduction(t *testing.T) {
+	r := newAntennaRig(t, true)
+	r.faults = trip
+	r.reduced = []readerrpc.PowerReduction{{Antenna: 4, RequestedDBm: 30, AppliedDBm: 27}}
+	r.m.deps.RecoverAntennas = func(context.Context, map[int]int) ([]readerrpc.PowerReduction, error) {
+		return nil, errors.New("reader busy")
+	}
+	r.tick()
+	if h := r.m.Health(); len(h.PowerReduced) != 1 {
+		t.Errorf("power_reduced = %+v, want it still reported", h.PowerReduced)
+	}
+}
+
+// The setting that keeps the good antennas reading is retried on the reconcile's
+// interval, since each try pauses reads, and a failure hides no fault.
+func TestFaultRecovery_RetriedAndSurfaced(t *testing.T) {
+	r := newAntennaRig(t, false)
+	calls, fail := 0, errors.New("form refused")
+	r.m.deps.FaultRecovery = func(context.Context) error { calls++; return fail }
+	r.faults = trip
+	r.tick()
+	r.tick()
+	if h := r.m.Health(); calls != 1 || len(h.AntennaFaults) != 1 || h.AntennaCheckError != "form refused" {
+		t.Errorf("%d tries, %+v; want one try, its error, and the fault", calls, h)
+	}
+	fail = nil
+	r.run(H, r.m.policy.ReconcileRetry)
+	r.run(H, r.m.policy.ReconcileRetry)
+	if h := r.m.Health(); calls != 2 || h.AntennaCheckError != "" {
+		t.Errorf("%d tries, %+v; want a second try to clear it and no more", calls, h)
+	}
+}
+
+// The reader can be reading while a reconcile keeps failing.
+func TestAntennaFault_ReportedWhileTheReconcileFails(t *testing.T) {
+	r := newAntennaRig(t, true)
+	r.m.deps.Reconcile = func(context.Context) error { return errors.New("refused") }
+	r.faults = trip
+	r.tick()
+	r.tick()
+	if h := r.m.Health(); len(h.AntennaFaults) != 1 || r.lowered+r.retried != 0 {
+		t.Errorf("%+v, changed %d times; want the fault reported and nothing written", h, r.lowered+r.retried)
+	}
+}

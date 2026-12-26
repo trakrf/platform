@@ -146,6 +146,7 @@ func main() {
 			return d.CloudServerFault(cfg.CloudServer, time.Now())
 		},
 		Antennas:        adapter.CheckAntennas,
+		FaultRecovery:   adapter.EnsureFaultRecovery,
 		RecoverAntennas: adapter.RecoverAntennas,
 		Log:             &logger,
 	})

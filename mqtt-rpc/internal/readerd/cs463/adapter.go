@@ -91,10 +91,7 @@ type Adapter struct {
 	// cfg.EventID.
 	sessionMu sync.Mutex
 	disarmed  bool // the inventory event was stopped and not yet started again
-	// needRecovery: a reconcile ran, and the profile's fault recovery setting is
-	// not confirmed yet.
-	needRecovery bool
-	reduced      []readerrpc.PowerReduction
+	reduced   []readerrpc.PowerReduction
 
 	// gpoPortsMu guards ONLY the gpoPorts map's lookup/lazy-create step — it is
 	// never held across a reader HTTP call. Each port gets its OWN portGPO
@@ -189,6 +186,7 @@ func (a *Adapter) ensureProfile(ctx context.Context) error {
 
 	// Phase B (servlet): actually enable the antenna (setOperProfile cannot).
 	if err := a.ops.LoginServlet(ctx); err != nil {
+		_ = a.ops.LogoutServlet(ctx)
 		return fmt.Errorf("cs463: servlet login for profile: %w", err)
 	}
 	err = a.ops.SetProfilePower(ctx, NameProfile, a.ports(),
@@ -293,6 +291,9 @@ func (a *Adapter) SetOperProfile(ctx context.Context, cfg readerrpc.ReaderConfig
 				ac.PowerDBm, ac.Antenna, MinPowerDBm, MaxPowerDBm)
 		}
 	}
+	if len(cfg.Antennas) == 0 && cfg.DwellMs == nil && cfg.DedupWindowMs == nil && cfg.AntennaDifferentiation == nil {
+		return readerrpc.SetConfigResult{}, fmt.Errorf("cs463: SetOperProfile: nothing to set")
+	}
 	unlock, err := a.lockSession(ctx)
 	if err != nil {
 		return readerrpc.SetConfigResult{}, err
@@ -321,11 +322,10 @@ func (a *Adapter) setOperProfile(ctx context.Context, cfg readerrpc.ReaderConfig
 		return readerrpc.SetConfigResult{}, fmt.Errorf("cs463: dedup_window_ms must be > 0")
 	}
 
-	needProfile := len(cfg.Antennas) > 0 || cfg.DwellMs != nil
+	// An empty cfg writes the profile back as it is, with the daemon's own settings
+	// turned on (see turnOnFaultRecovery).
 	needEvent := cfg.DedupWindowMs != nil || cfg.AntennaDifferentiation != nil
-	if !needProfile && !needEvent {
-		return readerrpc.SetConfigResult{}, fmt.Errorf("cs463: SetOperProfile: nothing to set")
-	}
+	needProfile := len(cfg.Antennas) > 0 || cfg.DwellMs != nil || !needEvent
 
 	var enabledPorts []int
 	var profileID string
@@ -385,6 +385,7 @@ func (a *Adapter) setOperProfile(ctx context.Context, cfg readerrpc.ReaderConfig
 
 		// --- Phase B: write via the web servlet (cookie auth), then release. ---
 		if err := a.ops.LoginServlet(ctx); err != nil {
+			_ = a.ops.LogoutServlet(ctx) // it may have logged in before it failed
 			return readerrpc.SetConfigResult{}, fmt.Errorf("cs463: servlet form login: %w", err)
 		}
 		if err := a.ops.SetProfilePower(ctx, prof.ID, a.ports(), enabledPorts, powers, fields); err != nil {

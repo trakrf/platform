@@ -33,7 +33,6 @@ func (a *Adapter) Reconcile(ctx context.Context) error {
 	}
 	// The golden event is what runs now, whatever was enabled at startup.
 	a.cfg.EventID, a.disarmed = NameEvent, false
-	a.needRecovery = true // done by the next antenna check, which retries it
 	return nil
 }
 

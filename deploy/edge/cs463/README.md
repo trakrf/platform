@@ -59,7 +59,7 @@ bench router:
 | 7 | `install`, then `recover` | the daemon, its rollback guard, and the site's recovery login | |
 | 8 | `ready <reader> <place>` | waits for `api=healthy golden=applied` | |
 | 9 | `release <reader> <place>` | moves the daemon to the newest signed release over the broker, which proves remote update. For a CS203X it refuses a release cut before `READERD_MODEL` existed | |
-| 10 | `health <reader> <place>`, `rpc <reader> <place>` | reads on the broker and in the platform; a control round trip, which leaves the antenna enabled at 30 dBm | |
+| 10 | `health <reader> <place>`, `rpc <reader> <place>` | reads on the broker and in the platform, and any antenna the reader shut off (an error) or the daemon lowered (shown); a control round trip, which changes the antenna's power by 1 dB and puts it back | |
 | 11 | `address_static <reader> <ip>` | the address it ships on, when the site gives one (`NET_*` settings). This machine needs an address on that subnet to follow the reader there | |
 | 12 | `poweroff` | stops the daemon, drives every output off, powers off only if each was acknowledged | |
 

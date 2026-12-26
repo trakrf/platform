@@ -271,13 +271,23 @@ func (a *Adapter) CheckAntennas(ctx context.Context) ([]readerrpc.AntennaFault, 
 		return nil, nil, err
 	}
 	defer unlock()
-	prof, faults, err := a.checkAntennas(ctx)
-	if err == nil && a.needRecovery && prof.ID == NameProfile {
-		if err = a.turnOnFaultRecovery(ctx, prof); err == nil {
-			a.needRecovery = false
-		}
-	}
+	_, faults, err := a.checkAntennas(ctx)
 	return faults, a.reduced, err
+}
+
+// EnsureFaultRecovery turns on fault recovery in our own profile. It runs once a
+// reconcile has made that profile the active one.
+func (a *Adapter) EnsureFaultRecovery(ctx context.Context) error {
+	unlock, err := a.lockSession(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	prof, _, err := a.checkAntennas(ctx)
+	if err != nil || prof.ID != NameProfile {
+		return err
+	}
+	return a.turnOnFaultRecovery(ctx, prof)
 }
 
 // checkAntennas opens and closes its own session. Callers hold the session lock.
@@ -320,6 +330,9 @@ func (a *Adapter) RecoverAntennas(ctx context.Context, polls map[int]int) ([]rea
 	var antennas []readerrpc.AntennaConfig
 	tryAgain := false
 	for _, f := range faults {
+		if f.Antenna == 0 {
+			continue // not tied to an antenna; trying them again cannot clear it
+		}
 		now, n := prof.Powers[f.Antenna], polls[f.Antenna]
 		if n < lowerPowerPolls || f.Code != codeReflectedPower || now <= powerFloorDBm {
 			tryAgain = tryAgain || n < lowerPowerPolls || n%slowRetryPolls == 0
@@ -439,19 +452,16 @@ func writeSynced(path string, b []byte) error {
 
 // turnOnFaultRecovery turns on the vendor setting that keeps the good antennas
 // reading beside a faulted one, on a profile that does not have it. The verified
-// write does it; antennas and power are written back as they are.
+// write does it; it reads antennas and power with the event stopped, and writes
+// them back as they are.
 func (a *Adapter) turnOnFaultRecovery(ctx context.Context, prof Profile) error {
 	if prof.Attrs["reconfigAntennaPortError"] == "true" && prof.Attrs["retryErrorAntennaPortTime"] == goldenRetryErrorPortS {
 		return nil
 	}
-	var antennas []readerrpc.AntennaConfig
-	for _, port := range parseAntennaPorts(prof.Attrs["antenna_port"]) {
-		antennas = append(antennas, readerrpc.AntennaConfig{Antenna: port, Enabled: true, PowerDBm: prof.Powers[port]})
-	}
-	if len(antennas) == 0 {
+	if prof.Attrs["antenna_port"] == "" {
 		return nil
 	}
-	if _, err := a.setOperProfile(ctx, readerrpc.ReaderConfig{Antennas: antennas}, false); err != nil {
+	if _, err := a.setOperProfile(ctx, readerrpc.ReaderConfig{}, false); err != nil {
 		return fmt.Errorf("antenna fault recovery not turned on, one bad antenna can stop every antenna: %w", err)
 	}
 	a.log.Info().Msg("antenna fault recovery turned on in the operation profile")

@@ -87,8 +87,9 @@ the port, a loose connector, a bad cable or antenna. The daemon checks every
 1. **Keeps the other antennas reading.** Left alone, one faulted antenna stops
    the whole antenna cycle, so every antenna goes silent. The profile's
    `reconfigAntennaPortError` prevents that. Every profile write turns it on.
-   On a profile made before the daemon did, the first check after the reconcile
-   does, and `antenna_check_error` shows if it could not.
+   On a profile made before the daemon did, the first check after a reconcile
+   does. If it cannot, `antenna_check_error` says so and it tries again every
+   5 minutes.
 2. **Reports it**: `antenna_faults` on the retained status and in `GetStatus`.
 3. **Tries it again** at the same power on the first check, for a brief fault.
 4. **Lowers its power** if it is still faulted on the next check: 3 dB a check,
@@ -103,7 +104,11 @@ fixed. `Reader.SetOperProfile` with another power on that antenna does, and clea
 the entry.
 **`reading: true` with an antenna reduced to 21 dBm or less does not mean it
 works**: a missing one also runs clean there. `READERD_AUTO_RECOVERY=false`
-reports faults and changes nothing.
+reports faults, and neither tries an antenna again nor lowers it. The setting in
+step 1 is part of the golden config, so only `READERD_RECONCILE=false` stops it.
+
+An error the reader ties to no antenna is reported as antenna 0. It stays listed
+until the vendor app restarts, and the daemon does nothing about it.
 
 Do not turn on the vendor's own retry (`retryErrorAntennaPortTime`). On web
 application 1.3.23 it can leave an antenna off while the reader shows it as
@@ -226,7 +231,7 @@ activation mechanism); on reboot the reader activates the enabled event's profil
 inventory still needs the startup re-arm (above) to begin publishing.
 
 ### Config
-- `READERD_RECONCILE` — `true` (default) runs reconcile whenever `/API` is healthy and the config is not yet applied; `false` pins config.
+- `READERD_RECONCILE` — `true` (default) runs reconcile whenever `/API` is healthy and the config is not yet applied; `false` pins config. Set `READERD_EVENT_ID` with it: a power cut during a profile write leaves the event stopped, nothing then starts it again, and without the ID the daemon does not start either.
 - `READERD_CLOUDSERVER_ID` — defaults to `TrakRF mqtt-rpc MQTT Server`.
 
 ### Bench verification (cs463-212, 2026-06-17) — VALIDATED on live hardware
