@@ -42,15 +42,16 @@ const ledgerTestDB = "trakrf_ledger_test"
 // Feistel id trigger reads it, and migration 000022 seeds rows.
 const obfuscationTestKey = "6f626675736361746f72746573746b657920303132333435363738396162636465"
 
-// adminURL returns a superuser URL for the maintenance database.
+// adminURL returns a superuser URL for the maintenance database. It reads
+// PG_ADMIN_URL for the reason given on ownershipAdminURL.
 func adminURL(t *testing.T) string {
 	t.Helper()
 
-	pgURL := os.Getenv("PG_URL")
+	pgURL := os.Getenv("PG_ADMIN_URL")
 	if pgURL == "" {
 		pgURL = "postgres://postgres:postgres@localhost:5432/postgres?sslmode=disable"
 	}
-	// Tests run on the host; PG_URL may name the compose service.
+	// Tests run on the host; PG_ADMIN_URL may name the compose service.
 	return strings.Replace(pgURL, "timescaledb", "localhost", 1)
 }
 
