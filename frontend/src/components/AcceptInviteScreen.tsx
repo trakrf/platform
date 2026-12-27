@@ -23,7 +23,7 @@ interface AcceptInviteScreenProps {
 }
 
 export default function AcceptInviteScreen({ token }: AcceptInviteScreenProps) {
-  const { isAuthenticated, user, logout } = useAuthStore();
+  const { isAuthenticated, isResumingSession, user, logout } = useAuthStore();
   const [isAccepting, setIsAccepting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [acceptedOrg, setAcceptedOrg] = useState<{ name: string; role: string } | null>(null);
@@ -41,9 +41,17 @@ export default function AcceptInviteScreen({ token }: AcceptInviteScreenProps) {
     }
 
     setInviteLoading(true);
+    // A stored session is resuming: wait for it, so the screen does not send a
+    // signed-in user to log in. This runs again once it has.
+    if (isResumingSession) return;
+
+    // An answer to an earlier run carries that run's sign-in state: ignore it.
+    let cancelled = false;
+    setInviteFetchError(null);
     authApi
       .getInvitationInfo(token)
       .then((res) => {
+        if (cancelled) return;
         const info = res.data.data;
         setInviteInfo(info);
         setInviteLoading(false);
@@ -60,10 +68,14 @@ export default function AcceptInviteScreen({ token }: AcceptInviteScreenProps) {
         }
       })
       .catch(() => {
+        if (cancelled) return;
         setInviteFetchError('This invitation is invalid or has expired.');
         setInviteLoading(false);
       });
-  }, [isAuthenticated, token]);
+    return () => {
+      cancelled = true;
+    };
+  }, [isAuthenticated, isResumingSession, token]);
 
   // Check for email mismatch when authenticated
   const emailMismatch = isAuthenticated && inviteInfo && user?.email?.toLowerCase() !== inviteInfo.email.toLowerCase();
