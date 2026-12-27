@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"os"
 	"regexp"
@@ -36,7 +37,7 @@ func NewService(db *pgxpool.Pool, storage *storage.Storage, emailClient *email.C
 
 // Signup registers a new user with a new org in a single transaction.
 // If InvitationToken is provided, user is added to invited org without creating a personal org.
-func (s *Service) Signup(ctx context.Context, request auth.SignupRequest, userAgent, ip string, hashPassword func(string) (string, error), generateJWT func(int, string, *int) (string, error)) (*auth.AuthResponse, error) {
+func (s *Service) Signup(ctx context.Context, request auth.SignupRequest, userAgent, ip string, hashPassword func(string) (string, error), generateJWT func(int, string, *int, time.Time) (string, error)) (*auth.AuthResponse, error) {
 	passwordHash, err := hashPassword(request.Password)
 	if err != nil {
 		return nil, fmt.Errorf("failed to hash password: %w", err)
@@ -128,7 +129,7 @@ func (s *Service) Signup(ctx context.Context, request auth.SignupRequest, userAg
 	// invitation-based signup and internal org creation do not reach here.
 	go s.notifyTrialSignup(context.Background(), org, usr.Email)
 
-	accessToken, refreshToken, expiresIn, err := s.MintTokenPair(ctx, usr.ID, usr.Email, &org.ID, userAgent, ip, generateJWT)
+	accessToken, refreshToken, expiresIn, err := s.MintTokenPair(ctx, usr.ID, usr.Email, &org.ID, userAgent, ip, storage.SessionProof{PasswordHash: usr.PasswordHash}, generateJWT)
 	if err != nil {
 		return nil, err
 	}
@@ -182,7 +183,7 @@ func (s *Service) notifyTrialSignup(ctx context.Context, org organization.Organi
 
 // signupWithInvitation handles signup when user has an invitation token
 // Creates user WITHOUT personal org, adds to invited org atomically
-func (s *Service) signupWithInvitation(ctx context.Context, request auth.SignupRequest, passwordHash, userAgent, ip string, generateJWT func(int, string, *int) (string, error)) (*auth.AuthResponse, error) {
+func (s *Service) signupWithInvitation(ctx context.Context, request auth.SignupRequest, passwordHash, userAgent, ip string, generateJWT func(int, string, *int, time.Time) (string, error)) (*auth.AuthResponse, error) {
 	// Hash the invitation token
 	hash := sha256.Sum256([]byte(*request.InvitationToken))
 	tokenHash := hex.EncodeToString(hash[:])
@@ -265,7 +266,7 @@ func (s *Service) signupWithInvitation(ctx context.Context, request auth.SignupR
 		return nil, fmt.Errorf("failed to commit transaction: %w", err)
 	}
 
-	accessToken, refreshToken, expiresIn, err := s.MintTokenPair(ctx, usr.ID, usr.Email, &info.OrgID, userAgent, ip, generateJWT)
+	accessToken, refreshToken, expiresIn, err := s.MintTokenPair(ctx, usr.ID, usr.Email, &info.OrgID, userAgent, ip, storage.SessionProof{PasswordHash: usr.PasswordHash}, generateJWT)
 	if err != nil {
 		return nil, err
 	}
@@ -279,7 +280,7 @@ func (s *Service) signupWithInvitation(ctx context.Context, request auth.SignupR
 }
 
 // Login authenticates a user and returns an access JWT + refresh token pair.
-func (s *Service) Login(ctx context.Context, request auth.LoginRequest, userAgent, ip string, comparePassword func(string, string) error, generateJWT func(int, string, *int) (string, error)) (*auth.AuthResponse, error) {
+func (s *Service) Login(ctx context.Context, request auth.LoginRequest, userAgent, ip string, comparePassword func(string, string) error, generateJWT func(int, string, *int, time.Time) (string, error)) (*auth.AuthResponse, error) {
 	usr, err := s.storage.GetUserByEmail(ctx, request.Email)
 	if err != nil {
 		return nil, fmt.Errorf("failed to lookup user: %w", err)
@@ -331,7 +332,10 @@ func (s *Service) Login(ctx context.Context, request auth.LoginRequest, userAgen
 		}
 	}
 
-	accessToken, refreshToken, expiresIn, err := s.MintTokenPair(ctx, usr.ID, usr.Email, orgIDPtr, userAgent, ip, generateJWT)
+	accessToken, refreshToken, expiresIn, err := s.MintTokenPair(ctx, usr.ID, usr.Email, orgIDPtr, userAgent, ip, storage.SessionProof{PasswordHash: usr.PasswordHash}, generateJWT)
+	if errors.Is(err, storage.ErrStaleCredential) {
+		return nil, fmt.Errorf("invalid email or password")
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -383,7 +387,7 @@ func (s *Service) ForgotPassword(ctx context.Context, emailAddr, resetURL string
 	// gateway and is still well short of the invitation flow's 7 days
 	// (services/orgs/invitations.go), which has never had this problem.
 	expiresAt := time.Now().Add(72 * time.Hour)
-	if err := s.storage.CreatePasswordResetToken(ctx, usr.ID, token, expiresAt); err != nil {
+	if err := s.storage.CreatePasswordResetToken(ctx, usr.ID, usr.Email, token, expiresAt); err != nil {
 		fmt.Printf("Warning: failed to store reset token: %v\n", err)
 		return nil
 	}
@@ -400,7 +404,7 @@ func (s *Service) ForgotPassword(ctx context.Context, emailAddr, resetURL string
 }
 
 // ResetPassword validates a token and updates the user's password.
-func (s *Service) ResetPassword(ctx context.Context, token, newPassword string, hashPassword func(string) (string, error)) error {
+func (s *Service) ResetPassword(ctx context.Context, token, newPassword string, comparePassword func(string, string) error, hashPassword func(string) (string, error)) error {
 	// Look up token
 	resetToken, err := s.storage.GetPasswordResetToken(ctx, token)
 	if err != nil {
@@ -412,21 +416,30 @@ func (s *Service) ResetPassword(ctx context.Context, token, newPassword string, 
 		return fmt.Errorf("invalid or expired reset link")
 	}
 
+	usr, err := s.storage.GetUserByID(ctx, resetToken.UserID)
+	if err != nil {
+		return fmt.Errorf("failed to lookup user: %w", err)
+	}
+	if usr == nil {
+		return fmt.Errorf("invalid or expired reset link")
+	}
+	// The link stays valid, so the user can pick another password.
+	if comparePassword(newPassword, usr.PasswordHash) == nil {
+		return ErrPasswordUnchanged
+	}
+
 	// Hash new password
 	passwordHash, err := hashPassword(newPassword)
 	if err != nil {
 		return fmt.Errorf("failed to hash password: %w", err)
 	}
 
-	// Update user's password
-	if err := s.storage.UpdateUserPassword(ctx, resetToken.UserID, passwordHash); err != nil {
-		return fmt.Errorf("failed to update password: %w", err)
+	err = s.storage.ResetUserPassword(ctx, resetToken.UserID, token, passwordHash)
+	if errors.Is(err, storage.ErrResetTokenInvalid) {
+		return fmt.Errorf("invalid or expired reset link")
 	}
-
-	// Delete the token (single-use)
-	if err := s.storage.DeletePasswordResetToken(ctx, token); err != nil {
-		fmt.Printf("Warning: failed to delete used token: %v\n", err)
-		// Password was updated successfully, just log the warning
+	if err != nil {
+		return fmt.Errorf("failed to update password: %w", err)
 	}
 
 	return nil

@@ -10,8 +10,8 @@ import (
 	"github.com/trakrf/platform/backend/internal/ratelimit"
 )
 
-// AbuseLimits caps the unauthenticated auth routes. Any nil field leaves its
-// limit off.
+// AbuseLimits caps the auth routes that check or reset a password or make an
+// account. Any nil field leaves its limit off.
 type AbuseLimits struct {
 	// Signup is per client IP, charged per self-service account made. A
 	// signup with an invitation token is never charged: an org admin invited
@@ -25,6 +25,12 @@ type AbuseLimits struct {
 	SignupAttempts *ratelimit.Limiter
 	Login          *ratelimit.Limiter // per client IP, every attempt
 	ForgotPassword *ratelimit.Limiter // per client IP, every attempt
+	// Password changes check the current password, so every attempt is a guess.
+	// ChangePasswordPerCaller is per session user and client IP, so someone with
+	// a stolen session cannot use up the owner's allowance. ChangePasswordPerUser
+	// is a higher ceiling on guessing from many IPs.
+	ChangePasswordPerCaller *ratelimit.Limiter
+	ChangePasswordPerUser   *ratelimit.Limiter
 	// Reset emails are capped twice. ResetEmailsPerCaller is per address and
 	// client IP, so one caller cannot use up an address's allowance and keep
 	// its owner from getting a reset. ResetEmailsPerAddress is a higher

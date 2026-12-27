@@ -272,12 +272,14 @@ func (s *Storage) GetInvitationInfoByTokenHash(ctx context.Context, tokenHash st
 	return &info, nil
 }
 
-// IsUserMemberOfOrg checks if user is already a member (by user ID)
+// IsUserMemberOfOrg checks if user is a member (by user ID) of an org that still
+// exists: deleting an org leaves its membership rows in place.
 func (s *Storage) IsUserMemberOfOrg(ctx context.Context, userID, orgID int) (bool, error) {
 	query := `
 		SELECT EXISTS(
-			SELECT 1 FROM trakrf.org_users
-			WHERE user_id = $1 AND org_id = $2 AND deleted_at IS NULL
+			SELECT 1 FROM trakrf.org_users ou
+			JOIN trakrf.organizations o ON o.id = ou.org_id
+			WHERE ou.user_id = $1 AND ou.org_id = $2 AND ou.deleted_at IS NULL AND o.deleted_at IS NULL
 		)
 	`
 	var exists bool

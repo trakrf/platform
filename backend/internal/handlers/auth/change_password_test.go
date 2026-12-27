@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/trakrf/platform/backend/internal/middleware"
+	authmodels "github.com/trakrf/platform/backend/internal/models/auth"
 	authservice "github.com/trakrf/platform/backend/internal/services/auth"
 	"github.com/trakrf/platform/backend/internal/util/jwt"
 )
@@ -87,9 +88,11 @@ func TestChangePassword_WrongCurrent_400StableDetail(t *testing.T) {
 }
 
 // TestChangePassword_Success_200Message verifies the happy path returns the
-// standard message envelope.
+// message and the token pair that replaces the caller's revoked one.
 func TestChangePassword_Success_200Message(t *testing.T) {
-	handler := newTestHandler(&stubAuthService{})
+	handler := newTestHandler(&stubAuthService{changePasswordResult: &authmodels.ChangePasswordResponse{
+		Message: "Password updated successfully", AccessToken: "new-access", RefreshToken: "new-refresh", ExpiresIn: 900,
+	}})
 
 	req := newChangePasswordRequest(t, `{"current_password":"oldpass123","new_password":"newpass123"}`, true)
 	w := httptest.NewRecorder()
@@ -98,9 +101,5 @@ func TestChangePassword_Success_200Message(t *testing.T) {
 
 	assert.Equal(t, http.StatusOK, w.Code)
 
-	var resp struct {
-		Message string `json:"message"`
-	}
-	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
-	assert.Equal(t, "Password updated successfully", resp.Message)
+	assert.JSONEq(t, `{"message":"Password updated successfully","access_token":"new-access","refresh_token":"new-refresh","expires_in":900}`, w.Body.String())
 }

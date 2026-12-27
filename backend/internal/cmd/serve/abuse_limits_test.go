@@ -20,6 +20,8 @@ func TestNewAbuseLimits(t *testing.T) {
 		require.NotNil(t, l.auth.SignupAttempts)
 		require.NotNil(t, l.auth.Login)
 		require.NotNil(t, l.auth.ForgotPassword)
+		require.NotNil(t, l.auth.ChangePasswordPerCaller)
+		require.NotNil(t, l.auth.ChangePasswordPerUser)
 		require.NotNil(t, l.auth.ResetEmailsPerCaller)
 		require.NotNil(t, l.auth.ResetEmailsPerAddress)
 		require.NotNil(t, l.orgCreate)

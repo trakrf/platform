@@ -1,6 +1,8 @@
 import axios, { AxiosError, type InternalAxiosRequestConfig } from 'axios';
 import toast from 'react-hot-toast';
-import { useAuthStore } from '@/stores/authStore';
+import { sameUserAndOrg } from '@/lib/auth/tokenOrg';
+import { queueTokenWork } from '@/lib/auth/tokenQueue';
+import { refreshInFlight, useAuthStore } from '@/stores/authStore';
 
 const getApiUrl = (): string => {
   const apiUrl = import.meta.env.VITE_API_URL || '/api/v1';
@@ -52,7 +54,7 @@ apiClient.interceptors.request.use((config) => {
 //
 // Concurrency dedupe: a page mount typically fans out several GETs in
 // parallel. When the access token has just expired, all of them 401 at the
-// same time. We dedupe to a single in-flight refresh via `inFlightRefresh`;
+// same time. The store's refresh() dedupes them to a single exchange;
 // concurrent failures await the same promise instead of each minting a new
 // refresh and racing to clobber the store. Without dedupe, single-use
 // rotation on the server would treat all-but-one of those concurrent
@@ -66,19 +68,6 @@ interface RetriableConfig extends InternalAxiosRequestConfig {
   _retry?: boolean;
 }
 
-let inFlightRefresh: Promise<boolean> | null = null;
-
-const performRefresh = (): Promise<boolean> => {
-  if (inFlightRefresh) return inFlightRefresh;
-  inFlightRefresh = useAuthStore
-    .getState()
-    .refresh()
-    .finally(() => {
-      inFlightRefresh = null;
-    });
-  return inFlightRefresh;
-};
-
 const isAuthMaintenanceRequest = (url: string | undefined): boolean => {
   if (!url) return false;
   return url.endsWith('/auth/refresh') || url.endsWith('/auth/logout');
@@ -91,6 +80,21 @@ const forceLogoutAndRedirect = () => {
   void useAuthStore.getState().logout();
   toast.error('Session expired. Please log in again.');
   window.location.hash = '#login';
+};
+
+const sentToken = (config: RetriableConfig): string =>
+  String(config.headers.Authorization ?? '').replace(/^Bearer /, '');
+
+// Send a request again with the token now in the store. A request made by one
+// user or for one org is never sent again as another: a create would land under
+// the wrong user or in the wrong org.
+const replay = (original: RetriableConfig, error: AxiosError) => {
+  const sent = sentToken(original);
+  if (sent && !sameUserAndOrg(sent, useAuthStore.getState().token ?? '')) {
+    return Promise.reject(error);
+  }
+  original._retry = true;
+  return apiClient(original);
 };
 
 apiClient.interceptors.response.use(
@@ -113,6 +117,14 @@ apiClient.interceptors.response.use(
       return Promise.reject(error);
     }
 
+    // A password change revokes the refresh token held here. Wait for the pair
+    // it returns and use that, instead of refreshing with the old one.
+    if (passwordChange && !original.url?.endsWith('/auth/password')) {
+      await passwordChange.catch(() => {});
+      const { token } = useAuthStore.getState();
+      if (token && token !== sentToken(original)) return replay(original, error);
+    }
+
     // Avoid infinite retry loops if the replayed request 401s again.
     if (original._retry) {
       forceLogoutAndRedirect();
@@ -127,15 +139,42 @@ apiClient.interceptors.response.use(
       return Promise.reject(error);
     }
 
-    const refreshed = await performRefresh();
+    const refreshed = await useAuthStore.getState().refresh();
     if (!refreshed) {
-      forceLogoutAndRedirect();
+      // A refused refresh token has already logged the user out, above. With no
+      // answer (offline, timeout) the session may be fine: only this one fails.
       return Promise.reject(error);
     }
 
     // Replay the original request. The request interceptor will read the
     // new access token from the store on its way out.
-    original._retry = true;
-    return apiClient(original);
+    return replay(original, error);
   }
 );
+
+let passwordChange: Promise<void> | null = null;
+
+// refreshSession is for a stream that got a 401. Like the interceptor above, it
+// waits for a password change and uses its tokens. True means try again.
+export const refreshSession = async (): Promise<boolean> => {
+  if (passwordChange) {
+    const { token: before } = useAuthStore.getState();
+    await passwordChange.catch(() => {});
+    const { token } = useAuthStore.getState();
+    if (token !== before) return !!token;
+  }
+  return useAuthStore.getState().refresh();
+};
+
+// runPasswordChange keeps a password change from overlapping a token refresh or
+// an org switch. `change` must store the new token pair before it resolves.
+export const runPasswordChange = (change: () => Promise<void>): Promise<void> =>
+  queueTokenWork(async () => {
+    while (refreshInFlight()) await refreshInFlight();
+    passwordChange = change();
+    try {
+      await passwordChange;
+    } finally {
+      passwordChange = null;
+    }
+  });

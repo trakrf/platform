@@ -35,10 +35,12 @@ func newAbuseLimits(appEnv string) abuseLimits {
 			SignupAttempts: perMinuteLimiter(10, 20),
 			// Password guessing from one address. Room for an office behind one
 			// NAT signing in at the start of the day.
-			Login:                 perMinuteLimiter(10, 20),
-			ForgotPassword:        windowLimiter(5, time.Hour, 5),
-			ResetEmailsPerCaller:  windowLimiter(3, time.Hour, 3),
-			ResetEmailsPerAddress: windowLimiter(10, time.Hour, 10),
+			Login:                   perMinuteLimiter(10, 20),
+			ForgotPassword:          windowLimiter(5, time.Hour, 5),
+			ChangePasswordPerCaller: windowLimiter(10, time.Hour, 10),
+			ChangePasswordPerUser:   windowLimiter(50, time.Hour, 50),
+			ResetEmailsPerCaller:    windowLimiter(3, time.Hour, 3),
+			ResetEmailsPerAddress:   windowLimiter(10, time.Hour, 10),
 		},
 		// Orgs made per user; a taken name or bad request is not charged.
 		orgCreate: windowLimiter(3, 24*time.Hour, 3),

@@ -1,4 +1,5 @@
 import { apiClient } from './client';
+import { TOKEN_TIMEOUT } from '@/lib/auth/tokenQueue';
 import type {
   UserProfile,
   Organization,
@@ -49,7 +50,7 @@ export const orgsApi = {
 
   // Org switching
   setCurrentOrg: (data: SetCurrentOrgRequest) =>
-    apiClient.post<SetCurrentOrgResponse>('/users/me/current-org', data),
+    apiClient.post<SetCurrentOrgResponse>('/users/me/current-org', data, TOKEN_TIMEOUT),
 
   // Members (Phase 3b)
   listMembers: (orgId: number) =>

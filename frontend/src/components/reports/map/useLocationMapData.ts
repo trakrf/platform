@@ -7,7 +7,7 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import { locationMapsApi, openLocationMapStream } from '@/lib/api/locationMaps';
-import { API_BASE_URL } from '@/lib/api/client';
+import { API_BASE_URL, refreshSession } from '@/lib/api/client';
 import { useAuthStore } from '@/stores/authStore';
 import type { LocationMap, LocationMapSummary } from '@/types/locationMaps';
 import { applyFrame, dropIfNotHeard, type LiveRecords } from './mapPresence';
@@ -95,7 +95,7 @@ export function useLocationMapData(selectedId: number | null, paused: boolean) {
       getToken: () => useAuthStore.getState().token,
       onUnauthorized: async () => {
         try {
-          return await useAuthStore.getState().refresh();
+          return await refreshSession();
         } catch {
           return false;
         }

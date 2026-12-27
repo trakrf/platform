@@ -9,7 +9,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/stretchr/testify/require"
@@ -30,6 +32,15 @@ func newRouter(t *testing.T) (*chi.Mux, *testutil.TestDB, int) {
 	t.Helper()
 	db := testutil.SetupTestDBFull(t)
 	orgID := testutil.CreateTestAccount(t, db.AdminPool)
+	// The user withOrg signs in as. A trigger picks the id on insert.
+	_, err := db.AdminPool.Exec(context.Background(),
+		`INSERT INTO trakrf.users (name, email, password_hash) VALUES ('Member', 'tra1275@t.com', 'stub')`)
+	require.NoError(t, err)
+	_, err = db.AdminPool.Exec(context.Background(), `UPDATE trakrf.users SET id = 1 WHERE email = 'tra1275@t.com'`)
+	require.NoError(t, err)
+	_, err = db.AdminPool.Exec(context.Background(),
+		`INSERT INTO trakrf.org_users (org_id, user_id, role) VALUES ($1, 1, 'admin')`, orgID)
+	require.NoError(t, err)
 	r := chi.NewRouter()
 	r.Use(middleware.RequestID)
 	notificationrecipients.NewHandler(db.Store, "US").RegisterRoutes(r, passThrough)
@@ -263,4 +274,43 @@ func TestNotificationRecipients_ReformattedPhoneIsConflict(t *testing.T) {
 	createRecipient(t, r, orgID, map[string]any{"name": "A", "phone": "+1 555 123 0002"})
 	rec := do(t, r, orgID, http.MethodPost, "/api/v1/notification-recipients", map[string]any{"name": "B", "phone": "555.123.0002"})
 	require.Equal(t, http.StatusConflict, rec.Code)
+}
+
+// A session from before a password change, or one of a removed member, must not
+// sign anyone up for alerts.
+func TestNotificationRecipients_RefusesAStaleSessionOrRemovedMember(t *testing.T) {
+	r, db, orgID := newRouter(t)
+	exec := func(sql string) {
+		t.Helper()
+		_, err := db.AdminPool.Exec(context.Background(), sql)
+		require.NoError(t, err)
+	}
+	exec(`UPDATE trakrf.users SET password_changed_at = NOW() WHERE id = 1`)
+
+	call := func(method, path string, issuedAt time.Time) int {
+		req := httptest.NewRequest(method, path, strings.NewReader(`{"name":"Thief","email":"thief@example.com"}`))
+		req.Header.Set("Content-Type", "application/json")
+		claims := &jwt.Claims{UserID: 1, CurrentOrgID: &orgID, IssuedAtMicros: issuedAt.UnixMicro()}
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req.WithContext(context.WithValue(req.Context(), middleware.UserClaimsKey, claims)))
+		return rec.Code
+	}
+	stale, current := time.Now().Add(-time.Hour), time.Now().Add(time.Minute)
+	refused := func(want int, issuedAt time.Time) {
+		t.Helper()
+		for _, rt := range [][2]string{
+			{http.MethodPost, "/api/v1/notification-recipients"},
+			{http.MethodPatch, "/api/v1/notification-recipients/1"},
+			{http.MethodDelete, "/api/v1/notification-recipients/1"},
+			{http.MethodPost, "/api/v1/assets/1/notification-subscriptions"},
+			{http.MethodPatch, "/api/v1/assets/1/notification-subscriptions/1"},
+		} {
+			require.Equal(t, want, call(rt[0], rt[1], issuedAt), rt)
+		}
+	}
+	refused(http.StatusUnauthorized, stale)
+	require.Equal(t, http.StatusCreated, call(http.MethodPost, "/api/v1/notification-recipients", current))
+
+	exec(`UPDATE trakrf.org_users SET deleted_at = NOW() WHERE user_id = 1`)
+	refused(http.StatusForbidden, current)
 }

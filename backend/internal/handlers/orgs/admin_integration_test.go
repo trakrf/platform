@@ -35,7 +35,7 @@ func seedSessionUser(t *testing.T, pool *pgxpool.Pool, email string, superadmin 
 		email, email, superadmin,
 	).Scan(&userID)
 	require.NoError(t, err)
-	token, err := jwt.Generate(userID, email, nil)
+	token, err := jwt.Generate(userID, email, nil, time.Time{})
 	require.NoError(t, err)
 	return token
 }

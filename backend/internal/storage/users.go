@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/trakrf/platform/backend/internal/models/errors"
@@ -142,6 +143,17 @@ func (s *Storage) GetUserByEmail(ctx context.Context, email string) (*user.User,
 
 // UpdateUser updates a user with the provided partial fields.
 func (s *Storage) UpdateUser(ctx context.Context, id int, request user.UpdateUserRequest) (*user.User, error) {
+	return s.updateUser(ctx, id, request, nil)
+}
+
+// UpdateOwnUser is UpdateUser for a user editing their own account with an
+// access token issued at tokenIssuedAt. It changes nothing and returns nil when
+// the password changed after that.
+func (s *Storage) UpdateOwnUser(ctx context.Context, id int, request user.UpdateUserRequest, tokenIssuedAt time.Time) (*user.User, error) {
+	return s.updateUser(ctx, id, request, &tokenIssuedAt)
+}
+
+func (s *Storage) updateUser(ctx context.Context, id int, request user.UpdateUserRequest, tokenIssuedAt *time.Time) (*user.User, error) {
 	updates := []string{}
 	args := []any{id}
 	argPos := 2
@@ -169,16 +181,24 @@ func (s *Storage) UpdateUser(ctx context.Context, id int, request user.UpdateUse
 		return s.GetUserByID(ctx, id)
 	}
 
+	args = append(args, tokenIssuedAt)
 	query := fmt.Sprintf(`
 		UPDATE trakrf.users
 		SET %s, updated_at = NOW()
 		WHERE id = $1 AND deleted_at IS NULL
+		  AND ($%d::timestamptz IS NULL OR password_changed_at IS NULL OR password_changed_at <= $%[2]d)
 		RETURNING id, email, name, password_hash, last_login_at, settings, metadata, created_at, updated_at,
 		          is_superadmin, last_org_id, must_change_password
-	`, strings.Join(updates, ", "))
+	`, strings.Join(updates, ", "), argPos)
+
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("begin user update tx: %w", err)
+	}
+	defer tx.Rollback(ctx)
 
 	var usr user.User
-	err := s.pool.QueryRow(ctx, query, args...).Scan(
+	err = tx.QueryRow(ctx, query, args...).Scan(
 		&usr.ID, &usr.Email, &usr.Name, &usr.PasswordHash, &usr.LastLoginAt,
 		&usr.Settings, &usr.Metadata, &usr.CreatedAt, &usr.UpdatedAt,
 		&usr.IsSuperadmin, &usr.LastOrgID, &usr.MustChangePassword)
@@ -196,7 +216,35 @@ func (s *Storage) UpdateUser(ctx context.Context, id int, request user.UpdateUse
 		return nil, fmt.Errorf("failed to update user: %w", err)
 	}
 
+	// Reset links went to the old address. A separate statement, so it sees a link
+	// that was committed while the update waited for the row.
+	if request.Email != nil {
+		if _, err := tx.Exec(ctx, `DELETE FROM trakrf.password_reset_tokens WHERE user_id = $1`, id); err != nil {
+			return nil, fmt.Errorf("delete reset tokens after email change: %w", err)
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, fmt.Errorf("commit user update tx: %w", err)
+	}
+
 	return &usr, nil
+}
+
+// IsSessionStale reports whether a session token issued at issuedAt has been
+// overtaken: the user's password changed since, or the user is gone.
+func (s *Storage) IsSessionStale(ctx context.Context, userID int, issuedAt time.Time) (bool, error) {
+	var stale bool
+	err := s.pool.QueryRow(ctx, `
+		SELECT NOT EXISTS (
+			SELECT 1 FROM trakrf.users
+			WHERE id = $1 AND deleted_at IS NULL
+			  AND (password_changed_at IS NULL OR password_changed_at <= $2)
+		)
+	`, userID, issuedAt).Scan(&stale)
+	if err != nil {
+		return false, fmt.Errorf("check session: %w", err)
+	}
+	return stale, nil
 }
 
 // SoftDeleteUser marks a user as deleted by setting deleted_at timestamp.
@@ -247,8 +295,9 @@ func (s *Storage) GetUserPreferredOrgID(ctx context.Context, userID int) (*int, 
 			(SELECT u.last_org_id
 			 FROM trakrf.users u
 			 JOIN trakrf.org_users ou ON ou.org_id = u.last_org_id AND ou.user_id = u.id
+			 JOIN trakrf.organizations o ON o.id = u.last_org_id
 			 WHERE u.id = $1 AND u.last_org_id IS NOT NULL
-			   AND ou.deleted_at IS NULL AND u.deleted_at IS NULL),
+			   AND ou.deleted_at IS NULL AND u.deleted_at IS NULL AND o.deleted_at IS NULL),
 			-- Fallback: first org by name (consistent with ListUserOrgs)
 			(SELECT ou.org_id
 			 FROM trakrf.org_users ou

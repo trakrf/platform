@@ -2,6 +2,7 @@ package storage
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"time"
@@ -26,8 +27,34 @@ type RefreshToken struct {
 	RevokedAt  *time.Time
 }
 
-// CreateRefreshToken inserts a new refresh-token row and returns its ID.
-func (s *Storage) CreateRefreshToken(ctx context.Context, userID int, orgID *int, tokenHash string, expiresAt time.Time, userAgent, ipStr string) (int64, error) {
+// ErrStaleCredential is returned when a password change overtook the password or
+// token the caller authenticated with.
+var ErrStaleCredential = errors.New("credential predates a password change")
+
+// SessionProof is what the caller authenticated with. One field is enough. The
+// zero value only passes for a user who has never changed their password.
+type SessionProof struct {
+	PasswordHash string    // the stored hash a password was checked against
+	IssuedAt     time.Time // when the access token presented was issued
+}
+
+// PasswordChangedAt returns when the user's password last changed, or the zero
+// time if it never has.
+func (s *Storage) PasswordChangedAt(ctx context.Context, userID int) (time.Time, error) {
+	var changedAt *time.Time
+	err := s.pool.QueryRow(ctx, `SELECT password_changed_at FROM trakrf.users WHERE id = $1`, userID).Scan(&changedAt)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("get password change time: %w", err)
+	}
+	if changedAt == nil {
+		return time.Time{}, nil
+	}
+	return *changedAt, nil
+}
+
+// CreateRefreshToken inserts a new refresh-token row and returns its ID. It
+// returns ErrStaleCredential when the password changed after proof was obtained.
+func (s *Storage) CreateRefreshToken(ctx context.Context, userID int, orgID *int, tokenHash string, expiresAt time.Time, userAgent, ipStr string, proof SessionProof) (int64, error) {
 	var ua, ip any
 	if userAgent != "" {
 		ua = userAgent
@@ -36,12 +63,21 @@ func (s *Storage) CreateRefreshToken(ctx context.Context, userID int, orgID *int
 		ip = parsed.String()
 	}
 
+	// FOR SHARE waits out a concurrent password change, then rechecks the WHERE
+	// against the new row. Without it the revocation could miss this insert.
 	var id int64
 	err := s.pool.QueryRow(ctx, `
 		INSERT INTO trakrf.refresh_tokens (user_id, org_id, token_hash, expires_at, user_agent, ip)
-		VALUES ($1, $2, $3, $4, $5, $6)
+		SELECT u.id, $2::bigint, $3::text, $4::timestamptz, $5::text, $6::inet
+		FROM trakrf.users u
+		WHERE u.id = $1 AND u.deleted_at IS NULL
+		  AND (u.password_hash = $7 OR u.password_changed_at IS NULL OR u.password_changed_at <= $8)
+		FOR SHARE OF u
 		RETURNING id
-	`, userID, orgID, tokenHash, expiresAt, ua, ip).Scan(&id)
+	`, userID, orgID, tokenHash, expiresAt, ua, ip, proof.PasswordHash, proof.IssuedAt).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, ErrStaleCredential
+	}
 	if err != nil {
 		return 0, fmt.Errorf("failed to create refresh token: %w", err)
 	}
@@ -76,13 +112,20 @@ func (s *Storage) GetRefreshTokenByHash(ctx context.Context, tokenHash string) (
 }
 
 // RotateRefreshToken atomically marks the old token used and inserts the new one,
-// linking old.replaced_by → new.id. Returns the new row's ID.
+// linking old.replaced_by → new.id. Returns the new row's ID, or ErrStaleCredential
+// if the old token has been revoked since the caller read it.
 func (s *Storage) RotateRefreshToken(ctx context.Context, oldID int64, userID int, orgID *int, newHash string, expiresAt time.Time, userAgent, ipStr string) (int64, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return 0, fmt.Errorf("begin rotate tx: %w", err)
 	}
 	defer tx.Rollback(ctx)
+
+	// Wait out a concurrent password change: its revocation cannot see a row
+	// this transaction has inserted but not committed.
+	if _, err := tx.Exec(ctx, `SELECT 1 FROM trakrf.users WHERE id = $1 FOR SHARE`, userID); err != nil {
+		return 0, fmt.Errorf("lock user for rotate: %w", err)
+	}
 
 	var ua, ip any
 	if userAgent != "" {
@@ -102,13 +145,16 @@ func (s *Storage) RotateRefreshToken(ctx context.Context, oldID int64, userID in
 		return 0, fmt.Errorf("insert new refresh row: %w", err)
 	}
 
-	_, err = tx.Exec(ctx, `
+	result, err := tx.Exec(ctx, `
 		UPDATE trakrf.refresh_tokens
 		SET used_at = NOW(), replaced_by = $2
-		WHERE id = $1
+		WHERE id = $1 AND revoked_at IS NULL
 	`, oldID, newID)
 	if err != nil {
 		return 0, fmt.Errorf("mark old refresh row used: %w", err)
+	}
+	if result.RowsAffected() == 0 {
+		return 0, ErrStaleCredential
 	}
 
 	if err := tx.Commit(ctx); err != nil {

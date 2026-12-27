@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/stretchr/testify/require"
@@ -35,6 +36,12 @@ func newTestServer(t *testing.T) (*chi.Mux, int) {
 	t.Helper()
 	db := testutil.SetupTestDBFull(t)
 	orgID := testutil.CreateTestAccount(t, db.AdminPool)
+	// The user withOrg signs in as. A trigger picks the id on insert.
+	_, err := db.AdminPool.Exec(context.Background(),
+		`INSERT INTO trakrf.users (name, email, password_hash) VALUES ('Admin', 'tra1043@t.com', 'stub')`)
+	require.NoError(t, err)
+	_, err = db.AdminPool.Exec(context.Background(), `UPDATE trakrf.users SET id = 1 WHERE email = 'tra1043@t.com'`)
+	require.NoError(t, err)
 	r := chi.NewRouter()
 	r.Use(middleware.RequestID)
 	// allowPrivateTargets=true so httptest endpoints on 127.0.0.1 are reachable,
@@ -230,4 +237,32 @@ func TestTestFireWorksWhileDisabled(t *testing.T) {
 	rec = do(t, r, orgID, http.MethodPost, "/api/v1/webhooks/"+strconv.Itoa(id)+"/test", nil)
 	require.Equal(t, http.StatusOK, rec.Code)
 	require.Equal(t, 1, hits)
+}
+
+// A session from before a password change must not point org data at a new URL.
+func TestWebhooksHandler_RefusesAStaleSession(t *testing.T) {
+	db := testutil.SetupTestDBFull(t)
+	orgID := testutil.CreateTestAccount(t, db.AdminPool)
+	r := chi.NewRouter()
+	r.Use(middleware.RequestID)
+	webhooks.NewHandler(db.Store, webhook.NewClient(true)).RegisterRoutes(r, passThrough, passThrough)
+
+	var userID int
+	require.NoError(t, db.AdminPool.QueryRow(context.Background(), `
+		INSERT INTO trakrf.users (name, email, password_hash, password_changed_at)
+		VALUES ('Admin', 'stale-hook@example.com', 'stub', NOW()) RETURNING id`).Scan(&userID))
+
+	call := func(method, path string, issuedAt time.Time) int {
+		req := httptest.NewRequest(method, path, strings.NewReader(`{"url":"https://example.com/hooks"}`))
+		req.Header.Set("Content-Type", "application/json")
+		claims := &jwt.Claims{UserID: userID, CurrentOrgID: &orgID, IssuedAtMicros: issuedAt.UnixMicro()}
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req.WithContext(context.WithValue(req.Context(), middleware.UserClaimsKey, claims)))
+		return rec.Code
+	}
+	stale, current := time.Now().Add(-time.Hour), time.Now().Add(time.Minute)
+	require.Equal(t, http.StatusUnauthorized, call(http.MethodPost, "/api/v1/webhooks", stale))
+	require.Equal(t, http.StatusUnauthorized, call(http.MethodPatch, "/api/v1/webhooks/1", stale))
+	require.Equal(t, http.StatusUnauthorized, call(http.MethodDelete, "/api/v1/webhooks/1", stale))
+	require.Equal(t, http.StatusCreated, call(http.MethodPost, "/api/v1/webhooks", current))
 }

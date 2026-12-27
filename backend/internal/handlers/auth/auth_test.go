@@ -7,7 +7,9 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -18,30 +20,32 @@ import (
 
 // stubAuthService implements authServicer for unit tests.
 type stubAuthService struct {
+	refreshErr   error
 	signupResult *authmodels.AuthResponse
 	signupErr    error
 	loginResult  *authmodels.AuthResponse
 	loginErr     error
 
-	changePasswordErr error
+	changePasswordResult *authmodels.ChangePasswordResponse
+	changePasswordErr    error
 
 	forgotCalls []string
 }
 
-func (s *stubAuthService) ChangePassword(_ context.Context, _ int, _ authmodels.ChangePasswordRequest, _ func(string, string) error, _ func(string) (string, error)) error {
-	return s.changePasswordErr
+func (s *stubAuthService) ChangePassword(_ context.Context, _ int, _ *int, _ authmodels.ChangePasswordRequest, _, _ string, _ func(string, string) error, _ func(string) (string, error), _ func(int, string, *int, time.Time) (string, error)) (*authmodels.ChangePasswordResponse, error) {
+	return s.changePasswordResult, s.changePasswordErr
 }
 
-func (s *stubAuthService) Signup(_ context.Context, _ authmodels.SignupRequest, _, _ string, _ func(string) (string, error), _ func(int, string, *int) (string, error)) (*authmodels.AuthResponse, error) {
+func (s *stubAuthService) Signup(_ context.Context, _ authmodels.SignupRequest, _, _ string, _ func(string) (string, error), _ func(int, string, *int, time.Time) (string, error)) (*authmodels.AuthResponse, error) {
 	return s.signupResult, s.signupErr
 }
 
-func (s *stubAuthService) Login(_ context.Context, _ authmodels.LoginRequest, _, _ string, _ func(string, string) error, _ func(int, string, *int) (string, error)) (*authmodels.AuthResponse, error) {
+func (s *stubAuthService) Login(_ context.Context, _ authmodels.LoginRequest, _, _ string, _ func(string, string) error, _ func(int, string, *int, time.Time) (string, error)) (*authmodels.AuthResponse, error) {
 	return s.loginResult, s.loginErr
 }
 
-func (s *stubAuthService) Refresh(_ context.Context, _, _, _ string, _ func(int, string, *int) (string, error)) (*authmodels.RefreshResponse, error) {
-	return nil, nil
+func (s *stubAuthService) Refresh(_ context.Context, _, _, _ string, _ func(int, string, *int, time.Time) (string, error)) (*authmodels.RefreshResponse, error) {
+	return nil, s.refreshErr
 }
 
 func (s *stubAuthService) Logout(_ context.Context, _ string) error {
@@ -53,7 +57,7 @@ func (s *stubAuthService) ForgotPassword(_ context.Context, emailAddr, _ string)
 	return nil
 }
 
-func (s *stubAuthService) ResetPassword(_ context.Context, _, _ string, _ func(string) (string, error)) error {
+func (s *stubAuthService) ResetPassword(_ context.Context, _, _ string, _ func(string, string) error, _ func(string) (string, error)) error {
 	return nil
 }
 
@@ -237,4 +241,18 @@ func TestLogin_WrongPassword_Respond401(t *testing.T) {
 
 	assert.Equal(t, "Unauthorized", resp.Error.Title)
 	assert.Equal(t, "Invalid email or password", resp.Error.Detail)
+}
+
+// The client signs the user out on a 401, so only a refused token may be one.
+func TestRefresh_OnlyARefusedTokenIsA401(t *testing.T) {
+	for err, want := range map[error]int{
+		authservice.ErrInvalidRefreshToken: http.StatusUnauthorized,
+		errors.New("database is down"):     http.StatusInternalServerError,
+	} {
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/refresh", strings.NewReader(`{"refresh_token":"t"}`))
+		req.Header.Set("Content-Type", "application/json")
+		newTestHandler(&stubAuthService{refreshErr: err}).Refresh(w, req)
+		assert.Equal(t, want, w.Code, err)
+	}
 }
