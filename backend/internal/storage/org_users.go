@@ -13,6 +13,9 @@ import (
 // ErrOrgUserNotFound is returned when a user is not a member of an org
 var ErrOrgUserNotFound = fmt.Errorf("user is not a member of this organization")
 
+// ErrAlreadyOrgMember is returned when adding a user who is already a member
+var ErrAlreadyOrgMember = fmt.Errorf("user is already a member of this organization")
+
 // GetUserOrgRole returns the user's role in the specified organization
 func (s *Storage) GetUserOrgRole(ctx context.Context, userID, orgID int) (models.OrgRole, error) {
 	query := `
@@ -64,18 +67,42 @@ func (s *Storage) CountOrgAdmins(ctx context.Context, orgID int) (int, error) {
 	return count, nil
 }
 
-// AddUserToOrg adds a user to an organization with the specified role.
+// AddUserToOrg adds a user to an organization with the specified role and
+// cancels any open invitation they have to it, in one transaction.
 func (s *Storage) AddUserToOrg(ctx context.Context, orgID, userID int, role models.OrgRole) error {
-	query := `
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("begin add member tx: %w", err)
+	}
+	defer tx.Rollback(ctx)
+
+	// Invitation before membership, the order AcceptInvitation locks them in, so
+	// the two cannot deadlock. Expired ones too: a resend would revive them.
+	_, err = tx.Exec(ctx, `
+		UPDATE trakrf.org_invitations
+		SET cancelled_at = NOW()
+		WHERE org_id = $1
+		  AND email = (SELECT email FROM trakrf.users WHERE id = $2)
+		  AND cancelled_at IS NULL
+		  AND accepted_at IS NULL
+	`, orgID, userID)
+	if err != nil {
+		return fmt.Errorf("cancel new member's invitation: %w", err)
+	}
+
+	_, err = tx.Exec(ctx, `
 		INSERT INTO trakrf.org_users (org_id, user_id, role)
 		VALUES ($1, $2, $3)
-	`
-	_, err := s.pool.Exec(ctx, query, orgID, userID, role)
+	`, orgID, userID, role)
 	if err != nil {
 		if strings.Contains(err.Error(), "duplicate key") {
-			return fmt.Errorf("user is already a member of this organization")
+			return ErrAlreadyOrgMember
 		}
 		return fmt.Errorf("failed to add user to org: %w", err)
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("commit add member tx: %w", err)
 	}
 	return nil
 }
