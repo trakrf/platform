@@ -336,4 +336,34 @@ describe('logging in while an earlier session is still loaded', () => {
     expect(useAuthStore.getState().profile).toBeNull();
     expect(orgsApi.setCurrentOrg).not.toHaveBeenCalled();
   });
+
+  it.each([
+    ['login', () => useAuthStore.getState().login('b@example.com', 'password')],
+    ['signup', () => useAuthStore.getState().signup('b@example.com', 'password')],
+  ])('%s while the stored session is still resuming ends the wait at once', async (action, run) => {
+    useAuthStore.setState({ token: null, refreshToken: 'old-refresh', user, isAuthenticated: false });
+    // The old refresh is refused once it does answer, which would end the
+    // session it belonged to.
+    vi.mocked(authApi.refresh).mockImplementation(
+      () => new Promise((_, reject) => (endRefresh = () => reject({ response: { status: 401 } })))
+    );
+    useAuthStore.getState().initialize();
+    expect(useAuthStore.getState().isResumingSession).toBe(true);
+    const answer = { data: { data: { access_token: 'b-access', refresh_token: 'b-refresh', user: userB } } } as any;
+    vi.mocked(action === 'login' ? authApi.login : authApi.signup).mockResolvedValue(answer);
+    vi.mocked(orgsApi.getProfile).mockRejectedValue(new Error('offline'));
+
+    await run();
+
+    expect(useAuthStore.getState().isResumingSession).toBe(false);
+
+    // The old refresh refused later leaves the new session as it is.
+    endRefresh();
+    await new Promise((r) => setTimeout(r, 0));
+    const auth = useAuthStore.getState();
+    expect(auth.isResumingSession).toBe(false);
+    expect(auth.isAuthenticated).toBe(true);
+    expect(auth.token).toBe('b-access');
+    expect(auth.refreshToken).toBe('b-refresh');
+  });
 });

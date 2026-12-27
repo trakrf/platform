@@ -179,6 +179,7 @@ export const useAuthStore = create<AuthState>()(
               refreshToken: refresh_token,
               user,
               isAuthenticated: true,
+              isResumingSession: false, // this session replaces any resume still out
               isLoading: false,
               error: null,
               // A resume of the previous session may have loaded its profile
@@ -234,6 +235,7 @@ export const useAuthStore = create<AuthState>()(
               refreshToken: refresh_token,
               user,
               isAuthenticated: true,
+              isResumingSession: false, // this session replaces any resume still out
               isLoading: false,
               error: null,
               // A resume of the previous session may have loaded its profile
