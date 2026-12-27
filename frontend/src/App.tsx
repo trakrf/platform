@@ -4,7 +4,7 @@ import type { TabType } from '@/stores';
 import { ReaderState } from '@/worker/types/reader';
 import TabNavigation from '@/components/TabNavigation';
 import Header from '@/components/Header';
-import { Toaster } from 'react-hot-toast';
+import toast, { Toaster } from 'react-hot-toast';
 import { LoadingScreen, InventoryLoadingScreen, LocateLoadingScreen, HelpLoadingScreen, SettingsLoadingScreen } from '@/components/LoadingScreen';
 import { initOpenReplay, trackPageView } from '@/lib/openreplay';
 import { ErrorBoundary } from '@/components/ErrorBoundary';
@@ -67,6 +67,10 @@ export default function App() {
   // downloads the gated surface's chunk.
   const capabilityGate = useCapabilityRouteGate(activeTab);
   const isAuthenticated = useAuthStore((state) => state.isAuthenticated);
+  const takeovers = useAuthStore((state) => state.takeovers);
+  useEffect(() => {
+    if (takeovers) toast('Your account or organization changed in another tab, so this page was reloaded.');
+  }, [takeovers]);
   // Persisted token rehydrates synchronously, before the mount effect below
   // calls initialize() to flip isAuthenticated. Its presence on first paint
   // is the "answer not known yet" signal the auth gate needs (TRA-1057).
@@ -347,9 +351,9 @@ export default function App() {
     return (
       <Suspense fallback={<LoadingComponent />}>
         {activeTab === 'reset-password' || activeTab === 'accept-invite' ? (
-          <Component token={token} />
+          <Component key={takeovers} token={token} />
         ) : (
-          <Component />
+          <Component key={takeovers} />
         )}
       </Suspense>
     );

@@ -5,7 +5,7 @@ import { runPasswordChange } from '@/lib/api/client';
 import { getTokenOrgId } from '@/lib/auth/orgContext';
 import { invalidateAllOrgScopedData } from '@/lib/cache/orgScopedCache';
 import { queryClient } from '@/lib/queryClient';
-import { useAuthStore } from '@/stores/authStore';
+import { loadProfile, syncSession, useAuthStore } from '@/stores/authStore';
 
 /** Change the signed-in user's password and carry on in the session it returns. */
 export async function changePassword(currentPassword: string, newPassword: string): Promise<void> {
@@ -18,6 +18,7 @@ export async function changePassword(currentPassword: string, newPassword: strin
 
   await runPasswordChange(async () => {
     // This may have waited in the queue while another user signed in.
+    syncSession();
     if (!sameSession()) throw new Error('You were logged out, so your password was not changed.');
     const orgBefore = getTokenOrgId();
     const { data } = await authApi.changePassword(currentPassword, newPassword).catch((err) => {
@@ -33,6 +34,7 @@ export async function changePassword(currentPassword: string, newPassword: strin
 
     // Signed out, or another user signed in, while this was out: the new
     // session must not come back on this device.
+    syncSession();
     if (!sameSession()) {
       await authApi.logout(data.refresh_token).catch(() => {});
       return;
@@ -55,9 +57,11 @@ export async function changePassword(currentPassword: string, newPassword: strin
     try {
       await useAuthStore.getState().fetchProfile();
       // fetchProfile does not throw. A profile left on the old org would make
-      // every save fail; with none, the token's org is used.
-      if (useAuthStore.getState().profile?.current_org?.id !== getTokenOrgId()) {
+      // every save fail; with none, the token's org is used until it loads.
+      const { profile, token } = useAuthStore.getState();
+      if (token && (profile?.current_org?.id ?? null) !== getTokenOrgId()) {
         useAuthStore.setState({ profile: null });
+        void loadProfile(token);
       }
       await invalidateAllOrgScopedData(queryClient);
     } catch (err) {

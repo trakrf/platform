@@ -1,8 +1,9 @@
-import axios, { AxiosError, type InternalAxiosRequestConfig } from 'axios';
-import toast from 'react-hot-toast';
-import { sameUserAndOrg } from '@/lib/auth/tokenOrg';
+import axios, { AxiosError, type AxiosResponse, type InternalAxiosRequestConfig } from 'axios';
+import { tellSentBeforeChange } from '@/lib/auth/sentBeforeChange';
+import { tellSessionExpired } from '@/lib/auth/sessionExpired';
+import { sameUserAndOrg, SENT_BEFORE_CHANGE, SESSION_CHANGED } from '@/lib/auth/tokenOrg';
 import { queueTokenWork } from '@/lib/auth/tokenQueue';
-import { refreshInFlight, useAuthStore } from '@/stores/authStore';
+import { refreshInFlight, syncSession, useAuthStore } from '@/stores/authStore';
 
 const getApiUrl = (): string => {
   const apiUrl = import.meta.env.VITE_API_URL || '/api/v1';
@@ -29,21 +30,21 @@ export const apiClient = axios.create({
   },
 });
 
-// Request interceptor: Inject Bearer token from localStorage
-apiClient.interceptors.request.use((config) => {
-  const authStorage = localStorage.getItem('auth-storage');
+// Login and the like work without a session. The rest act for the user and org on screen.
+const needsNoSession = (url = ''): boolean =>
+  url.startsWith('/auth/') && !url.startsWith('/auth/password') && !url.startsWith('/auth/accept-invite');
 
-  if (authStorage) {
-    try {
-      const { state } = JSON.parse(authStorage);
-      if (state?.token) {
-        config.headers.Authorization = `Bearer ${state.token}`;
-      }
-    } catch (err) {
-      console.error('Failed to parse auth storage:', err);
-    }
+// Request interceptor: Inject Bearer token
+apiClient.interceptors.request.use((config) => {
+  // Another tab may have just changed the session. What this tab was about to
+  // send was meant for the user and org it was showing until now.
+  const wasSignedIn = !!useAuthStore.getState().token;
+  if (syncSession() && wasSignedIn && !needsNoSession(config.url)) {
+    throw new Error(SESSION_CHANGED);
   }
 
+  const { token } = useAuthStore.getState();
+  if (token) config.headers.Authorization = `Bearer ${token}`;
   return config;
 });
 
@@ -77,9 +78,10 @@ const forceLogoutAndRedirect = () => {
   // logout() is async (it calls /auth/logout server-side) but we don't await
   // — the user seeing the toast/redirect immediately matters more than the
   // server-side revoke completing here. logout() handles its own errors.
-  void useAuthStore.getState().logout();
-  toast.error('Session expired. Please log in again.');
-  window.location.hash = '#login';
+  const { isAuthenticated, logout } = useAuthStore.getState();
+  void logout();
+  // Someone shown as signed out has no session to be told about, and stays put.
+  if (isAuthenticated) tellSessionExpired();
 };
 
 const sentToken = (config: RetriableConfig): string =>
@@ -88,69 +90,118 @@ const sentToken = (config: RetriableConfig): string =>
 // Send a request again with the token now in the store. A request made by one
 // user or for one org is never sent again as another: a create would land under
 // the wrong user or in the wrong org.
-const replay = (original: RetriableConfig, error: AxiosError) => {
+const sameSession = (original: RetriableConfig): boolean => {
   const sent = sentToken(original);
-  if (sent && !sameUserAndOrg(sent, useAuthStore.getState().token ?? '')) {
-    return Promise.reject(error);
-  }
+  return !sent || sameUserAndOrg(sent, useAuthStore.getState().token ?? '');
+};
+
+const replay = (original: RetriableConfig, error: AxiosError) => {
+  if (!sameSession(original)) return Promise.reject(error);
   original._retry = true;
   return apiClient(original);
 };
 
+// These answers carry new tokens. Their callers check the session themselves, and
+// must see the tokens to end a session nobody will use.
+const bringsTokens = (url = ''): boolean =>
+  needsNoSession(url) || url.startsWith('/auth/password') || url.startsWith('/users/me/current-org');
+
+// A lookup is sent as a POST, to fit a long list of tags.
+const isRead = ({ method, url = '' }: InternalAxiosRequestConfig): boolean =>
+  method === 'get' || url.startsWith('/lookup/');
+
 apiClient.interceptors.response.use(
-  (response) => response,
-  async (error: AxiosError) => {
-    const status = error.response?.status;
-    const original = error.config as RetriableConfig | undefined;
-
-    if (status !== 401 || !original) {
-      return Promise.reject(error);
-    }
-
-    // A 401 from /auth/refresh itself means the refresh token is bad —
-    // chain compromised, revoked, or expired. Hard-logout, no retry.
-    // Same for /auth/logout: don't loop logout calls.
-    if (isAuthMaintenanceRequest(original.url)) {
-      if (original.url?.endsWith('/auth/refresh')) {
-        forceLogoutAndRedirect();
+  (response) => {
+    // An answer for the previous user or org must not reach the page: it would show
+    // or store their data, or carry on a save under the new one.
+    if (!bringsTokens(response.config.url)) {
+      syncSession();
+      if (!sameSession(response.config)) {
+        if (isRead(response.config)) throw new Error(SESSION_CHANGED);
+        tellSentBeforeChange();
+        throw new Error(SENT_BEFORE_CHANGE);
       }
-      return Promise.reject(error);
     }
-
-    // A password change revokes the refresh token held here. Wait for the pair
-    // it returns and use that, instead of refreshing with the old one.
-    if (passwordChange && !original.url?.endsWith('/auth/password')) {
-      await passwordChange.catch(() => {});
-      const { token } = useAuthStore.getState();
-      if (token && token !== sentToken(original)) return replay(original, error);
-    }
-
-    // Avoid infinite retry loops if the replayed request 401s again.
-    if (original._retry) {
-      forceLogoutAndRedirect();
-      return Promise.reject(error);
-    }
-
-    // No refresh token held (e.g., very first login flow with a stale
-    // access token in localStorage from before this feature) — original
-    // forced-logout behavior is correct.
-    if (!useAuthStore.getState().refreshToken) {
-      forceLogoutAndRedirect();
-      return Promise.reject(error);
-    }
-
-    const refreshed = await useAuthStore.getState().refresh();
-    if (!refreshed) {
-      // A refused refresh token has already logged the user out, above. With no
-      // answer (offline, timeout) the session may be fine: only this one fails.
-      return Promise.reject(error);
-    }
-
-    // Replay the original request. The request interceptor will read the
-    // new access token from the store on its way out.
-    return replay(original, error);
-  }
+    return response;
+  },
+  (error: AxiosError) =>
+    recover(error).catch((err: unknown) => {
+      // A failed step also ends the rest of a save if another user or org took over.
+      const { config } = error;
+      if (err === error && config && !bringsTokens(config.url)) {
+        syncSession();
+        if (useAuthStore.getState().token && !sameSession(config)) throw new Error(SESSION_CHANGED);
+      }
+      throw err;
+    })
 );
+
+// Sends a request again if it only failed because its access token had run out.
+async function recover(error: AxiosError): Promise<AxiosResponse> {
+  const status = error.response?.status;
+  const original = error.config as RetriableConfig | undefined;
+
+  if (status !== 401 || !original) {
+    return Promise.reject(error);
+  }
+
+  // A 401 from /auth/refresh itself means the refresh token is bad —
+  // chain compromised, revoked, or expired. Hard-logout, no retry.
+  // Same for /auth/logout: don't loop logout calls.
+  if (isAuthMaintenanceRequest(original.url)) {
+    // Not if another session has replaced the refused one meanwhile.
+    syncSession();
+    const { refreshToken } = useAuthStore.getState();
+    if (original.url?.endsWith('/auth/refresh') && refreshToken && String(original.data).includes(refreshToken)) {
+      forceLogoutAndRedirect();
+    }
+    return Promise.reject(error);
+  }
+
+  // A wrong password, not a session that ran out.
+  if (needsNoSession(original.url)) return Promise.reject(error);
+
+  // A password change revokes the refresh token held here. Wait for the pair
+  // it returns and use that, instead of refreshing with the old one.
+  if (passwordChange && !original.url?.endsWith('/auth/password')) {
+    await passwordChange.catch(() => {});
+    const { token } = useAuthStore.getState();
+    if (token && token !== sentToken(original)) return replay(original, error);
+  }
+
+  // The token was replaced after this request was sent, here or in another tab.
+  // Not marked as a retry: if the new one has run out too, it can be refreshed.
+  syncSession();
+  const { token: current } = useAuthStore.getState();
+  if (current && current !== sentToken(original)) {
+    return sameSession(original) ? apiClient(original) : Promise.reject(error);
+  }
+
+  // Avoid infinite retry loops if the replayed request 401s again.
+  if (original._retry) {
+    forceLogoutAndRedirect();
+    return Promise.reject(error);
+  }
+
+  // No refresh token held (e.g., very first login flow with a stale
+  // access token in localStorage from before this feature) — original
+  // forced-logout behavior is correct.
+  if (!useAuthStore.getState().refreshToken) {
+    forceLogoutAndRedirect();
+    return Promise.reject(error);
+  }
+
+  const refreshed = await useAuthStore.getState().refresh();
+  if (!refreshed) {
+    // A refused refresh token has already logged the user out, above. With no
+    // answer (offline, timeout) the session may be fine: only this one fails.
+    return Promise.reject(error);
+  }
+
+  // Replay the original request. The request interceptor will read the
+  // new access token from the store on its way out.
+  return replay(original, error);
+}
 
 let passwordChange: Promise<void> | null = null;
 

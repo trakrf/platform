@@ -5,8 +5,9 @@
  * Used by any code that needs to ensure the token has valid
  * org context before making org-scoped API calls.
  */
-import { switchOrgTokens, useAuthStore } from '@/stores/authStore';
-import { orgIdOf } from '@/lib/auth/tokenOrg';
+import { switchOrgTokens, syncSession, useAuthStore } from '@/stores/authStore';
+import { orgIdOf, SESSION_CHANGED } from '@/lib/auth/tokenOrg';
+import { queryClient } from '@/lib/queryClient';
 
 /**
  * Extract current_org_id from the JWT in localStorage.
@@ -68,7 +69,7 @@ export async function refreshOrgToken(): Promise<boolean> {
  *   - the claim disagrees with the profile (TRA-812 — JWT/profile drift).
  *
  * Drift can arise when the persisted token survives a backend change to the
- * caller's last_org_id (cross-tab switch, server-side current-org rotation,
+ * caller's last_org_id (server-side current-org rotation,
  * cache eviction order, etc.). Without realigning here the scan/lookup path
  * and the save path silently key off different orgs and the backend rejects
  * the save with "not found or access denied".
@@ -76,6 +77,10 @@ export async function refreshOrgToken(): Promise<boolean> {
  * Throws if org context cannot be established.
  */
 export async function ensureOrgContext(): Promise<number> {
+  // Taking the other tab's org here would save this tab's form to the wrong org.
+  if (syncSession()) {
+    throw new Error(SESSION_CHANGED);
+  }
   const tokenOrgId = getTokenOrgId();
   const profileOrgId = useAuthStore.getState().profile?.current_org?.id ?? null;
 
@@ -102,5 +107,8 @@ export async function ensureOrgContext(): Promise<number> {
   if (!newOrgId) {
     throw new Error('No organization context. Please select an organization and try again.');
   }
+  // Lists already asked for came, or will be refused, under the old token. Reset,
+  // because invalidating does not restart a request that has no data yet.
+  void queryClient.resetQueries();
   return newOrgId;
 }

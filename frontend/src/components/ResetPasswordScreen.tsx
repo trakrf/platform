@@ -64,8 +64,11 @@ export default function ResetPasswordScreen({ token }: ResetPasswordScreenProps)
     setIsLoading(true);
     try {
       await authApi.resetPassword(token, password);
-      // The reset ended every session, including one still open in this browser.
-      if (useAuthStore.getState().token) await useAuthStore.getState().logout();
+      // The reset ended that account's sessions. The one open in this browser may be
+      // another account's, so ask the server: a refused refresh signs it out.
+      // Without an access token it has not started here, and refresh() would half start it.
+      const { token: signedIn, refresh } = useAuthStore.getState();
+      if (signedIn) void refresh();
       toast.success('Password reset successfully!');
       window.location.hash = '#login';
     } catch (err: unknown) {
