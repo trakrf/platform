@@ -14,8 +14,11 @@ import { LocationFormModal } from './LocationFormModal';
 import { useLocationStore } from '@/stores/locations/locationStore';
 import * as useScanToInputModule from '@/hooks/useScanToInput';
 import { locationsApi } from '@/lib/api/locations';
+import toast from 'react-hot-toast';
+import { SENT_BEFORE_CHANGE, SESSION_CHANGED } from '@/lib/auth/tokenOrg';
 import type { Location } from '@/types/locations';
 
+vi.mock('react-hot-toast', () => ({ default: { success: vi.fn(), error: vi.fn() } }));
 vi.mock('@/lib/api/locations');
 vi.mock('@/lib/tags/conflictCheck', () => ({
   checkTagConflict: vi.fn().mockResolvedValue(null),
@@ -132,6 +135,29 @@ describe('LocationFormModal', () => {
       expect(locationsApi.removeTag).toHaveBeenCalledWith(locationWithTags.id, 101);
     });
     expect(locationsApi.removeTag).not.toHaveBeenCalledWith(locationWithTags.id, 102);
+  });
+
+  it.each([SESSION_CHANGED, SENT_BEFORE_CHANGE])('stops when the account or organization changed halfway: %s', async (message) => {
+    const tags = [
+      { id: 101, tag_type: 'rfid', value: 'TAG-A' },
+      { id: 102, tag_type: 'rfid', value: 'TAG-B' },
+    ];
+    const saved = { id: 7, external_key: 'WH-1', name: 'Warehouse 1', description: '', valid_from: '2024-01-01T00:00:00Z', valid_to: null, is_active: true, tags } as Location;
+    vi.mocked(locationsApi.get).mockResolvedValue({ data: { data: saved } } as never);
+    vi.mocked(locationsApi.update).mockResolvedValue({ data: { data: saved } } as never);
+    vi.mocked(locationsApi.removeTag).mockRejectedValue(new Error(message));
+    render(<LocationFormModal isOpen={true} mode="edit" location={saved} onClose={mockOnClose} />);
+
+    await screen.findAllByLabelText('Remove tag');
+    fireEvent.click(screen.getAllByLabelText('Remove tag')[0]);
+    fireEvent.click(screen.getAllByLabelText('Remove tag')[0]);
+    fireEvent.click(screen.getByText('Update Location'));
+
+    // The update itself was saved, so not "try again". A toast, as the page may be gone.
+    await screen.findByText(SENT_BEFORE_CHANGE);
+    expect(toast.error).toHaveBeenCalledWith(SENT_BEFORE_CHANGE, expect.anything());
+    expect(locationsApi.removeTag).toHaveBeenCalledTimes(1);
+    expect(mockOnClose).not.toHaveBeenCalled();
   });
 
   // TRA-817: regression — re-edit on the same location after a tag removal

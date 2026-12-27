@@ -6,6 +6,7 @@ import { useAssetSubscriptions, useAssetSubscriptionMutations } from './useAsset
 import { notificationsApi } from '@/lib/api/notifications';
 import { ensureOrgContext } from '@/lib/auth/orgContext';
 import type { NotificationChannel, NotificationSubscription } from '@/types/notifications';
+import { SENT_BEFORE_CHANGE } from '@/lib/auth/tokenOrg';
 
 vi.mock('@/lib/api/notifications');
 vi.mock('@/lib/auth/orgContext');
@@ -142,6 +143,13 @@ describe('useAssetSubscriptionMutations', () => {
     expect(queryClient.invalidateQueries).toHaveBeenCalledWith({
       queryKey: ['assetSubscriptions', 5],
     });
+  });
+
+  it('stops when the account or organization changed halfway', async () => {
+    vi.mocked(notificationsApi.subscribe).mockClear().mockRejectedValue(new Error(SENT_BEFORE_CHANGE));
+    const { result } = renderHook(() => useAssetSubscriptionMutations(5), { wrapper: wrapperFor(queryClient) });
+    await expect(result.current.subscribe({ recipientId: 3, channels: ['email', 'sms'] })).rejects.toThrow(SENT_BEFORE_CHANGE);
+    expect(notificationsApi.subscribe).toHaveBeenCalledTimes(1);
   });
 
   it('does not invalidate when every channel failed', async () => {
