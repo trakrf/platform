@@ -101,6 +101,42 @@ describe('the scan list when the session ends', () => {
     expect(useTagStore.getState().tags[0].description).toBe('Spare, from my list');
   });
 
+  it('keeps an asset ID from the reconciliation CSV on a row that matches no asset', async () => {
+    // One row already scanned, one only on the list.
+    useTagStore.getState().mergeReconciliationTags([
+      { epc: 'AAAA0001', assetIdentifier: 'MY-0007', description: 'Spare, from my list' } as any,
+      { epc: 'BBBB0002', assetIdentifier: 'MY-0008' } as any,
+    ]);
+    vi.mocked(lookupApi.byTags).mockResolvedValue({ data: { data: {} } } as any);
+
+    logIn();
+    await vi.waitFor(() => expect(lookupApi.byTags).toHaveBeenCalled());
+    await lookupDone();
+    await useAuthStore.getState().logout();
+
+    expect(useTagStore.getState().tags.map((t) => t.assetIdentifier)).toEqual(['MY-0007', 'MY-0008']);
+  });
+
+  it('keeps an asset ID from the reconciliation CSV when a reload resumes the stored session', async () => {
+    // One row already scanned, one only on the list.
+    useTagStore.getState().mergeReconciliationTags([
+      { epc: 'AAAA0001', assetIdentifier: 'MY-0007', description: 'Spare, from my list' } as any,
+      { epc: 'BBBB0002', assetIdentifier: 'MY-0008' } as any,
+    ]);
+    let endRefresh: () => void = () => {};
+    vi.mocked(authApi.refresh).mockImplementation(
+      () => new Promise((_, reject) => (endRefresh = () => reject(new Error('test over')))) as any
+    );
+    useAuthStore.setState({ token: null, refreshToken: 'stored-refresh', user, isAuthenticated: false });
+
+    useAuthStore.getState().initialize();
+
+    expect(useAuthStore.getState().isResumingSession).toBe(true);
+    expect(useTagStore.getState().tags.map((t) => t.assetIdentifier)).toEqual(['MY-0007', 'MY-0008']);
+    endRefresh();
+    await new Promise((r) => setTimeout(r, 0));
+  });
+
   it('still looks the scan up for the next session when an old lookup fails late', async () => {
     let failOld: () => void = () => {};
     vi.mocked(lookupApi.byTags)

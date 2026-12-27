@@ -39,8 +39,9 @@ export interface TagInfo {
   description?: string;
   // The user's own text from the reconciliation CSV. `description` shows it
   // ahead of the asset's description, and falls back to it when the org data
-  // is cleared.
+  // is cleared. `assetIdentifier` falls back to the CSV's asset ID the same way.
   reconciliationDescription?: string;
+  reconciliationAssetIdentifier?: string;
   location?: string;
 
   // Memory-bank data, when "capture all tag data" was on for the scan that
@@ -194,7 +195,7 @@ export const useTagStore = create<TagState>()(
         type: 'unknown' as const,
         assetId: undefined,
         assetName: undefined,
-        assetIdentifier: undefined,
+        assetIdentifier: tag.reconciliationAssetIdentifier,
         locationId: undefined,
         locationName: undefined,
         description: tag.reconciliationDescription,
@@ -261,6 +262,7 @@ export const useTagStore = create<TagState>()(
         // Update existing tag with reconciliation data
         existing.reconciled = existing.source !== 'reconciliation';
         existing.assetIdentifier = item.assetIdentifier;
+        existing.reconciliationAssetIdentifier = item.assetIdentifier;
         existing.description = item.description;
         existing.reconciliationDescription = item.description;
         existing.location = item.location;
@@ -280,6 +282,7 @@ export const useTagStore = create<TagState>()(
           source: 'reconciliation' as const,
           type: 'unknown',
           assetIdentifier: item.assetIdentifier,
+          reconciliationAssetIdentifier: item.assetIdentifier,
           description: item.description,
           reconciliationDescription: item.description,
           location: item.location,
