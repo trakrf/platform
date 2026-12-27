@@ -71,6 +71,13 @@ func provisionStageCopy(ctx context.Context, t *testing.T, maxVersion uint) (str
 		INSERT INTO trakrf.output_devices (org_id, name, transport, base_url)
 			SELECT o.id, v.name, v.transport::trakrf.output_transport, v.url
 			FROM o, (VALUES ('plug', 'http', 'http://192.0.2.1'), ('horn', 'mqtt', '')) v(name, transport, url)`)
+	// Separate statements: the subscription trigger must see the asset and recipient.
+	mustExec(ctx, t, pool, `INSERT INTO trakrf.assets (org_id, name, external_key)
+		SELECT id, 'Forklift', 'forklift' FROM trakrf.organizations`)
+	mustExec(ctx, t, pool, `INSERT INTO trakrf.notification_recipients (org_id, name, email)
+		SELECT id, 'Owner', 'owner@example.com' FROM trakrf.organizations`)
+	mustExec(ctx, t, pool, `INSERT INTO trakrf.asset_notification_recipients (org_id, asset_id, recipient_id)
+		SELECT a.org_id, a.id, r.id FROM trakrf.assets a JOIN trakrf.notification_recipients r USING (org_id)`)
 	return dbURL, pool
 }
 
@@ -98,7 +105,8 @@ func usable(ctx context.Context, t *testing.T, pool *pgxpool.Pool) map[string]in
 		"api_keys": "true", "refresh_tokens": "true", "org_invitations": "true",
 		"password_reset_tokens": "true", "webhooks": "true", "river_job": "true",
 		// The test-fire endpoint ignores is_active, so an address is usable by itself.
-		"output_devices": "is_active OR base_url <> ''",
+		"output_devices":          "is_active OR base_url <> ''",
+		"notification_recipients": "is_active", "asset_notification_recipients": "is_active",
 	} {
 		var n int
 		if err := pool.QueryRow(ctx, "SELECT count(*) FROM trakrf."+table+" WHERE "+where).Scan(&n); err != nil {

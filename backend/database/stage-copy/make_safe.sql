@@ -1,7 +1,11 @@
--- Makes a restored copy of prod's database safe to run on stage: nothing left
--- in it can contact a customer, drive their equipment, or accept their
--- credentials. It does not anonymize; names, emails, phone numbers and password
--- hashes stay.
+-- Makes a restored copy of prod's database safe to run on stage: it turns off
+-- customers' alerts, webhooks and equipment, and removes their API keys,
+-- sessions, invitations and reset links. It does not anonymize; names, emails,
+-- phone numbers and password hashes stay.
+--
+-- Stage must never get email or SMS keys. The backend still emails real people
+-- from this copy, such as subscription expiry notices to org admins. Only the
+-- missing keys stop those.
 --
 -- Run it with psql as the role that owns the tables (trakrf-migrate), after the
 -- restore and before the backend starts:
@@ -57,14 +61,15 @@ BEGIN
                         WHERE d.classid = 'pg_class'::regclass AND d.objid = c.oid AND d.deptype = 'e')
        AND NOT (n.nspname = 'trakrf' AND c.relname = ANY (ARRAY[
            -- needs cleanup
-           'api_keys', 'org_invitations', 'output_devices', 'password_reset_tokens',
+           'api_keys', 'asset_notification_recipients', 'notification_recipients',
+           'org_invitations', 'output_devices', 'password_reset_tokens',
            'refresh_tokens', 'river_job', 'webhooks',
            -- safe
-           'alarm_events', 'asset_notification_recipients', 'asset_scans', 'assets',
+           'alarm_events', 'asset_scans', 'assets',
            'bulk_import_jobs', 'capabilities', 'email_callback_events', 'kit_members',
            'kit_verifications', 'kits', 'location_changes', 'location_map_pins',
            'location_maps', 'locations', 'muster_event_entries', 'muster_events',
-           'notification_deliveries', 'notification_events', 'notification_recipients',
+           'notification_deliveries', 'notification_events',
            'notification_suppressions', 'org_capabilities', 'org_users', 'organizations',
            'output_drives', 'partners', 'river_leader', 'river_notification', 'river_queue',
            'scan_devices', 'scan_points', 'schema_migration_files', 'schema_migrations',
@@ -82,6 +87,9 @@ $$;
 -- it fail instead of being emptied too.
 TRUNCATE trakrf.api_keys, trakrf.refresh_tokens, trakrf.org_invitations,
          trakrf.password_reset_tokens, trakrf.webhooks, trakrf.river_job;
+
+UPDATE trakrf.asset_notification_recipients SET is_active = false;
+UPDATE trakrf.notification_recipients SET is_active = false;
 
 -- The address goes too: the "test" action drives a device even when it is inactive.
 UPDATE trakrf.output_devices SET is_active = false, base_url = '';
