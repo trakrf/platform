@@ -118,7 +118,9 @@ func provisionLedgerTestDB(ctx context.Context, t *testing.T) string {
 		}
 	})
 
-	return urlForDB(t, admin, ledgerTestDB)
+	dbURL := urlForDB(t, admin, ledgerTestDB)
+	migrate.StopBackgroundWorkers(ctx, t, dbURL)
+	return dbURL
 }
 
 // ledgerSchemas returns every schema holding a schema_migrations table.

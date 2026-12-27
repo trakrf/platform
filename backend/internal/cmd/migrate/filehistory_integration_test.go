@@ -25,6 +25,25 @@ import (
 
 const fileHistoryTestDB = "trakrf_file_history_test"
 
+// StopBackgroundWorkers stops TimescaleDB's job scheduler in one test database.
+// Otherwise the retention policy an early migration adds starts at once, and can
+// deadlock with a later migration in the same run. Exported for migrate_test.
+func StopBackgroundWorkers(ctx context.Context, t *testing.T, dbURL string) {
+	t.Helper()
+
+	conn, err := pgx.Connect(ctx, dbURL)
+	if err != nil {
+		t.Fatalf("connecting to stop background workers failed: %v", err)
+	}
+	defer conn.Close(ctx)
+
+	var stopped bool
+	if err := conn.QueryRow(ctx,
+		"SELECT _timescaledb_functions.stop_background_workers()").Scan(&stopped); err != nil || !stopped {
+		t.Fatalf("stopping background workers failed: stopped=%v, err=%v", stopped, err)
+	}
+}
+
 // provisionFileHistoryDB creates an empty database and returns its URL plus a
 // superuser pool on it for assertions.
 func provisionFileHistoryDB(ctx context.Context, t *testing.T) (string, *pgxpool.Pool) {
@@ -68,6 +87,7 @@ func provisionFileHistoryDB(ctx context.Context, t *testing.T) (string, *pgxpool
 		t.Fatalf("parsing admin URL failed: %v", err)
 	}
 	u.Path = "/" + fileHistoryTestDB
+	StopBackgroundWorkers(ctx, t, u.String())
 	return u.String(), poolAs(ctx, t, admin, fileHistoryTestDB, "", "")
 }
 
