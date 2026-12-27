@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	authhandler "github.com/trakrf/platform/backend/internal/handlers/auth"
 	"github.com/trakrf/platform/backend/internal/handlers/orgs"
 	usershandler "github.com/trakrf/platform/backend/internal/handlers/users"
 	"github.com/trakrf/platform/backend/internal/middleware"
@@ -273,6 +274,7 @@ func TestStaleSessionCannotGrantLastingAccess(t *testing.T) {
 	handler.RegisterAPIKeyRoutes(r, store)
 	handler.RegisterMeRoutes(r)
 	usershandler.NewHandler(store).RegisterRoutes(r, middleware.RequireSuperadmin(store))
+	authhandler.NewHandler(authservice.NewService(pool, store, nil), store).RegisterRoutes(r, middleware.Auth)
 
 	call := func(method, path, body string) int {
 		req := httptest.NewRequest(method, path, strings.NewReader(body))
@@ -291,6 +293,11 @@ func TestStaleSessionCannotGrantLastingAccess(t *testing.T) {
 		{http.MethodPut, fmt.Sprintf("/api/v1/users/%d", userID), `{"email":"thief@example.com"}`},
 		{http.MethodPut, org + "/capabilities", `{"capabilities":[]}`},
 		{http.MethodPatch, org + "/entitlement", `{}`},
+		{http.MethodPost, "/api/v1/orgs", `{}`},
+		{http.MethodDelete, org + "/invitations/1", ``},
+		{http.MethodDelete, org + "/api-keys/1", ``},
+		{http.MethodDelete, org + "/api-keys/by-jti/5e0c1a52-0000-4000-8000-000000000000", ``},
+		{http.MethodPost, "/api/v1/auth/accept-invite", `{}`},
 		{http.MethodPost, "/api/v1/admin/waiting-alerts/stop", ``},
 		{http.MethodPost, fmt.Sprintf("/api/v1/admin/orgs/%d/waiting-alerts/stop", orgID), ``},
 		{http.MethodDelete, org, `{}`},

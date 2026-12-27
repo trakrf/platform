@@ -560,7 +560,7 @@ func (handler *Handler) RegisterRoutes(r chi.Router, jwtMiddleware func(http.Han
 	r.Get("/api/v1/auth/invitation-info", handler.GetInvitationInfo)
 
 	// Protected auth routes
-	r.With(jwtMiddleware).Post("/api/v1/auth/accept-invite", handler.AcceptInvite)
+	r.With(jwtMiddleware, middleware.RequireFreshSession(handler.store)).Post("/api/v1/auth/accept-invite", handler.AcceptInvite)
 	byUserAndIP := func(r *http.Request) string { return middleware.BySessionUser(r) + "|" + middleware.ByClientIP(r) }
 	r.With(jwtMiddleware,
 		// Per caller first, so what it refuses does not count against the user.

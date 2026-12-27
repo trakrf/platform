@@ -71,10 +71,14 @@ func (s *Service) MintTokenPair(ctx context.Context, userID int, email string, o
 }
 
 // mayUseOrg reports whether a user may hold a token scoped to orgID: a member,
-// a superadmin, or a login that has no org.
+// a superadmin if the org still exists, or a login that has no org.
 func (s *Service) mayUseOrg(ctx context.Context, usr *user.User, orgID *int) (bool, error) {
-	if orgID == nil || usr.IsSuperadmin {
+	if orgID == nil {
 		return true, nil
+	}
+	if usr.IsSuperadmin {
+		org, err := s.storage.GetOrganizationByID(ctx, *orgID)
+		return org != nil, err
 	}
 	return s.storage.IsUserMemberOfOrg(ctx, usr.ID, *orgID)
 }

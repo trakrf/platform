@@ -309,9 +309,6 @@ func (s *Storage) GetUserPreferredOrgID(ctx context.Context, userID int) (*int, 
 	`
 	var orgID *int
 	err := s.pool.QueryRow(ctx, query, userID).Scan(&orgID)
-	if err == pgx.ErrNoRows || orgID == nil {
-		return nil, nil
-	}
 	if err != nil {
 		return nil, fmt.Errorf("failed to get user preferred org: %w", err)
 	}

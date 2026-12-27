@@ -16,9 +16,10 @@ var ErrOrgUserNotFound = fmt.Errorf("user is not a member of this organization")
 // GetUserOrgRole returns the user's role in the specified organization
 func (s *Storage) GetUserOrgRole(ctx context.Context, userID, orgID int) (models.OrgRole, error) {
 	query := `
-		SELECT role
-		FROM trakrf.org_users
-		WHERE user_id = $1 AND org_id = $2 AND deleted_at IS NULL
+		SELECT ou.role
+		FROM trakrf.org_users ou
+		JOIN trakrf.organizations o ON o.id = ou.org_id
+		WHERE ou.user_id = $1 AND ou.org_id = $2 AND ou.deleted_at IS NULL AND o.deleted_at IS NULL
 	`
 	var role models.OrgRole
 	err := s.pool.QueryRow(ctx, query, userID, orgID).Scan(&role)

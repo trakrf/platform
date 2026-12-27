@@ -2,6 +2,7 @@ package storage
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -198,6 +199,10 @@ func (s *Storage) GetInvitationByTokenHash(ctx context.Context, tokenHash string
 	return &inv, nil
 }
 
+// ErrInvitationCancelled is returned by AcceptInvitation for an invitation that
+// was cancelled, by itself or because the org was deleted.
+var ErrInvitationCancelled = errors.New("invitation was cancelled")
+
 // AcceptInvitation marks invitation as accepted and adds user to org (atomic)
 func (s *Storage) AcceptInvitation(ctx context.Context, inviteID, userID, orgID int, role string) error {
 	tx, err := s.pool.Begin(ctx)
@@ -205,20 +210,6 @@ func (s *Storage) AcceptInvitation(ctx context.Context, inviteID, userID, orgID 
 		return fmt.Errorf("failed to begin transaction: %w", err)
 	}
 	defer tx.Rollback(ctx)
-
-	// Set accepted_at
-	acceptQuery := `
-		UPDATE trakrf.org_invitations
-		SET accepted_at = NOW()
-		WHERE id = $1 AND accepted_at IS NULL
-	`
-	result, err := tx.Exec(ctx, acceptQuery, inviteID)
-	if err != nil {
-		return fmt.Errorf("failed to mark invitation accepted: %w", err)
-	}
-	if result.RowsAffected() == 0 {
-		return fmt.Errorf("invitation already accepted")
-	}
 
 	// Add user to org
 	addQuery := `
@@ -231,6 +222,25 @@ func (s *Storage) AcceptInvitation(ctx context.Context, inviteID, userID, orgID 
 			return fmt.Errorf("already a member")
 		}
 		return fmt.Errorf("failed to add user to org: %w", err)
+	}
+
+	// Last, so this locks the org before the invitation, as deleting an org does.
+	acceptQuery := `
+		UPDATE trakrf.org_invitations
+		SET accepted_at = NOW()
+		WHERE id = $1 AND accepted_at IS NULL
+		RETURNING cancelled_at IS NOT NULL
+	`
+	var cancelled bool
+	err = tx.QueryRow(ctx, acceptQuery, inviteID).Scan(&cancelled)
+	if err == pgx.ErrNoRows {
+		return fmt.Errorf("invitation already accepted")
+	}
+	if err != nil {
+		return fmt.Errorf("failed to mark invitation accepted: %w", err)
+	}
+	if cancelled {
+		return ErrInvitationCancelled
 	}
 
 	return tx.Commit(ctx)
