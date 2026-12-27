@@ -55,7 +55,11 @@ const (
 	AuthResetPasswordFailed       = "Failed to reset password"
 
 	AuthChangePasswordWrongCurrent = "Current password is incorrect"
+	AuthChangePasswordUnchanged    = "New password must be different from your current password"
+	AuthChangePasswordTooLong      = "New password is too long. Use at most 72 characters, fewer with accents or emoji."
 	AuthChangePasswordFailed       = "Failed to change password"
+
+	AuthRefreshFailed = "Failed to refresh session"
 )
 
 const (

@@ -42,17 +42,22 @@ while IFS='|' read -r email name role superadmin; do
   case "$email" in ''|'#'*) continue ;; esac
   case "${superadmin:-false}" in true|false) ;; *) echo "ERROR: $email: superadmin must be true|false" >&2; exit 1 ;; esac
   pw="$(awk -F'\t' -v e="$email" '$1 == e {print $2}' "$PASSWORDS")"
+  reset=false
   if [ -z "$pw" ]; then
+    reset=true
     pw="$(openssl rand -base64 18 | tr -d '/+=' | cut -c1-16)"
-    printf '%s\t%s\n' "$email" "$pw" >> "$PASSWORDS"
-    echo "new password for $email (in $PASSWORDS)"
   fi
   # The app hashes with Go's bcrypt (cost 10). htpasswd writes the $2y$
   # prefix; $2a$ is the same algorithm and the prefix Go itself writes.
   hash="$(htpasswd -nbBC 10 "" "$pw" | tr -d ':\n')"
   hash="\$2a\$${hash#\$2y\$}"
   psql_m -v org_slug="$ORG_SLUG" -v email="$email" -v name="$name" -v role="$role" \
-    -v superadmin="${superadmin:-false}" -v hash="$hash" < "$HERE/seed/login.sql"
+    -v superadmin="${superadmin:-false}" -v hash="$hash" -v reset="$reset" < "$HERE/seed/login.sql"
+  # Saved only once the database has it, so a failed run resets again next time.
+  if [ "$reset" = true ]; then
+    printf '%s\t%s\n' "$email" "$pw" >> "$PASSWORDS"
+    echo "new password for $email (in $PASSWORDS)"
+  fi
   echo "login $email ($role$([ "${superadmin:-false}" = true ] && echo ', superadmin'))"
 done < "$LOGINS"
 

@@ -3,6 +3,7 @@ import { persist } from 'zustand/middleware';
 import { createStoreWithTracking } from './createStore';
 import { authApi } from '@/lib/api/auth';
 import { orgsApi } from '@/lib/api/orgs';
+import { queueTokenWork } from '@/lib/auth/tokenQueue';
 import type { User } from '@/lib/api/auth';
 import type { UserProfile } from '@/types/org';
 import { jwtDecode } from 'jwt-decode';
@@ -43,6 +44,11 @@ interface AuthState {
   refresh: () => Promise<boolean>;
 }
 
+// The refresh exchange in flight, shared by concurrent refresh() calls. A refresh
+// token works once: a second exchange of it would revoke the whole session.
+let inFlightRefresh: Promise<boolean> | null = null;
+export const refreshInFlight = (): Promise<boolean> | null => inFlightRefresh;
+
 export const useAuthStore = create<AuthState>()(
   persist(
     createStoreWithTracking(
@@ -54,11 +60,7 @@ export const useAuthStore = create<AuthState>()(
         const setOrgContext = async (orgId: number, actionName: string, attempt: number = 1): Promise<void> => {
           try {
             console.log('[AuthStore] Setting org context org_id:', orgId, attempt > 1 ? `(attempt ${attempt})` : '');
-            const orgResponse = await orgsApi.setCurrentOrg({ org_id: orgId });
-            set({
-              token: orgResponse.data.access_token,
-              refreshToken: orgResponse.data.refresh_token,
-            });
+            if (!(await switchOrgTokens(orgId))) return;
 
             // INVALIDATE: After setCurrentOrg() returns with org_id token.
             // 'auth-change': this runs only from Login and Signup, where there
@@ -262,22 +264,28 @@ export const useAuthStore = create<AuthState>()(
         // access+refresh pair. Returns false if no refresh token is held or
         // the server rejects the exchange. The 401 interceptor uses this and
         // is responsible for triggering logout when refresh fails.
-        refresh: async () => {
+        refresh: () => {
+          if (inFlightRefresh) return inFlightRefresh;
           const currentRefresh = get().refreshToken;
           if (!currentRefresh) {
-            return false;
+            return Promise.resolve(false);
           }
-          try {
-            const response = await authApi.refresh(currentRefresh);
-            set({
-              token: response.data.access_token,
-              refreshToken: response.data.refresh_token,
-            });
-            return true;
-          } catch (err) {
-            console.warn('[AuthStore] Refresh failed:', err);
-            return false;
-          }
+          inFlightRefresh = (async () => {
+            try {
+              const response = await authApi.refresh(currentRefresh);
+              set({
+                token: response.data.access_token,
+                refreshToken: response.data.refresh_token,
+              });
+              return true;
+            } catch (err) {
+              console.warn('[AuthStore] Refresh failed:', err);
+              return false;
+            } finally {
+              inFlightRefresh = null;
+            }
+          })();
+          return inFlightRefresh;
         },
 
         clearError: () => set({ error: null }),
@@ -359,3 +367,25 @@ export const useAuthStore = create<AuthState>()(
     }
   )
 );
+
+// switchOrgTokens gets tokens for another org and stores them. Returns false, and
+// stores nothing, if the user logged out or another one logged in meanwhile:
+// neither user's session may end up in the other's hands.
+export async function switchOrgTokens(orgId: number): Promise<boolean> {
+  const userBefore = useAuthStore.getState().user?.id;
+  const sameSession = () => {
+    const { token, user } = useAuthStore.getState();
+    return !!token && user?.id === userBefore;
+  };
+
+  return queueTokenWork(async () => {
+    if (!sameSession()) return false;
+    const { data } = await orgsApi.setCurrentOrg({ org_id: orgId });
+    if (!sameSession()) {
+      await authApi.logout(data.refresh_token).catch(() => {});
+      return false;
+    }
+    useAuthStore.setState({ token: data.access_token, refreshToken: data.refresh_token });
+    return true;
+  });
+}

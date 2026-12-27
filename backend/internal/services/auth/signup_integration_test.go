@@ -26,7 +26,7 @@ func TestSignup_SelfService_SetsOneMonthTrial(t *testing.T) {
 
 	svc := NewService(pool, store, nil)
 
-	stubJWT := func(int, string, *int) (string, error) { return "stub-token", nil }
+	stubJWT := func(int, string, *int, time.Time) (string, error) { return "stub-token", nil }
 	stubHash := func(pw string) (string, error) { return "hashed-" + pw, nil }
 
 	before := time.Now().UTC()
@@ -73,7 +73,7 @@ func TestSignup_SelfService_PersistsContactAndOwner(t *testing.T) {
 	ctx := context.Background()
 
 	svc := NewService(pool, store, nil)
-	stubJWT := func(int, string, *int) (string, error) { return "stub-token", nil }
+	stubJWT := func(int, string, *int, time.Time) (string, error) { return "stub-token", nil }
 	stubHash := func(pw string) (string, error) { return "hashed-" + pw, nil }
 
 	resp, err := svc.Signup(ctx, authmodels.SignupRequest{
@@ -126,7 +126,7 @@ func TestSignup_NonProdEnv_Blocked(t *testing.T) {
 	ctx := context.Background()
 
 	svc := NewService(pool, store, nil)
-	stubJWT := func(int, string, *int) (string, error) { return "stub-token", nil }
+	stubJWT := func(int, string, *int, time.Time) (string, error) { return "stub-token", nil }
 	stubHash := func(pw string) (string, error) { return "hashed-" + pw, nil }
 
 	resp, err := svc.Signup(ctx, authmodels.SignupRequest{
@@ -160,7 +160,7 @@ func TestSignup_NonProdEnv_AckProceeds(t *testing.T) {
 	ctx := context.Background()
 
 	svc := NewService(pool, store, nil)
-	stubJWT := func(int, string, *int) (string, error) { return "stub-token", nil }
+	stubJWT := func(int, string, *int, time.Time) (string, error) { return "stub-token", nil }
 	stubHash := func(pw string) (string, error) { return "hashed-" + pw, nil }
 
 	resp, err := svc.Signup(ctx, authmodels.SignupRequest{

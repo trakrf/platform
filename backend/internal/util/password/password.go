@@ -8,6 +8,9 @@ import (
 
 const bcryptCost = 10
 
+// ErrTooLong is returned by Hash for a password over 72 bytes, bcrypt's limit.
+var ErrTooLong = bcrypt.ErrPasswordTooLong
+
 // Hash generates a bcrypt hash from a plain text password.
 func Hash(password string) (string, error) {
 	bytes, err := bcrypt.GenerateFromPassword([]byte(password), bcryptCost)

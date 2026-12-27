@@ -43,7 +43,7 @@ func seedAdminUser(t *testing.T, pool *pgxpool.Pool, orgID int) (int, string) {
         VALUES ($1, $2, 'admin')`, orgID, userID)
 	require.NoError(t, err)
 
-	token, err := jwt.Generate(userID, "admin@example.com", &orgID)
+	token, err := jwt.Generate(userID, "admin@example.com", &orgID, time.Time{})
 	require.NoError(t, err)
 	return userID, token
 }
@@ -141,7 +141,7 @@ func TestCreateAPIKey_NonAdminForbidden(t *testing.T) {
 		orgID, userID)
 	require.NoError(t, err)
 
-	token, err := jwt.Generate(userID, "v@example.com", &orgID)
+	token, err := jwt.Generate(userID, "v@example.com", &orgID, time.Time{})
 	require.NoError(t, err)
 
 	r := newAdminRouter(t, store)
@@ -761,7 +761,7 @@ func seedAdminUser2(t *testing.T, pool *pgxpool.Pool, orgID int) (int, string) {
         VALUES ($1, $2, 'admin')`, orgID, userID)
 	require.NoError(t, err)
 
-	token, err := jwt.Generate(userID, "admin2@example.com", &orgID)
+	token, err := jwt.Generate(userID, "admin2@example.com", &orgID, time.Time{})
 	require.NoError(t, err)
 	return userID, token
 }

@@ -30,6 +30,10 @@ func (s roleStore) IsUserSuperadmin(context.Context, int) (bool, error) {
 	return s.superadmin, nil
 }
 
+func (s roleStore) IsSessionStale(context.Context, int, time.Time) (bool, error) {
+	return false, nil
+}
+
 type fakeWaitingAlerts struct {
 	list        []notificationdelivery.OrgWaiting
 	stopped     int
@@ -54,7 +58,7 @@ func (f *fakeWaitingAlerts) StopAll(context.Context) (int, error) {
 func waitingAlertsRouter(t *testing.T, superadmin bool, alerts *fakeWaitingAlerts) (*chi.Mux, string) {
 	t.Helper()
 	t.Setenv("JWT_SECRET", "test-secret-waiting-alerts")
-	token, err := jwt.Generate(7, "someone@example.test", nil)
+	token, err := jwt.Generate(7, "someone@example.test", nil, time.Time{})
 	require.NoError(t, err)
 
 	handler := orgs.NewHandler(nil, nil, nil).WithWaitingAlerts(alerts)

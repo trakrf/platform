@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"strconv"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-playground/validator/v10"
@@ -22,7 +23,7 @@ import (
 // uses to mint an access+refresh pair when switching org context. Declared
 // as an interface so tests that don't exercise SetCurrentOrg can pass nil.
 type tokenMinter interface {
-	MintTokenPair(ctx context.Context, userID int, email string, orgID *int, userAgent, ip string, generateJWT func(int, string, *int) (string, error)) (accessToken, refreshSecret string, expiresIn int, err error)
+	MintTokenPair(ctx context.Context, userID int, email string, orgID *int, userAgent, ip string, proof storage.SessionProof, generateJWT func(int, string, *int, time.Time) (string, error)) (accessToken, refreshSecret string, expiresIn int, err error)
 }
 
 var validate = func() *validator.Validate {
@@ -293,6 +294,12 @@ func (h *Handler) Delete(w http.ResponseWriter, r *http.Request) {
 	httputil.WriteJSON(w, http.StatusOK, map[string]any{"message": "Organization deleted"})
 }
 
+// routeStore is what the gates on these routes read.
+type routeStore interface {
+	middleware.OrgRoleStore
+	middleware.SessionStore
+}
+
 // RegisterRoutes registers org endpoints on the given router.
 // NOTE: API-key endpoints are registered separately via RegisterAPIKeyRoutes —
 // they live under EitherAuth because they accept api-key auth, not just session.
@@ -308,10 +315,11 @@ func (h *Handler) Delete(w http.ResponseWriter, r *http.Request) {
 // capGate is middleware.RequireCap(store)(capability.Geofence) (TRA-1025); it
 // gates only the geofence-defaults pair below. Org/member/invitation
 // management is base platform surface and is never capability-gated.
-func (h *Handler) RegisterRoutes(r chi.Router, store middleware.OrgRoleStore, capGate func(http.Handler) http.Handler) {
+func (h *Handler) RegisterRoutes(r chi.Router, store routeStore, capGate func(http.Handler) http.Handler) {
 	member := middleware.RequireOrgMember(store)
 	admin := middleware.RequireOrgAdmin(store)
 	superadmin := middleware.RequireSuperadmin(store)
+	fresh := middleware.RequireFreshSession(store)
 
 	// Public routes (any authenticated user)
 	r.Get("/api/v1/orgs", h.List)
@@ -323,26 +331,26 @@ func (h *Handler) RegisterRoutes(r chi.Router, store middleware.OrgRoleStore, ca
 	// only into the paid-mutation handlers), so a superadmin can re-enable a
 	// lapsed org.
 	r.With(superadmin).Get("/api/v1/admin/orgs", h.ListAllOrgs)
-	r.With(superadmin).Patch("/api/v1/orgs/{id}/entitlement", h.UpdateEntitlement)
+	r.With(fresh, superadmin).Patch("/api/v1/orgs/{id}/entitlement", h.UpdateEntitlement)
 
 	// Capability grant management (TRA-1027 / ADR 0002). Superadmin-only, and
 	// deliberately NOT capability-gated itself: the surface that grants a
 	// capability can never require one. Like entitlement, these sit outside the
 	// 402 paidGate so an operator can provision a lapsed org.
 	r.With(superadmin).Get("/api/v1/orgs/{id}/capabilities", h.GetOrgCapabilities)
-	r.With(superadmin).Put("/api/v1/orgs/{id}/capabilities", h.SetOrgCapabilities)
+	r.With(fresh, superadmin).Put("/api/v1/orgs/{id}/capabilities", h.SetOrgCapabilities)
 
 	// Alerts waiting because a provider refused our own account. Only a
 	// superadmin may stop them, for one org or all; outside the 402 gate like
 	// the rest of this block.
 	r.With(superadmin).Get("/api/v1/admin/waiting-alerts", h.ListWaitingAlerts)
-	r.With(superadmin).Post("/api/v1/admin/waiting-alerts/stop", h.StopAllWaitingAlerts)
-	r.With(superadmin).Post("/api/v1/admin/orgs/{id}/waiting-alerts/stop", h.StopOrgWaitingAlerts)
+	r.With(fresh, superadmin).Post("/api/v1/admin/waiting-alerts/stop", h.StopAllWaitingAlerts)
+	r.With(fresh, superadmin).Post("/api/v1/admin/orgs/{id}/waiting-alerts/stop", h.StopOrgWaitingAlerts)
 
 	// Protected routes (require org membership/admin)
 	r.With(member).Get("/api/v1/orgs/{id}", h.Get)
 	r.With(admin).Put("/api/v1/orgs/{id}", h.Update)
-	r.With(admin).Delete("/api/v1/orgs/{id}", h.Delete)
+	r.With(fresh, admin).Delete("/api/v1/orgs/{id}", h.Delete)
 
 	// Geofence tuning defaults (TRA-955), internal-only. Read by any member;
 	// write is admin-only (org-wide blast radius, same tier as PUT /orgs/{id}).
@@ -365,14 +373,14 @@ func (h *Handler) RegisterRoutes(r chi.Router, store middleware.OrgRoleStore, ca
 
 	// Member management routes
 	r.With(member).Get("/api/v1/orgs/{id}/members", h.ListMembers)
-	r.With(admin).Put("/api/v1/orgs/{id}/members/{userId}", h.UpdateMemberRole)
-	r.With(admin).Delete("/api/v1/orgs/{id}/members/{userId}", h.RemoveMember)
+	r.With(admin, fresh).Put("/api/v1/orgs/{id}/members/{userId}", h.UpdateMemberRole)
+	r.With(fresh, admin).Delete("/api/v1/orgs/{id}/members/{userId}", h.RemoveMember)
 
 	// Invitation routes (admin only)
 	r.With(admin).Get("/api/v1/orgs/{id}/invitations", h.ListInvitations)
-	r.With(admin).Post("/api/v1/orgs/{id}/invitations", h.CreateInvitation)
+	r.With(admin, fresh).Post("/api/v1/orgs/{id}/invitations", h.CreateInvitation)
 	r.With(admin).Delete("/api/v1/orgs/{id}/invitations/{inviteId}", h.CancelInvitation)
-	r.With(admin).Post("/api/v1/orgs/{id}/invitations/{inviteId}/resend", h.ResendInvitation)
+	r.With(admin, fresh).Post("/api/v1/orgs/{id}/invitations/{inviteId}/resend", h.ResendInvitation)
 }
 
 // RegisterAPIKeyRoutes registers the /api/v1/orgs/{id}/api-keys endpoints.
@@ -384,7 +392,7 @@ func (h *Handler) RegisterRoutes(r chi.Router, store middleware.OrgRoleStore, ca
 // requests short-circuit to chi's MethodNotAllowed before EitherAuth runs.
 func (h *Handler) RegisterAPIKeyRoutes(r chi.Router, store middleware.OrgRoleStore) {
 	gate := middleware.RequireOrgAdminOrKeysAdmin(store)
-	r.With(gate).Post("/api/v1/orgs/{id}/api-keys", h.CreateAPIKey)
+	r.With(gate, middleware.RequireFreshSession(h.storage)).Post("/api/v1/orgs/{id}/api-keys", h.CreateAPIKey)
 	r.With(gate).Get("/api/v1/orgs/{id}/api-keys", h.ListAPIKeys)
 	r.With(gate).Delete("/api/v1/orgs/{id}/api-keys/by-jti/{jti}", h.RevokeAPIKeyByJTI)
 	r.With(gate).Delete("/api/v1/orgs/{id}/api-keys/{key_id}", h.RevokeAPIKey)

@@ -15,7 +15,7 @@
 
 import { useState } from 'react';
 import { useAuthStore } from '@/stores';
-import { authApi } from '@/lib/api/auth';
+import { changePassword } from '@/lib/auth/changePassword';
 import { getApiErrorMessage } from '@/lib/api/errorMessage';
 import toast from 'react-hot-toast';
 
@@ -54,15 +54,7 @@ export default function ForcedPasswordChangeScreen() {
     setError(null);
     setIsSubmitting(true);
     try {
-      await authApi.changePassword(currentPassword, newPassword);
-
-      // Clear both copies of the flag. The gate reads the server-derived
-      // profile when it has one and the persisted login user before that, so
-      // leaving either set keeps the user stuck on this screen.
-      useAuthStore.setState((s) => ({
-        profile: s.profile ? { ...s.profile, must_change_password: false } : s.profile,
-        user: s.user ? { ...s.user, must_change_password: false } : s.user,
-      }));
+      await changePassword(currentPassword, newPassword);
 
       setCurrentPassword('');
       setNewPassword('');

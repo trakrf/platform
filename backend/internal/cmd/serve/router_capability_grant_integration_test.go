@@ -19,6 +19,7 @@ import (
 	"net/http/httptest"
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -55,14 +56,14 @@ func TestCapabilityGrants_GrantAndRevokeThroughSuperadminSurface(t *testing.T) {
 		`INSERT INTO trakrf.org_users (org_id, user_id, role) VALUES ($1, $2, 'admin')`,
 		orgID, memberID)
 	require.NoError(t, err)
-	memberTok, err := jwt.Generate(memberID, "grantee-member@example.com", &orgID)
+	memberTok, err := jwt.Generate(memberID, "grantee-member@example.com", &orgID, time.Time{})
 	require.NoError(t, err)
 
 	// The operator: a superadmin who is NOT a member of the target org, which is
 	// the real shape of a release-day grant.
 	superID := seedUser(t, db, "operator@example.com", true)
 	otherOrg := newOrg(t, db, "Operator Co", "operator-co")
-	superTok, err := jwt.Generate(superID, "operator@example.com", &otherOrg)
+	superTok, err := jwt.Generate(superID, "operator@example.com", &otherOrg, time.Time{})
 	require.NoError(t, err)
 
 	setCaps := func(tok string, body string) *httptest.ResponseRecorder {
@@ -133,7 +134,7 @@ func TestCapabilityGrants_OrgAdminCannotGrantThemselves(t *testing.T) {
 		`INSERT INTO trakrf.org_users (org_id, user_id, role) VALUES ($1, $2, 'admin')`,
 		orgID, adminID)
 	require.NoError(t, err)
-	tok, err := jwt.Generate(adminID, "self-grant@example.com", &orgID)
+	tok, err := jwt.Generate(adminID, "self-grant@example.com", &orgID, time.Time{})
 	require.NoError(t, err)
 
 	req := httptest.NewRequest(http.MethodPut,
@@ -168,7 +169,7 @@ func TestCapabilityGrants_SurfaceIsNotItselfCapabilityGated(t *testing.T) {
 
 	orgID := testutil.CreateTestAccount(t, db.AdminPool)
 	superID := seedUser(t, db, "bootstrap@example.com", true)
-	tok, err := jwt.Generate(superID, "bootstrap@example.com", &orgID)
+	tok, err := jwt.Generate(superID, "bootstrap@example.com", &orgID, time.Time{})
 	require.NoError(t, err)
 
 	req := httptest.NewRequest(http.MethodGet,
