@@ -323,7 +323,7 @@ func (h *Handler) RegisterRoutes(r chi.Router, store routeStore, capGate func(ht
 
 	// Public routes (any authenticated user)
 	r.Get("/api/v1/orgs", h.List)
-	r.With(middleware.AbuseLimitOnSuccess(h.createLimit, "org-create", middleware.BySessionUser)).Post("/api/v1/orgs", h.Create)
+	r.With(fresh, middleware.AbuseLimitOnSuccess(h.createLimit, "org-create", middleware.BySessionUser)).Post("/api/v1/orgs", h.Create)
 
 	// Superadmin-only cross-org surfaces (TRA-949). Gated strictly on
 	// is_superadmin — these bypass the member-of-org scope so an operator can
@@ -379,7 +379,7 @@ func (h *Handler) RegisterRoutes(r chi.Router, store routeStore, capGate func(ht
 	// Invitation routes (admin only)
 	r.With(admin).Get("/api/v1/orgs/{id}/invitations", h.ListInvitations)
 	r.With(admin, fresh).Post("/api/v1/orgs/{id}/invitations", h.CreateInvitation)
-	r.With(admin).Delete("/api/v1/orgs/{id}/invitations/{inviteId}", h.CancelInvitation)
+	r.With(fresh, admin).Delete("/api/v1/orgs/{id}/invitations/{inviteId}", h.CancelInvitation)
 	r.With(admin, fresh).Post("/api/v1/orgs/{id}/invitations/{inviteId}/resend", h.ResendInvitation)
 }
 
@@ -392,8 +392,9 @@ func (h *Handler) RegisterRoutes(r chi.Router, store routeStore, capGate func(ht
 // requests short-circuit to chi's MethodNotAllowed before EitherAuth runs.
 func (h *Handler) RegisterAPIKeyRoutes(r chi.Router, store middleware.OrgRoleStore) {
 	gate := middleware.RequireOrgAdminOrKeysAdmin(store)
-	r.With(gate, middleware.RequireFreshSession(h.storage)).Post("/api/v1/orgs/{id}/api-keys", h.CreateAPIKey)
+	fresh := middleware.RequireFreshSession(h.storage)
+	r.With(gate, fresh).Post("/api/v1/orgs/{id}/api-keys", h.CreateAPIKey)
 	r.With(gate).Get("/api/v1/orgs/{id}/api-keys", h.ListAPIKeys)
-	r.With(gate).Delete("/api/v1/orgs/{id}/api-keys/by-jti/{jti}", h.RevokeAPIKeyByJTI)
-	r.With(gate).Delete("/api/v1/orgs/{id}/api-keys/{key_id}", h.RevokeAPIKey)
+	r.With(gate, fresh).Delete("/api/v1/orgs/{id}/api-keys/by-jti/{jti}", h.RevokeAPIKeyByJTI)
+	r.With(gate, fresh).Delete("/api/v1/orgs/{id}/api-keys/{key_id}", h.RevokeAPIKey)
 }

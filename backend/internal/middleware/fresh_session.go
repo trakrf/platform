@@ -18,9 +18,9 @@ type SessionStore interface {
 
 // RequireFreshSession refuses a session token issued before the user's last
 // password change, or whose user has been deleted. Such a token otherwise works
-// until it expires, so this goes on routes that grant access which outlasts it (a
-// new credential, member or email address), delete an org, member or user, or
-// stop alerts. An API-key caller passes; a password change does not affect it.
+// until it expires. This goes on account and org admin routes whose effect
+// outlasts it: granting or removing access, and changing who gets org data or
+// alerts. An API-key caller passes; a password change does not affect it.
 func RequireFreshSession(store SessionStore) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

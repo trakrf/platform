@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/trakrf/platform/backend/internal/models/auth"
 	"github.com/trakrf/platform/backend/internal/models/organization"
@@ -252,13 +253,18 @@ func (s *Service) signupWithInvitation(ctx context.Context, request auth.SignupR
 		UPDATE trakrf.org_invitations
 		SET accepted_at = NOW()
 		WHERE token = $1 AND accepted_at IS NULL
+		RETURNING cancelled_at IS NOT NULL
 	`
-	result, err := tx.Exec(ctx, acceptQuery, tokenHash)
+	var cancelled bool
+	err = tx.QueryRow(ctx, acceptQuery, tokenHash).Scan(&cancelled)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, fmt.Errorf("already_accepted")
+	}
 	if err != nil {
 		return nil, fmt.Errorf("failed to accept invitation: %w", err)
 	}
-	if result.RowsAffected() == 0 {
-		return nil, fmt.Errorf("already_accepted")
+	if cancelled { // since the check above
+		return nil, fmt.Errorf("cancelled")
 	}
 
 	// Commit transaction
@@ -576,6 +582,9 @@ func (s *Service) AcceptInvitation(ctx context.Context, token string, userID int
 		}
 		if strings.Contains(err.Error(), "already accepted") {
 			return nil, fmt.Errorf("already_accepted")
+		}
+		if errors.Is(err, storage.ErrInvitationCancelled) {
+			return nil, fmt.Errorf("cancelled")
 		}
 		return nil, fmt.Errorf("failed to accept invitation: %w", err)
 	}

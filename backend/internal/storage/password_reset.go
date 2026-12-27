@@ -139,6 +139,14 @@ func (s *Storage) ChangeUserPassword(ctx context.Context, userID int, currentHas
 		return ErrStaleCredential
 	}
 
+	// The new session's insert below locks the org. Lock it before the session
+	// rows, as deleting an org does, or the two can deadlock.
+	if orgID != nil {
+		if _, err := tx.Exec(ctx, `SELECT 1 FROM trakrf.organizations WHERE id = $1 FOR KEY SHARE`, *orgID); err != nil {
+			return fmt.Errorf("lock org for password change: %w", err)
+		}
+	}
+
 	changedAt, err := updateUserPassword(ctx, tx, userID, passwordHash)
 	if err != nil {
 		return err
