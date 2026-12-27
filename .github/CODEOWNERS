@@ -3,6 +3,7 @@
 /backend/migrations/                       @trakrf/maintainers
 /backend/internal/capability/              @trakrf/maintainers
 /backend/internal/handlers/auth/           @trakrf/maintainers
+/backend/internal/handlers/orgs/           @trakrf/maintainers
 /backend/internal/middleware/              @trakrf/maintainers
 /backend/internal/models/auth/             @trakrf/maintainers
 /backend/internal/services/auth/           @trakrf/maintainers
@@ -12,3 +13,6 @@
 /backend/internal/util/apisecret/          @trakrf/maintainers
 /backend/internal/util/jwt/                @trakrf/maintainers
 /backend/internal/util/password/           @trakrf/maintainers
+/frontend/src/lib/api/client.ts            @trakrf/maintainers
+/frontend/src/lib/auth/                    @trakrf/maintainers
+/frontend/src/stores/authStore.ts          @trakrf/maintainers
