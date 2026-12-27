@@ -49,9 +49,17 @@ export default function CreateOrgScreen() {
       // Unless someone has logged in again since: their session is fine.
       // Or the user logged out themselves meanwhile: nothing to tell them.
       const ended = currentSession() !== session;
-      const replaced = ended && !!useAuthStore.getState().token;
+      const { token, refreshToken } = useAuthStore.getState();
+      const replaced = ended && !!token;
       const is401 = (err as any).response?.status === 401;
       if (is401 && ended && !replaced && !wasRefused(session)) return;
+      // The same session, still holding its refresh token: the refresh got no
+      // answer (offline, timeout, 502) and the session was kept. Keep the form
+      // too. A session resuming on page load has a refresh token and no access token.
+      if (is401 && !ended && refreshToken) {
+        setErrors({ general: "Couldn't reach the server, so the organization wasn't created. Please try again." });
+        return;
+      }
       if (is401 && !replaced) {
         toast.error('Session expired. Please log in again.', { id: 'session-expired' });
         window.location.hash = '#login';

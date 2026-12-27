@@ -25,6 +25,7 @@ describe('creating an organization', () => {
   });
 
   it('sends someone whose session has ended to the login screen', async () => {
+    useAuthStore.setState({ token: null, refreshToken: null, isAuthenticated: false });
     useOrgStore.setState({
       createOrg: vi.fn().mockRejectedValue({ response: { status: 401, data: {} } }),
     });
@@ -36,6 +37,40 @@ describe('creating an organization', () => {
     fireEvent.submit(screen.getByPlaceholderText('My Organization').closest('form')!);
 
     await waitFor(() => expect(window.location.hash).toBe('#login'));
+  });
+
+  it('keeps the form when the session could not be renewed for lack of an answer', async () => {
+    // The refresh timed out or got a 502: the session and its tokens are kept,
+    // and only this request failed.
+    useAuthStore.setState({ token: 'a-access', refreshToken: 'a-refresh', isAuthenticated: true });
+    useOrgStore.setState({
+      createOrg: vi.fn().mockRejectedValue({ response: { status: 401, data: {} } }),
+    });
+
+    render(<CreateOrgScreen />);
+    fireEvent.change(screen.getByPlaceholderText('My Organization'), { target: { value: 'Acme Logistics' } });
+    fireEvent.submit(screen.getByPlaceholderText('My Organization').closest('form')!);
+
+    expect(await screen.findByText(/couldn't reach the server/i)).toBeTruthy();
+    expect(window.location.hash).toBe('#create-org');
+    expect(toast.error).not.toHaveBeenCalled();
+    expect((screen.getByPlaceholderText('My Organization') as HTMLInputElement).value).toBe('Acme Logistics');
+  });
+
+  it('keeps the form when a session resuming on page load could not be renewed', async () => {
+    // A page load drops the expired access token and keeps the refresh token.
+    useAuthStore.setState({ token: null, refreshToken: 'a-refresh', isAuthenticated: false });
+    useOrgStore.setState({
+      createOrg: vi.fn().mockRejectedValue({ response: { status: 401, data: {} } }),
+    });
+
+    render(<CreateOrgScreen />);
+    fireEvent.change(screen.getByPlaceholderText('My Organization'), { target: { value: 'Acme Logistics' } });
+    fireEvent.submit(screen.getByPlaceholderText('My Organization').closest('form')!);
+
+    expect(await screen.findByText(/couldn't reach the server/i)).toBeTruthy();
+    expect(window.location.hash).toBe('#create-org');
+    expect(toast.error).not.toHaveBeenCalled();
   });
 
   it('leaves someone who logged in again while it was out on the screen', async () => {
