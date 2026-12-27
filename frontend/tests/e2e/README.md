@@ -146,6 +146,10 @@ PLAYWRIGHT_BASE_URL=https://gke.trakrf.app pnpm exec playwright test auth.spec.t
 When `PLAYWRIGHT_BASE_URL` is set, the config skips the local `webServer`
 launch — the remote deployment is treated as the server.
 
+Production is refused: the specs create users and orgs that nothing cleans up,
+so a run pointed at a production hostname stops before any request is sent. The
+hostnames are listed in `assert-preconditions.ts`.
+
 ### Skipping hardware-dependent specs
 
 Specs tagged `@hardware` require a physical CS108 reader on the same machine

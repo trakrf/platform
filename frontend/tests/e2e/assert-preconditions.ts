@@ -21,7 +21,9 @@
  * the only real tell, and it only reads as one if you already suspect a single
  * shared cause.
  *
- * This file checks the two preconditions that are cheap to check from outside a
+ * This file also refuses a production target before sending it anything.
+ *
+ * Beyond that, it checks the two preconditions that are cheap to check from outside a
  * browser and fails the whole run with the unmet one named. Case 3 is handled
  * where it is detectable — at the page, in helpers/connection.ts.
  *
@@ -29,6 +31,27 @@
  * of 90 failures; the cost being avoided here is not a slow run, it is a wrong
  * conclusion recorded as a finding.
  */
+
+/** Every hostname production answers on. Specs sign up users and create orgs there. */
+const PROD_HOSTS = ['app.trakrf.id', 'app.prod.gke.trakrf.id'];
+
+/** Specs post to PLAYWRIGHT_BASE_URL and the app posts to VITE_API_URL, so check both. */
+function refuseProduction(): void {
+  for (const name of ['PLAYWRIGHT_BASE_URL', 'VITE_API_URL']) {
+    const value = process.env[name];
+    // A relative VITE_API_URL resolves against the page, which is checked itself.
+    if (!value || !URL.canParse(value)) continue;
+    const host = new URL(value).hostname.replace(/\.$/, '');
+    if (PROD_HOSTS.includes(host)) {
+      fail('this run is pointed at production', [
+        `  ${name}: ${value}`,
+        '',
+        '  The specs create real users and orgs, and nothing removes them.',
+        '  Point the run at a local stack or at preview instead.',
+      ]);
+    }
+  }
+}
 
 /** Where the app will actually send its API calls. */
 function apiBase(): string {
@@ -78,6 +101,8 @@ interface HealthPayload {
 }
 
 export default async function assertPreconditions(): Promise<void> {
+  refuseProduction();
+
   const url = healthUrl();
 
   let response: Response;
