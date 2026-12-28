@@ -214,6 +214,15 @@ jobs:
           just backend migrate
           just database grants
 
+      # The one integration test that gates: it fails when a migration adds a table
+      # that make_safe.sql doesn't list, so a copy of prod can't reach stage with
+      # live credentials in a table nobody looked at. It uses its own database.
+      - name: Stage copy cleanup script
+        if: steps.scope.outputs.docs_only != 'true'
+        timeout-minutes: 5
+        working-directory: backend
+        run: go test -tags=integration -run TestStageCopy -v ./internal/cmd/migrate/
+
       - name: Start backend
         if: steps.scope.outputs.docs_only != 'true'
         env:
