@@ -154,6 +154,16 @@ describe('the saved scan when another tab changes the session', () => {
     expect(savedEpcs()).toEqual(['NEW']);
   });
 
+  it.each([[[]], [['NEW']]])('does not save the old list when the page remounts right after an org switch there (%j saved there)', async (there) => {
+    useTagStore.setState({ tags: Array.from({ length: 25 }, (_, i) => tag(`OLD${i}`, { assetName: 'Drill' })), currentPage: 2 });
+    otherTabSavesScan(there.map((epc) => tag(epc)));
+    otherTabSavesSession(jwt(20));
+    useTagStore.getState().setCurrentPage(1); // as the scan screen does when it mounts
+    await settle();
+    expect(savedEpcs()).toEqual(there);
+    expect(epcs()).toEqual([]);
+  });
+
   it('survives a login there, and this tab looks all of it up', async () => {
     useAuthStore.setState({ token: null, refreshToken: null, isAuthenticated: false });
     await settle();
