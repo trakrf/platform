@@ -16,9 +16,10 @@ var ErrOrgUserNotFound = fmt.Errorf("user is not a member of this organization")
 // GetUserOrgRole returns the user's role in the specified organization
 func (s *Storage) GetUserOrgRole(ctx context.Context, userID, orgID int) (models.OrgRole, error) {
 	query := `
-		SELECT role
-		FROM trakrf.org_users
-		WHERE user_id = $1 AND org_id = $2 AND deleted_at IS NULL
+		SELECT ou.role
+		FROM trakrf.org_users ou
+		JOIN trakrf.organizations o ON o.id = ou.org_id
+		WHERE ou.user_id = $1 AND ou.org_id = $2 AND ou.deleted_at IS NULL AND o.deleted_at IS NULL
 	`
 	var role models.OrgRole
 	err := s.pool.QueryRow(ctx, query, userID, orgID).Scan(&role)
@@ -123,18 +124,43 @@ func (s *Storage) UpdateMemberRole(ctx context.Context, orgID, userID int, role 
 	return nil
 }
 
-// RemoveMember removes a user from an organization (hard delete)
+// RemoveMember removes a user from an organization (hard delete) and revokes
+// their refresh tokens for it.
 func (s *Storage) RemoveMember(ctx context.Context, orgID, userID int) error {
 	query := `
 		DELETE FROM trakrf.org_users
 		WHERE org_id = $1 AND user_id = $2
 	`
-	result, err := s.pool.Exec(ctx, query, orgID, userID)
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("begin remove member tx: %w", err)
+	}
+	defer tx.Rollback(ctx)
+
+	// Wait out a refresh in flight: the revocation below cannot see a token it
+	// has inserted but not committed.
+	if _, err := tx.Exec(ctx, `SELECT 1 FROM trakrf.users WHERE id = $1 FOR UPDATE`, userID); err != nil {
+		return fmt.Errorf("lock user for member removal: %w", err)
+	}
+
+	result, err := tx.Exec(ctx, query, orgID, userID)
 	if err != nil {
 		return fmt.Errorf("failed to remove member: %w", err)
 	}
 	if result.RowsAffected() == 0 {
 		return ErrOrgUserNotFound
+	}
+
+	_, err = tx.Exec(ctx, `
+		UPDATE trakrf.refresh_tokens SET revoked_at = NOW()
+		WHERE org_id = $1 AND user_id = $2 AND revoked_at IS NULL
+	`, orgID, userID)
+	if err != nil {
+		return fmt.Errorf("revoke removed member's refresh tokens: %w", err)
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("commit remove member tx: %w", err)
 	}
 	return nil
 }

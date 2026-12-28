@@ -93,7 +93,7 @@ func setupRealRouter(t *testing.T, store *storage.Storage) *chi.Mux {
 // RequireScope's session pass-through) scoped to orgID.
 func sessionToken(t *testing.T, orgID int) string {
 	t.Helper()
-	tok, err := jwt.Generate(1, "entitlement@test.com", &orgID)
+	tok, err := jwt.Generate(1, "entitlement@test.com", &orgID, time.Time{})
 	require.NoError(t, err)
 	return tok
 }

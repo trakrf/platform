@@ -2,17 +2,22 @@ package auth
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/stretchr/testify/require"
 
+	"github.com/trakrf/platform/backend/internal/middleware"
 	authmodels "github.com/trakrf/platform/backend/internal/models/auth"
 	"github.com/trakrf/platform/backend/internal/ratelimit"
+	authservice "github.com/trakrf/platform/backend/internal/services/auth"
+	"github.com/trakrf/platform/backend/internal/util/jwt"
 )
 
 func hourLimiter(t *testing.T, n int) *ratelimit.Limiter {
@@ -180,4 +185,39 @@ func TestAbuseLimits_EverySignupAttemptIsCharged(t *testing.T) {
 	w = post(t, r, "/api/v1/auth/signup", invited, "198.51.100.1")
 	require.Equal(t, http.StatusTooManyRequests, w.Code, "a made-up token does not get around it")
 	require.NotEqual(t, http.StatusTooManyRequests, post(t, r, "/api/v1/auth/signup", signupBody, "198.51.100.2").Code)
+}
+
+func TestAbuseLimits_ChangePassword(t *testing.T) {
+	svc := &stubAuthService{changePasswordErr: authservice.ErrInvalidCurrentPassword}
+	h := newTestHandler(svc).WithAbuseLimits(AbuseLimits{
+		ChangePasswordPerCaller: hourLimiter(t, 2),
+		ChangePasswordPerUser:   hourLimiter(t, 3),
+	})
+
+	change := func(userID int, ip string) int {
+		r := chi.NewRouter()
+		h.RegisterRoutes(r, func(next http.Handler) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				ctx := context.WithValue(req.Context(), middleware.UserClaimsKey, &jwt.Claims{UserID: userID})
+				next.ServeHTTP(w, req.WithContext(ctx))
+			})
+		})
+		req := httptest.NewRequest(http.MethodPut, "/api/v1/auth/password",
+			strings.NewReader(`{"current_password":"a-guess-1","new_password":"newpass123"}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.RemoteAddr = ip + ":1234"
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		return w.Code
+	}
+
+	const thief, owner = "198.51.100.1", "198.51.100.2"
+	require.Equal(t, http.StatusBadRequest, change(1, thief))
+	require.Equal(t, http.StatusBadRequest, change(1, thief))
+	for range 5 {
+		require.Equal(t, http.StatusTooManyRequests, change(1, thief))
+	}
+	require.Equal(t, http.StatusBadRequest, change(1, owner), "one caller cannot use up the user's allowance")
+	require.Equal(t, http.StatusTooManyRequests, change(1, owner), "the ceiling covers all callers together")
+	require.Equal(t, http.StatusBadRequest, change(2, thief), "another user has their own allowance")
 }

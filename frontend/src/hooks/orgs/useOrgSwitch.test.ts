@@ -39,6 +39,7 @@ const createWrapper = () => {
 
 describe('useOrgSwitch', () => {
   beforeEach(() => {
+    useAuthStore.setState({ token: 'old-jwt-token' });
     vi.clearAllMocks();
   });
 

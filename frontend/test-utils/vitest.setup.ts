@@ -1,4 +1,4 @@
-import { beforeEach } from 'vitest';
+import { afterAll, beforeEach, vi } from 'vitest';
 import { cleanup } from '@testing-library/react';
 import { installIsolatedWebStorage } from './isolatedWebStorage';
 
@@ -131,3 +131,10 @@ XMLHttpRequest.prototype.send = function (this: XMLHttpRequest) {
     }
   }, 0);
 };
+
+/*
+ * Wait for imports a test file started and did not wait for, such as a lazy screen.
+ * All files share one process, so an import still running when the next file starts
+ * loads real modules in place of that file's mocks, or leaves the run hanging.
+ */
+afterAll(() => vi.dynamicImportSettled());

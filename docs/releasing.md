@@ -170,9 +170,9 @@ gh pr create --base release/X.Y.x
 ```
 
 `lint-test` and `api-spec` run on a PR whatever its base, so the changelog gate
-applies here too. Note that **branch protection covers `main`, not the hotfix
-line** — the required checks report, but nothing blocks a merge on them. Read
-them yourself.
+applies here too. The hotfix line requires an approval just as `main` does, but
+**not the status checks** — they report, but nothing blocks a merge on them.
+Read them yourself.
 
 **On merge into `release/X.Y.x`** the same `release` job runs as on main: it
 builds the image, mints the git tag `vX.Y.<Z+1>` at the merge commit, and

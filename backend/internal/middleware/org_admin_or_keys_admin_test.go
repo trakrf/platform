@@ -40,7 +40,7 @@ func seedUserWithRole(t *testing.T, pool *pgxpool.Pool, orgID int, role, email s
         INSERT INTO trakrf.org_users (org_id, user_id, role)
         VALUES ($1, $2, $3)`, orgID, userID, role)
 	require.NoError(t, err)
-	token, err := jwt.Generate(userID, email, &orgID)
+	token, err := jwt.Generate(userID, email, &orgID, time.Time{})
 	require.NoError(t, err)
 	return userID, token
 }

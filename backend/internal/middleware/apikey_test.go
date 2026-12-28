@@ -90,7 +90,7 @@ func TestAPIKeyAuth_RejectsSessionToken(t *testing.T) {
 	store, cleanup, _, _ := setupAPIKey(t)
 	defer cleanup()
 
-	sessionToken, err := jwt.Generate(1, "user@example.com", intPtr(42))
+	sessionToken, err := jwt.Generate(1, "user@example.com", intPtr(42), time.Time{})
 	require.NoError(t, err)
 
 	req := httptest.NewRequest(http.MethodGet, "/protected", nil)
@@ -226,7 +226,7 @@ func TestRequireScope_SessionPassthrough(t *testing.T) {
 	_ = store
 
 	orgID := 1
-	sessionToken, err := jwt.Generate(1, "u@e.com", &orgID)
+	sessionToken, err := jwt.Generate(1, "u@e.com", &orgID, time.Time{})
 	require.NoError(t, err)
 
 	req := httptest.NewRequest(http.MethodGet, "/x", nil)

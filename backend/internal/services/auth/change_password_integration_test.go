@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 	authmodels "github.com/trakrf/platform/backend/internal/models/auth"
 	"github.com/trakrf/platform/backend/internal/testutil"
+	"github.com/trakrf/platform/backend/internal/util/jwt"
 	"github.com/trakrf/platform/backend/internal/util/password"
 )
 
@@ -39,10 +40,10 @@ func TestChangePassword_VerifiesCurrentAndRotates(t *testing.T) {
 	svc := NewService(pool, store, nil)
 
 	// Wrong current password: refused with the sentinel, hash untouched.
-	err = svc.ChangePassword(ctx, userID, authmodels.ChangePasswordRequest{
+	_, err = svc.ChangePassword(ctx, userID, nil, authmodels.ChangePasswordRequest{
 		CurrentPassword: "not-the-password",
 		NewPassword:     "newpass123",
-	}, password.Compare, password.Hash)
+	}, "", "", password.Compare, password.Hash, jwt.Generate)
 	require.ErrorIs(t, err, ErrInvalidCurrentPassword)
 
 	var storedHash string
@@ -51,10 +52,10 @@ func TestChangePassword_VerifiesCurrentAndRotates(t *testing.T) {
 	assert.Equal(t, hash, storedHash, "a refused change must not touch the stored hash")
 
 	// Correct current password: hash rotates and the new password verifies.
-	err = svc.ChangePassword(ctx, userID, authmodels.ChangePasswordRequest{
+	_, err = svc.ChangePassword(ctx, userID, nil, authmodels.ChangePasswordRequest{
 		CurrentPassword: "oldpass123",
 		NewPassword:     "newpass123",
-	}, password.Compare, password.Hash)
+	}, "", "", password.Compare, password.Hash, jwt.Generate)
 	require.NoError(t, err)
 
 	require.NoError(t, pool.QueryRow(ctx,
@@ -73,9 +74,9 @@ func TestChangePassword_UnknownUser(t *testing.T) {
 
 	svc := NewService(pool, store, nil)
 
-	err := svc.ChangePassword(context.Background(), 999999999, authmodels.ChangePasswordRequest{
+	_, err := svc.ChangePassword(context.Background(), 999999999, nil, authmodels.ChangePasswordRequest{
 		CurrentPassword: "whatever12",
 		NewPassword:     "newpass123",
-	}, password.Compare, password.Hash)
+	}, "", "", password.Compare, password.Hash, jwt.Generate)
 	require.Error(t, err)
 }

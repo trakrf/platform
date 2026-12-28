@@ -151,6 +151,7 @@ describe('loading the app with an expired access token', () => {
     // React's StrictMode runs the mount effect twice in development.
     useAuthStore.getState().initialize();
     useAuthStore.getState().initialize();
+    await vi.waitFor(() => expect(authApi.refresh).toHaveBeenCalled());
     answer({ data: { access_token: 'new-access-token', refresh_token: 'new-refresh-token' } });
 
     await vi.waitFor(() => expect(useAuthStore.getState().isAuthenticated).toBe(true));
@@ -174,6 +175,7 @@ describe('loading the app with an expired access token', () => {
 
     useAuthStore.getState().initialize();
     await useAuthStore.getState().login('other@example.com', 'password');
+    await vi.waitFor(() => expect(authApi.refresh).toHaveBeenCalled());
     answer({ data: { access_token: 'stale-access-token', refresh_token: 'stale-refresh-token' } });
     await new Promise((r) => setTimeout(r, 0));
 
@@ -183,29 +185,13 @@ describe('loading the app with an expired access token', () => {
     expect(auth.user?.email).toBe('other@example.com');
   });
 
-  it('when the server rejects the refresh token, leaves no usable token and clears the stored org data', async () => {
-    vi.mocked(authApi.refresh).mockRejectedValue({ response: { status: 401 } });
-
-    useAuthStore.getState().initialize();
-
-    await vi.waitFor(() =>
-      expect(invalidateAllOrgScopedData).toHaveBeenCalledWith(expect.anything(), 'auth-change')
-    );
-    const auth = useAuthStore.getState();
-    expect(auth.token).toBeNull();
-    expect(auth.refreshToken).toBeNull();
-    expect(auth.user).toBeNull();
-    expect(auth.isAuthenticated).toBe(false);
-    expect(useTagStore.getState().tags.every((t) => t.assetName === undefined && t.locationName === undefined)).toBe(true);
-  });
-
   it('with no refresh token, leaves no usable token and clears the stored org data', async () => {
     useAuthStore.setState({ refreshToken: null });
 
     useAuthStore.getState().initialize();
 
     await vi.waitFor(() =>
-      expect(invalidateAllOrgScopedData).toHaveBeenCalledWith(expect.anything(), 'auth-change')
+      expect(invalidateAllOrgScopedData).toHaveBeenCalledWith(expect.anything(), 'auth-change', true)
     );
     const auth = useAuthStore.getState();
     expect(auth.token).toBeNull();
@@ -230,6 +216,7 @@ describe('loading the app with an expired access token', () => {
 
     useAuthStore.getState().initialize();
     await useAuthStore.getState().login('other@example.com', 'password');
+    await vi.waitFor(() => expect(authApi.refresh).toHaveBeenCalled());
     fail({ response: { status: 401 } });
     await new Promise((r) => setTimeout(r, 0));
 
@@ -256,6 +243,7 @@ describe('loading the app with an expired access token', () => {
     useAuthStore.getState().initialize();
     // No wait between the two: the login's answer is in before the startup
     // code has acted on the refusal.
+    await vi.waitFor(() => expect(authApi.refresh).toHaveBeenCalled());
     fail({ response: { status: 401 } });
     const login = useAuthStore.getState().login('other@example.com', 'password');
     await login;
@@ -273,6 +261,7 @@ describe('loading the app with an expired access token', () => {
     vi.mocked(authApi.logout).mockResolvedValue({} as any);
 
     useAuthStore.getState().initialize();
+    await vi.waitFor(() => expect(authApi.refresh).toHaveBeenCalled());
     answer({ data: { access_token: 'new-access-token', refresh_token: 'new-refresh-token' } });
     await useAuthStore.getState().logout();
     await new Promise((r) => setTimeout(r, 0));
@@ -286,7 +275,7 @@ describe('loading the app with an expired access token', () => {
     vi.mocked(authApi.refresh).mockRejectedValueOnce(new Error('Network Error'));
 
     useAuthStore.getState().initialize();
-    await new Promise((r) => setTimeout(r, 0));
+    await vi.waitFor(() => expect(useAuthStore.getState().isResumingSession).toBe(false));
     expect(useAuthStore.getState().isAuthenticated).toBe(false);
     expect(useAuthStore.getState().refreshToken).toBe('persisted-refresh-token');
 
@@ -302,7 +291,7 @@ describe('loading the app with an expired access token', () => {
   it('after a start with no answer, a later successful refresh shows the user as logged in', async () => {
     vi.mocked(authApi.refresh).mockRejectedValueOnce(new Error('Network Error'));
     useAuthStore.getState().initialize();
-    await new Promise((r) => setTimeout(r, 0));
+    await vi.waitFor(() => expect(useAuthStore.getState().isResumingSession).toBe(false));
 
     vi.mocked(authApi.refresh).mockResolvedValue({
       data: { access_token: 'new-access-token', refresh_token: 'new-refresh-token' },
@@ -321,6 +310,7 @@ describe('loading the app with an expired access token', () => {
 
     useAuthStore.getState().initialize();
     expect(useAuthStore.getState().isResumingSession).toBe(true);
+    await vi.waitFor(() => expect(authApi.refresh).toHaveBeenCalled());
     fail({ response: { status: 401 } });
 
     await vi.waitFor(() => expect(useAuthStore.getState().isResumingSession).toBe(false));
@@ -378,6 +368,6 @@ describe('loading the app with a malformed access token', () => {
     const auth = useAuthStore.getState();
     expect(auth.token).toBeNull();
     expect(auth.user).toBeNull();
-    await vi.waitFor(() => expect(invalidateAllOrgScopedData).toHaveBeenCalledWith(expect.anything(), 'auth-change'));
+    await vi.waitFor(() => expect(invalidateAllOrgScopedData).toHaveBeenCalledWith(expect.anything(), 'auth-change', true));
   });
 });

@@ -45,7 +45,7 @@ func TestLogin_PopulatesLastLoginAt(t *testing.T) {
 
 	svc := NewService(pool, store, nil)
 
-	stubJWT := func(int, string, *int) (string, error) { return "stub-token", nil }
+	stubJWT := func(int, string, *int, time.Time) (string, error) { return "stub-token", nil }
 	before := time.Now().UTC()
 	resp, err := svc.Login(ctx, authmodels.LoginRequest{Email: email, Password: "s3cret!!"},
 		"", "", password.Compare, stubJWT)
@@ -98,7 +98,7 @@ func TestLogin_EmailCaseInsensitive(t *testing.T) {
 	require.NoError(t, err)
 
 	svc := NewService(pool, store, nil)
-	stubJWT := func(int, string, *int) (string, error) { return "stub-token", nil }
+	stubJWT := func(int, string, *int, time.Time) (string, error) { return "stub-token", nil }
 	_, err = svc.Login(ctx, authmodels.LoginRequest{Email: "CASE-Test@Example.com", Password: "s3cret!!"},
 		"", "", password.Compare, stubJWT)
 	require.NoError(t, err)

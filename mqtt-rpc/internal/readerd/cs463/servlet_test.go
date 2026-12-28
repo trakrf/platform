@@ -102,7 +102,7 @@ func TestSetProfilePower_BuildsServletBody(t *testing.T) {
 	err := f.client().SetProfilePower(
 		context.Background(),
 		"TrakRF",
-		4,
+		[]int{1, 2, 3, 4},
 		[]int{1, 2},
 		map[int]float64{1: 22.5, 2: 30, 3: 30, 4: 30},
 		sampleProfileFields(),
@@ -213,7 +213,7 @@ func TestSetProfilePower_SuccessRequiresMarker(t *testing.T) {
 	f := newFakeServlet(200, "<html>Operation failed: invalid power</html>")
 	defer f.close()
 
-	err := f.client().SetProfilePower(context.Background(), "TrakRF", 4,
+	err := f.client().SetProfilePower(context.Background(), "TrakRF", []int{1, 2, 3, 4},
 		[]int{1}, map[int]float64{1: 30, 2: 30, 3: 30, 4: 30}, sampleProfileFields())
 	if err == nil {
 		t.Fatalf("expected error when body lacks Successful! marker")
@@ -227,7 +227,7 @@ func TestSetProfilePower_HTTP500(t *testing.T) {
 	f := newFakeServlet(500, "internal error")
 	defer f.close()
 
-	err := f.client().SetProfilePower(context.Background(), "TrakRF", 4,
+	err := f.client().SetProfilePower(context.Background(), "TrakRF", []int{1, 2, 3, 4},
 		[]int{1}, map[int]float64{1: 30, 2: 30, 3: 30, 4: 30}, sampleProfileFields())
 	if err == nil {
 		t.Fatalf("expected error on HTTP 500")
@@ -239,7 +239,7 @@ func TestSetProfilePower_MissingPowerFallsBack(t *testing.T) {
 	defer f.close()
 
 	// powers omits port 3 and 4; expect fallback default for those positions.
-	err := f.client().SetProfilePower(context.Background(), "TrakRF", 4,
+	err := f.client().SetProfilePower(context.Background(), "TrakRF", []int{1, 2, 3, 4},
 		[]int{1, 2}, map[int]float64{1: 22.5, 2: 30}, sampleProfileFields())
 	if err != nil {
 		t.Fatalf("SetProfilePower: %v", err)
@@ -268,7 +268,7 @@ func TestSetProfilePowerMissingDwellUsesGoldenNot2000(t *testing.T) {
 
 	// profileFields WITHOUT any dwellTime keys (reader omitted them).
 	fields := map[string]string{"profile_id": NameProfile}
-	err := f.client().SetProfilePower(context.Background(), NameProfile, 4,
+	err := f.client().SetProfilePower(context.Background(), NameProfile, []int{1, 2, 3, 4},
 		[]int{1, 2}, map[int]float64{1: 30, 2: 22.5}, fields)
 	if err != nil {
 		t.Fatalf("SetProfilePower: %v", err)
@@ -293,7 +293,7 @@ func TestSetProfilePowerMissingDwellUsesGoldenNot2000(t *testing.T) {
 func TestSetProfilePowerPresentDwellPreserved(t *testing.T) {
 	f := newFakeServlet(200, "<html>Successful!</html>")
 	defer f.close()
-	err := f.client().SetProfilePower(context.Background(), "TrakRF", 4,
+	err := f.client().SetProfilePower(context.Background(), "TrakRF", []int{1, 2, 3, 4},
 		[]int{1, 2}, map[int]float64{1: 30, 2: 30}, sampleProfileFields())
 	if err != nil {
 		t.Fatalf("SetProfilePower: %v", err)
@@ -318,7 +318,7 @@ func TestSetProfilePowerExtraBankWordCountAtLeastOne(t *testing.T) {
 	fields["firstExtraBankLength"] = "0" // as a real reader profile carries it
 	fields["secondExtraBankLength"] = "0"
 
-	err := f.client().SetProfilePower(context.Background(), NameProfile, 4,
+	err := f.client().SetProfilePower(context.Background(), NameProfile, []int{1, 2, 3, 4},
 		[]int{1}, map[int]float64{1: 30}, fields)
 	if err != nil {
 		t.Fatalf("SetProfilePower: %v", err)
@@ -328,5 +328,59 @@ func TestSetProfilePowerExtraBankWordCountAtLeastOne(t *testing.T) {
 	}
 	if got := f.gotForm.Get("secondextrabanklength"); got != "1" {
 		t.Fatalf("secondextrabanklength = %q, want 1 (Multi-Bank validation requires >=1)", got)
+	}
+}
+
+// The vendor form fills power and dwell by position over the ports the reader
+// has. A CS203X has 3 and 4 only: four values would give port 4 port 2's power.
+func TestSetProfilePower_OneValuePerPortTheReaderHas(t *testing.T) {
+	f := newFakeServlet(200, "Successful!")
+	defer f.close()
+	fields := map[string]string{"dwellTime3": "300", "dwellTime4": "400"}
+	err := f.client().SetProfilePower(context.Background(), NameProfile, []int{3, 4},
+		[]int{4}, map[int]float64{1: 11, 2: 12, 3: 13, 4: 14}, fields)
+	if err != nil {
+		t.Fatalf("SetProfilePower: %v", err)
+	}
+	if got := strings.Join(positionalValues(f.gotRawBody, "transmitpower[]"), ","); got != "13.0,14.0" {
+		t.Errorf("transmitpower[] = %s, want 13.0,14.0", got)
+	}
+	if got := strings.Join(positionalValues(f.gotRawBody, "dwelltime[]"), ","); got != "300,400" {
+		t.Errorf("dwelltime[] = %s, want 300,400", got)
+	}
+}
+
+// Without the vendor's reconfigure setting one faulted antenna stops every
+// antenna, and a checkbox left out of the form turns it off.
+func TestSetProfilePower_AlwaysTurnsOnFaultRecovery(t *testing.T) {
+	f := newFakeServlet(200, "Successful!")
+	defer f.close()
+	err := f.client().SetProfilePower(context.Background(), NameProfile, []int{1, 2, 3, 4},
+		[]int{1}, map[int]float64{1: 30}, sampleProfileFields()) // carries retry 0
+	if err != nil {
+		t.Fatalf("SetProfilePower: %v", err)
+	}
+	if got := f.gotForm.Get("reconfigantennaporterror"); got != "enable" {
+		t.Errorf("reconfigantennaporterror = %q, want enable", got)
+	}
+	if got := f.gotForm.Get("retryerrorantennaporttime"); got != "0" {
+		t.Errorf("retryerrorantennaporttime = %q, want 0", got)
+	}
+}
+
+// A filter or checkbox left out of the form is cleared on the reader.
+func TestSetProfilePower_SendsBackFiltersAndCheckboxes(t *testing.T) {
+	f := newFakeServlet(200, "Successful!")
+	defer f.close()
+	err := f.client().SetProfilePower(context.Background(), NameProfile, []int{1, 2, 3, 4}, []int{1}, map[int]float64{1: 20},
+		map[string]string{"preFilterId1": "E2018", "preFilterId2": "B4", "postFilterId": "P1", "fastId": "true", "tagFocus": "false"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(f.gotForm["prefilter"], ","); got != "E2018,B4,none,none,none,none,none" {
+		t.Errorf("prefilter = %s", got)
+	}
+	if f.gotForm.Get("postfilter") != "P1" || f.gotForm.Get("fastid") != "enable" || f.gotForm.Has("tagfocus") {
+		t.Errorf("form = %v, want the post-filter and fastid sent, tagfocus left out", f.gotForm)
 	}
 }

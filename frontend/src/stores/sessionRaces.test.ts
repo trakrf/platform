@@ -3,6 +3,7 @@ import { useAuthStore } from './authStore';
 import { authApi } from '@/lib/api/auth';
 import { orgsApi } from '@/lib/api/orgs';
 import { setOrgToken } from '@/lib/auth/orgContext';
+import { SESSION_CHANGED } from '@/lib/auth/tokenOrg';
 
 // Factories, not automocks: an automock loads the real module first, and the
 // API modules pull in the axios client, which imports the auth store back.
@@ -87,6 +88,7 @@ describe('a session replaced while work for it was still out', () => {
     vi.mocked(authApi.logout).mockResolvedValue({} as any);
 
     const switching = setOrgToken(5);
+    await vi.waitFor(() => expect(orgsApi.setCurrentOrg).toHaveBeenCalled());
     await useAuthStore.getState().logout();
     answer({ data: { access_token: 'a-org-access', refresh_token: 'a-org-refresh' } });
     await switching.catch(() => {});
@@ -97,16 +99,17 @@ describe('a session replaced while work for it was still out', () => {
   });
 
   it("a profile answered after logout and a new login does not replace the new user's", async () => {
-    let answerA: (v: unknown) => void = () => {};
+    let refuseA: (e: unknown) => void = () => {};
     vi.mocked(orgsApi.getProfile)
-      .mockImplementationOnce(() => new Promise((r) => (answerA = r)) as any)
+      .mockImplementationOnce(() => new Promise((_, reject) => (refuseA = reject)) as any)
       .mockResolvedValue({ data: { data: { id: 2, email: 'b@example.com', current_org: null } } } as any);
     vi.mocked(authApi.logout).mockResolvedValue({} as any);
 
     const fetchingA = useAuthStore.getState().fetchProfile();
     await useAuthStore.getState().logout();
     await logInB();
-    answerA({ data: { data: { id: 1, email: 'a@example.com', current_org: { id: 5 } } } });
+    // What the API client makes of user A's profile answered after B logged in.
+    refuseA(new Error(SESSION_CHANGED));
     await fetchingA;
 
     expect(useAuthStore.getState().profile?.id).toBe(2);

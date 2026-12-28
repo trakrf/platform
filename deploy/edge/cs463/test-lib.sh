@@ -152,6 +152,18 @@ mosquitto_sub() { printf '%s' "${BROKER_SAYS:-}"; }
 # shellcheck disable=SC2317,SC2329
 systemctl() { :; }
 export -f curl ssh mosquitto_sub systemctl; export STUB CALLS
+# mqtt-rpcctl: answers GetStatus with $STATUS and records every power it is asked to set
+cat > "$T/mqtt-rpcctl" <<'EOF'
+#!/usr/bin/env bash
+case "$*" in
+  *GetStatus*) printf '%s\n' "$STATUS" ;;
+  *GetOperProfile*) echo '{"result":{"antennas":[{"antenna":1,"enabled":true,"power_dbm":27.5}]}}' ;;
+  *SetOperProfile*) grep -oE '"power_dbm":[0-9.]+' <<<"$*" >> "$POWERS"
+    case " ${FAIL_SETS:-} " in *" $(wc -l < "$POWERS") "*) echo "reader busy" >&2; exit 1 ;; esac
+    echo '{"result":{}}' ;;
+esac
+EOF
+chmod +x "$T/mqtt-rpcctl"; export MQTT_RPCCTL=$T/mqtt-rpcctl POWERS=$T/powers STATUS='{"result":{"reading":true}}'
 health() { bash "$HERE/commission.sh" health cs463-0a1b2c dock-1 2>&1 < /dev/null; }
 a_read=$'{"tags":[{"epc":"E280"}]}\n'
 sed 's|^API_URL=.*|API_URL=http://api.example|' "$T/commission.env" > "$T/api.env"
@@ -165,6 +177,36 @@ out=$(BROKER_SAYS=$a_read COMMISSION_ENV=$T/api.env health); eq "health passes w
 # a wrapper may read these two lines: their text stays as it is
 eq "broker line" "$(grep -oE 'reads on the broker in 20 s: [0-9]+' <<<"$out")" "reads on the broker in 20 s: 1"
 eq "platform line" "$(grep -oE 'platform: [0-9]+ tag updates' <<<"$out")" "platform: 1 tag updates"
+fault='{"result":{"reading":true,"antenna_faults":[{"antenna":2,"code":"0309","detail":"Reverse Power Too High"}]}}'
+lowered='{"result":{"reading":true,"power_reduced":[{"antenna":1,"requested_dbm":30,"applied_dbm":27}]}}'
+export BROKER_SAYS=$a_read
+out=$(STATUS=$fault health); eq "health fails with an antenna shut off" $? 2
+eq "and names it" "$(grep -c '^FAULT antenna 2: 0309' <<<"$out")" 1
+out=$(STATUS=$lowered health); eq "health passes with an antenna lowered" $? 0
+eq "but shows it" "$(grep -c '^LOWERED antenna 1: 30 to 27 dBm' <<<"$out")" 1
+out=$(STATUS='{"error":{"message":"reader busy"}}' health); eq "an error is not a clean status" $? 2
+out=$(STATUS='' health); eq "nor is no answer" $? 2
+# an error of no antenna stays listed until the vendor app restarts; the reader is fine
+other='{"result":{"reading":true,"antenna_faults":[{"antenna":0,"code":"0316","detail":"not an antenna mismatch"},{"antenna":0,"code":"0317"}]}}'
+out=$(STATUS=$other health); eq "health passes with an error of no antenna" $? 0
+eq "but shows it" "$(grep '^READER ERROR' <<<"$out" | tr '\n' '|')" "READER ERROR 0316 not an antenna mismatch|READER ERROR 0317 |"
+eq "and sends nobody to a cable" "$(grep -c '^Check that' <<<"$out")" 0
+unset BROKER_SAYS
+# rpc puts back the power it found, and leaves one the daemon lowered alone
+rpc() { : > "$POWERS"; bash "$HERE/commission.sh" rpc cs463-0a1b2c dock-1 2>&1 < /dev/null; }
+out=$(rpc); eq "rpc runs" $? 0
+eq "rpc puts the power back" "$(tr '\n' ' ' < "$POWERS")" '"power_dbm":26.5 "power_dbm":27.5 '
+out=$(STATUS=$lowered rpc); eq "rpc on a lowered antenna is no error" $? 0
+eq "rpc keeps the lowered power" "$(cat "$POWERS")" ""
+out=$(STATUS=$other rpc); eq "rpc runs beside an error of no antenna" "$(wc -l < "$POWERS")" 2
+# shellcheck disable=SC2317,SC2329
+sleep() { :; }; export -f sleep
+out=$(FAIL_SETS=2 rpc); eq "rpc tries again to put the power back" "$? $(tail -1 "$POWERS")" '0 "power_dbm":27.5'
+out=$(FAIL_SETS="2 3 4 5 6 7 8 9" rpc); eq "rpc fails when it cannot" $? 2
+eq "and says which power to set" "$(grep -c '27.5 dBm' <<<"$(tail -1 <<<"$out")")" 1
+out=$(FAIL_SETS=1 rpc); eq "rpc fails when the first change does" "$? $(tail -1 "$POWERS")" '2 "power_dbm":27.5'
+unset -f sleep
+unset MQTT_RPCCTL
 # `check` only: it never reaches the power-off line, so this is safe to run here
 poweroff_check() { SSH_STUB=run bash "$HERE/commission.sh" poweroff cs463-0a1b2c check 2>&1 < /dev/null; }
 STUB=gpo-acked

@@ -81,7 +81,7 @@ func TestGetOrgMe_SessionTokenRejected(t *testing.T) {
 	defer cleanup()
 	pool := store.Pool().(*pgxpool.Pool)
 
-	sessionToken, err := jwt.Generate(1, "u@e.com", intPtr(42))
+	sessionToken, err := jwt.Generate(1, "u@e.com", intPtr(42), time.Time{})
 	require.NoError(t, err)
 
 	service := orgsservice.NewService(pool, store, nil)

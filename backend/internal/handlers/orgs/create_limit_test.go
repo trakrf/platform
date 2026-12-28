@@ -34,7 +34,7 @@ func TestCreateLimit_FailedAttemptsDoNotUseTheQuota(t *testing.T) {
 	})
 
 	create := func(userID int) int {
-		token, err := jwt.Generate(userID, "someone@example.test", nil)
+		token, err := jwt.Generate(userID, "someone@example.test", nil, time.Time{})
 		require.NoError(t, err)
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/orgs", bytes.NewBufferString(`{}`))
 		req.Header.Set("Authorization", "Bearer "+token)

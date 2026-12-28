@@ -1,6 +1,8 @@
 import { useState, useEffect, useRef } from 'react';
 import { Eye, EyeOff } from 'lucide-react';
 import { authApi } from '@/lib/api/auth';
+import { getServerErrorDetail } from '@/lib/api/errorMessage';
+import { useAuthStore } from '@/stores/authStore';
 import toast from 'react-hot-toast';
 
 interface ResetPasswordScreenProps {
@@ -62,17 +64,21 @@ export default function ResetPasswordScreen({ token }: ResetPasswordScreenProps)
     setIsLoading(true);
     try {
       await authApi.resetPassword(token, password);
+      // The reset ended that account's sessions. The one open in this browser may be
+      // another account's, so ask the server: a refused refresh signs it out.
+      // Without an access token it has not started here, and refresh() would half start it.
+      const { token: signedIn, refresh } = useAuthStore.getState();
+      if (signedIn) void refresh();
       toast.success('Password reset successfully!');
       window.location.hash = '#login';
     } catch (err: unknown) {
-      const data = (err as { response?: { data?: { error?: { title?: string } } } })?.response?.data;
-      const errorTitle = data?.error?.title;
+      const detail = getServerErrorDetail(err);
 
-      if (errorTitle?.toLowerCase().includes('invalid') || errorTitle?.toLowerCase().includes('expired')) {
+      if (detail?.toLowerCase().includes('expired')) {
         setIsInvalidToken(true);
       } else {
         setErrors({
-          general: errorTitle || 'Failed to reset password. Please try again.',
+          general: detail || 'Failed to reset password. Please try again.',
         });
       }
     } finally {

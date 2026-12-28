@@ -57,6 +57,20 @@ describe('creating an organization', () => {
     expect((screen.getByPlaceholderText('My Organization') as HTMLInputElement).value).toBe('Acme Logistics');
   });
 
+  it('does not send the form while a stored session is still resuming', async () => {
+    const createOrg = vi.fn();
+    useAuthStore.setState({ token: null, refreshToken: 'a-refresh', isAuthenticated: false, isResumingSession: true });
+    useOrgStore.setState({ createOrg });
+
+    render(<CreateOrgScreen />);
+    fireEvent.change(screen.getByPlaceholderText('My Organization'), { target: { value: 'Acme Logistics' } });
+    fireEvent.submit(screen.getByPlaceholderText('My Organization').closest('form')!);
+
+    expect(createOrg).not.toHaveBeenCalled();
+    expect((screen.getByRole('button', { name: /create organization/i }) as HTMLButtonElement).disabled).toBe(true);
+    useAuthStore.setState({ isResumingSession: false });
+  });
+
   it('keeps the form when a session resuming on page load could not be renewed', async () => {
     // A page load drops the expired access token and keeps the refresh token.
     useAuthStore.setState({ token: null, refreshToken: 'a-refresh', isAuthenticated: false });

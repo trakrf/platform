@@ -301,18 +301,44 @@ func (s *Storage) OrgIsEntitled(ctx context.Context, orgID int) (bool, error) {
 
 // SoftDeleteOrganizationWithMangle marks an organization as deleted and mangles name/identifier
 // to free them for reuse. The mangled format preserves the original values for audit purposes.
+//
+// It also ends the org's memberships, API keys, sessions and pending invitations,
+// with the same timestamp. Restoring an org can then restore exactly the
+// memberships that ended with it. An access token already issued works until it
+// expires.
 func (s *Storage) SoftDeleteOrganizationWithMangle(ctx context.Context, id int, mangledName, mangledIdentifier string, deletedAt time.Time) error {
-	query := `
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("begin delete organization tx: %w", err)
+	}
+	defer tx.Rollback(ctx)
+
+	result, err := tx.Exec(ctx, `
 		UPDATE trakrf.organizations
 		SET name = $2, identifier = $3, deleted_at = $4
 		WHERE id = $1 AND deleted_at IS NULL
-	`
-	result, err := s.pool.Exec(ctx, query, id, mangledName, mangledIdentifier, deletedAt)
+	`, id, mangledName, mangledIdentifier, deletedAt)
 	if err != nil {
 		return fmt.Errorf("failed to delete organization: %w", err)
 	}
 	if result.RowsAffected() == 0 {
 		return fmt.Errorf("organization not found")
+	}
+
+	for _, query := range []string{
+		`UPDATE trakrf.org_users SET deleted_at = $2 WHERE org_id = $1 AND deleted_at IS NULL`,
+		`UPDATE trakrf.api_keys SET revoked_at = $2 WHERE org_id = $1 AND revoked_at IS NULL`,
+		`UPDATE trakrf.refresh_tokens SET revoked_at = $2 WHERE org_id = $1 AND revoked_at IS NULL`,
+		`UPDATE trakrf.org_invitations SET cancelled_at = $2
+		 WHERE org_id = $1 AND cancelled_at IS NULL AND accepted_at IS NULL`,
+	} {
+		if _, err := tx.Exec(ctx, query, id, deletedAt); err != nil {
+			return fmt.Errorf("end access to deleted organization: %w", err)
+		}
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("commit delete organization tx: %w", err)
 	}
 	return nil
 }

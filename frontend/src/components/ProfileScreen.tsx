@@ -9,7 +9,7 @@ import { useState, useEffect } from 'react';
 import { ArrowLeft } from 'lucide-react';
 import { useAuthStore } from '@/stores';
 import { usersApi } from '@/lib/api/users';
-import { authApi } from '@/lib/api/auth';
+import { changePassword } from '@/lib/auth/changePassword';
 import { getApiErrorMessage } from '@/lib/api/errorMessage';
 import toast from 'react-hot-toast';
 
@@ -98,7 +98,7 @@ export default function ProfileScreen() {
     setPasswordError(null);
     setIsChangingPassword(true);
     try {
-      await authApi.changePassword(currentPassword, newPassword);
+      await changePassword(currentPassword, newPassword);
       setCurrentPassword('');
       setNewPassword('');
       setConfirmPassword('');

@@ -57,7 +57,7 @@ func TestGenerateAccessTokenWithExpiry(t *testing.T) {
 func TestValidateAccessTokenRejectsSessionToken(t *testing.T) {
 	t.Setenv("JWT_SECRET", "test-secret-abc123")
 
-	sessionToken, err := Generate(1, "user@example.com", intPtr(42))
+	sessionToken, err := Generate(1, "user@example.com", intPtr(42), time.Time{})
 	require.NoError(t, err)
 
 	_, err = ValidateAccessToken(sessionToken)

@@ -11,6 +11,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/go-playground/validator/v10"
 	"github.com/trakrf/platform/backend/internal/middleware"
+	"github.com/trakrf/platform/backend/internal/models"
 	modelerrors "github.com/trakrf/platform/backend/internal/models/errors"
 	"github.com/trakrf/platform/backend/internal/models/notificationrecipient"
 	"github.com/trakrf/platform/backend/internal/notification/phone"
@@ -72,15 +73,20 @@ type dataResponse[T any] struct {
 // Subscriptions have no DELETE: they are switched off with PATCH is_active
 // false, so the record of who was subscribed is kept.
 func (h *Handler) RegisterRoutes(r chi.Router, paidGate func(http.Handler) http.Handler) {
+	// A recipient keeps getting alerts after the token that added it expires, and
+	// a deleted one stops, so neither an old session nor a removed member may do
+	// either.
+	fresh := middleware.RequireFreshSession(h.storage)
+	member := middleware.RequireCurrentOrgRole(h.storage, models.RoleViewer)
 	r.Get("/api/v1/notification-recipients", h.ListRecipients)
-	r.With(paidGate).Post("/api/v1/notification-recipients", h.CreateRecipient)
+	r.With(fresh, member, paidGate).Post("/api/v1/notification-recipients", h.CreateRecipient)
 	r.Get("/api/v1/notification-recipients/{recipient_id}", h.GetRecipient)
-	r.With(paidGate).Patch("/api/v1/notification-recipients/{recipient_id}", h.UpdateRecipient)
-	r.With(paidGate).Delete("/api/v1/notification-recipients/{recipient_id}", h.DeleteRecipient)
+	r.With(fresh, member, paidGate).Patch("/api/v1/notification-recipients/{recipient_id}", h.UpdateRecipient)
+	r.With(fresh, member, paidGate).Delete("/api/v1/notification-recipients/{recipient_id}", h.DeleteRecipient)
 
 	r.Get("/api/v1/assets/{asset_id}/notification-subscriptions", h.ListSubscriptions)
-	r.With(paidGate).Post("/api/v1/assets/{asset_id}/notification-subscriptions", h.CreateSubscription)
-	r.With(paidGate).Patch("/api/v1/assets/{asset_id}/notification-subscriptions/{subscription_id}", h.UpdateSubscription)
+	r.With(fresh, member, paidGate).Post("/api/v1/assets/{asset_id}/notification-subscriptions", h.CreateSubscription)
+	r.With(fresh, member, paidGate).Patch("/api/v1/assets/{asset_id}/notification-subscriptions/{subscription_id}", h.UpdateSubscription)
 
 	r.Get("/api/v1/notification-alerts", h.ListAlerts)
 }

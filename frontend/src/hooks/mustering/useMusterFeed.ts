@@ -14,7 +14,7 @@
 import { useEffect } from 'react';
 import { openMusterStream } from '@/stores/musterStore';
 import { useMusterStore } from '@/stores';
-import { API_BASE_URL } from '@/lib/api/client';
+import { API_BASE_URL, refreshSession } from '@/lib/api/client';
 import { useAuthStore } from '@/stores/authStore';
 import { useOrgStore } from '@/stores/orgStore';
 
@@ -30,7 +30,7 @@ export function useMusterFeed(): void {
       getToken: () => useAuthStore.getState().token,
       onUnauthorized: async () => {
         try {
-          return await useAuthStore.getState().refresh();
+          return await refreshSession();
         } catch {
           return false;
         }

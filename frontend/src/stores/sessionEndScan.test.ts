@@ -3,6 +3,7 @@ import { useAuthStore } from './authStore';
 import { useTagStore } from './tagStore';
 import { lookupApi } from '@/lib/api/lookup';
 import { authApi } from '@/lib/api/auth';
+import { SESSION_CHANGED } from '@/lib/auth/tokenOrg';
 
 // Factories, not automocks: an automock loads the real module first, and the
 // API modules pull in the axios client, which imports the auth store back.
@@ -61,13 +62,14 @@ describe('the scan list when the session ends', () => {
   };
 
   it('does not take names from a lookup that answers after the session ended', async () => {
-    let answer: (v: unknown) => void = () => {};
-    vi.mocked(lookupApi.byTags).mockImplementation(() => new Promise((r) => (answer = r)) as any);
+    let refuse: (e: unknown) => void = () => {};
+    vi.mocked(lookupApi.byTags).mockImplementation(() => new Promise((_, reject) => (refuse = reject)) as any);
 
     logIn();
     await vi.waitFor(() => expect(lookupApi.byTags).toHaveBeenCalled());
     await useAuthStore.getState().logout();
-    answer(pumpA);
+    // What the API client makes of an answer for a session that has ended.
+    refuse(new Error(SESSION_CHANGED));
     await lookupDone();
 
     const [tag] = useTagStore.getState().tags;

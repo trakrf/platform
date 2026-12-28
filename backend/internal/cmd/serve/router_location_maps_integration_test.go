@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -34,7 +35,7 @@ func TestLocationMaps_ThroughTheRealRouter(t *testing.T) {
 			INSERT INTO trakrf.users (email, name, password_hash) VALUES ($1, $1, 'hash') RETURNING id`, email).Scan(&uid))
 		_, err := db.AdminPool.Exec(ctx, `INSERT INTO trakrf.org_users (org_id, user_id, role) VALUES ($1, $2, $3)`, orgID, uid, role)
 		require.NoError(t, err)
-		tok, err := jwt.Generate(uid, email, &orgID)
+		tok, err := jwt.Generate(uid, email, &orgID, time.Time{})
 		require.NoError(t, err)
 		return tok
 	}

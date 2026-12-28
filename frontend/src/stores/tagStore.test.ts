@@ -3,6 +3,7 @@ import { useTagStore } from './tagStore';
 import { useAuthStore } from './authStore';
 import { useLocationStore } from './locations/locationStore';
 import { lookupApi } from '@/lib/api/lookup';
+import { SESSION_CHANGED } from '@/lib/auth/tokenOrg';
 import { ensureOrgContext } from '@/lib/auth/orgContext';
 import { LOCATE_TEST_TAG, PRIMARY_TEST_TAG, EPC_FORMATS } from '@test-utils/constants';
 import type { Location } from '@/types/locations';
@@ -265,6 +266,30 @@ describe('TagStore - failed lookups do not self-retry (TRA-1093)', () => {
 
     expect(lookupApi.byTags).toHaveBeenCalledTimes(2);
     expect(useTagStore.getState()._lookupQueue.size).toBe(0);
+  });
+});
+
+describe('TagStore - a lookup cut off by a change of account or organization', () => {
+  it('looks up what is on the list now, and not what is gone', async () => {
+    useAuthStore.setState({ isAuthenticated: true });
+    vi.mocked(ensureOrgContext).mockResolvedValue(42);
+    useTagStore.setState({ tags: [], _lookupQueue: new Set(['OLD']), _isLookupInProgress: false });
+    let refuse!: (err: Error) => void;
+    vi.mocked(lookupApi.byTags)
+      .mockReset()
+      .mockImplementationOnce(() => new Promise((_, reject) => (refuse = reject)))
+      .mockResolvedValue({ data: { data: {} } } as never);
+
+    const flush = useTagStore.getState()._flushLookupQueue();
+    await vi.waitFor(() => expect(lookupApi.byTags).toHaveBeenCalledTimes(1));
+    useTagStore.getState().addTag({ epc: 'NEW' });
+    refuse(new Error(SESSION_CHANGED));
+    await flush;
+
+    await vi.waitFor(() => expect(lookupApi.byTags).toHaveBeenCalledTimes(2), 300);
+    expect(lookupApi.byTags).toHaveBeenLastCalledWith({ type: 'rfid', values: ['NEW'] });
+    expect(useTagStore.getState()._lookupQueue.size).toBe(0);
+    clearTimeout(useTagStore.getState()._lookupTimer!);
   });
 });
 

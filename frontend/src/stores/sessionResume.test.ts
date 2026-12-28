@@ -4,6 +4,7 @@ import { useAuthStore } from './authStore';
 import { useTagStore } from './tagStore';
 import { authApi } from '@/lib/api/auth';
 import { orgsApi } from '@/lib/api/orgs';
+import { invalidateAllOrgScopedData } from '@/lib/cache/orgScopedCache';
 
 // Factories, not automocks: an automock loads the real module first, and the
 // API modules pull in the axios client, which imports the auth store back.
@@ -110,17 +111,6 @@ describe('two tabs sharing one stored session', () => {
   const anotherTabRotated = (access: string, refresh: string) =>
     localStorage.setItem('auth-storage', JSON.stringify({ state: { token: access, refreshToken: refresh, user }, version: 0 }));
 
-  it('uses the pair another tab already got, instead of sending the used refresh token again', async () => {
-    useAuthStore.setState({ token: 'old-access', refreshToken: 'R1', user, isAuthenticated: true });
-    anotherTabRotated('tab2-access', 'R2');
-
-    expect(await useAuthStore.getState().refresh()).toBe(true);
-
-    expect(authApi.refresh).not.toHaveBeenCalled();
-    expect(useAuthStore.getState().token).toBe('tab2-access');
-    expect(useAuthStore.getState().refreshToken).toBe('R2');
-  });
-
   it('on a page load, resumes with the pair another tab got while this one waited for the lock', async () => {
     // The other tab holds the lock: this one's turn comes after it has stored its pair.
     const request = vi.fn((_name: string, _options: unknown, run: () => Promise<unknown>) => new Promise((r) => setTimeout(r, 0)).then(run));
@@ -134,39 +124,6 @@ describe('two tabs sharing one stored session', () => {
     expect(authApi.refresh).not.toHaveBeenCalled();
     expect(useAuthStore.getState().isAuthenticated).toBe(true);
     expect(useAuthStore.getState().refreshToken).toBe('R2');
-  });
-
-  it('never takes an older pair a tab with a stale copy wrote back: exchanges its own', async () => {
-    useAuthStore.setState({ token: 'new-access', refreshToken: 'R2', user, isAuthenticated: true });
-    anotherTabRotated('old-access', 'R1');
-    vi.mocked(authApi.refresh).mockResolvedValue(pair('newer-access', 'R3'));
-
-    expect(await useAuthStore.getState().refresh()).toBe(true);
-
-    expect(authApi.refresh).toHaveBeenCalledWith('R2');
-    expect(useAuthStore.getState().refreshToken).toBe('R3');
-  });
-
-  it("never takes another user's pair: exchanges its own refresh token", async () => {
-    useAuthStore.setState({ token: 'old-access', refreshToken: 'R1', user, isAuthenticated: true });
-    localStorage.setItem('auth-storage', JSON.stringify({ state: { token: 'b-access', refreshToken: 'B1', user: userB }, version: 0 }));
-    vi.mocked(authApi.refresh).mockResolvedValue(pair('new-access', 'R2'));
-
-    expect(await useAuthStore.getState().refresh()).toBe(true);
-
-    expect(authApi.refresh).toHaveBeenCalledWith('R1');
-    expect(useAuthStore.getState().token).toBe('new-access');
-  });
-
-  it("never takes a pair for another org: exchanges its own, which an org switch leaves valid", async () => {
-    useAuthStore.setState({ token: 'org-a-access', refreshToken: 'R1', user, isAuthenticated: true });
-    anotherTabRotated('org-b-access', 'B1');
-    vi.mocked(authApi.refresh).mockResolvedValue(pair('org-a-access-2', 'R2'));
-
-    expect(await useAuthStore.getState().refresh()).toBe(true);
-
-    expect(authApi.refresh).toHaveBeenCalledWith('R1');
-    expect(useAuthStore.getState().token).toBe('org-a-access-2');
   });
 
   it('when the lock cannot be had, keeps the session and stops waiting', async () => {
@@ -206,48 +163,37 @@ describe('two tabs sharing one stored session', () => {
     useAuthStore.getState().initialize();
     await vi.waitFor(() => expect(useAuthStore.getState().isResumingSession).toBe(false));
 
-    expect(authApi.refresh).not.toHaveBeenCalledWith('R1');
+    // It uses the other tab's pair, which still works: no refresh at all.
+    expect(authApi.refresh).not.toHaveBeenCalled();
+    expect(useAuthStore.getState().token).toBe('tab2-access');
     expect(useAuthStore.getState().isAuthenticated).toBe(true);
   });
 
-  it.each([
-    ['an older pair a tab with a stale copy wrote back', 'old-access'],
-    ["another org's pair", 'org-b-access'],
-  ])('on a page load, does not take %s', async (_case, storedAccess) => {
+  it("on a page load just after another tab switched org, resumes instead of showing the new org's token as is", async () => {
     useAuthStore.setState({ token: 'expired-access', refreshToken: 'R1', user, isAuthenticated: false });
-    vi.mocked(jwtDecode).mockImplementation(((t: string) => ({
-      exp: Math.floor(Date.now() / 1000) + (t === 'old-access' ? -120 : t === 'expired-access' ? -60 : 900),
-      current_org_id: t.startsWith('org-b') ? 8 : 7,
-    })) as typeof jwtDecode);
-    anotherTabRotated(storedAccess, 'R0');
-    vi.mocked(authApi.refresh).mockResolvedValue(pair('new-access', 'R2'));
+    anotherTabRotated('org-b-access', 'R2');
+    vi.mocked(authApi.refresh).mockResolvedValue(pair('org-b-access-2', 'R3'));
 
     useAuthStore.getState().initialize();
-    await vi.waitFor(() => expect(useAuthStore.getState().isResumingSession).toBe(false));
-
-    expect(authApi.refresh).toHaveBeenCalledWith('R1');
-    expect(authApi.refresh).not.toHaveBeenCalledWith('R0');
-  });
-
-  it('after taking a newer refresh token on a page load, does not take an older one written while it waits for the lock', async () => {
-    let grant: () => void = () => {};
-    const request = vi.fn((_name: string, _options: unknown, run: () => Promise<unknown>) => new Promise<void>((r) => (grant = r)).then(run));
-    Object.defineProperty(navigator, 'locks', { value: { request }, configurable: true });
-    const now = Math.floor(Date.now() / 1000);
-    const exps: Record<string, number> = { 'expired-access': now - 60, 'stale-access': now + 300, 'tab2-access': now + 900 };
-    vi.mocked(jwtDecode).mockImplementation(((t: string) => ({ exp: exps[t] ?? now + 900, current_org_id: 7 })) as typeof jwtDecode);
-    useAuthStore.setState({ token: 'expired-access', refreshToken: 'R0', user, isAuthenticated: false });
-    anotherTabRotated('tab2-access', 'R2');
-    vi.mocked(authApi.refresh).mockResolvedValue(pair('new-access', 'R3'));
-
-    useAuthStore.getState().initialize();
-    // A tab with an old copy writes it back while this one waits for the lock.
-    anotherTabRotated('stale-access', 'R1');
-    grant();
+    expect(useAuthStore.getState().isResumingSession).toBe(true);
     await vi.waitFor(() => expect(useAuthStore.getState().isResumingSession).toBe(false));
 
     expect(authApi.refresh).toHaveBeenCalledWith('R2');
-    expect(useAuthStore.getState().refreshToken).toBe('R3');
+    expect(authApi.refresh).not.toHaveBeenCalledWith('R1');
+    // The old org's data goes, in this tab only.
+    expect(invalidateAllOrgScopedData).toHaveBeenCalledWith(expect.anything(), 'org-switch', true);
+  });
+
+  it('on a page load with no access token stored, keeps the session another tab got meanwhile', async () => {
+    useAuthStore.setState({ token: null, refreshToken: 'R1', user, isAuthenticated: false });
+    anotherTabRotated('tab2-access', 'R2');
+
+    useAuthStore.getState().initialize();
+    await new Promise((r) => setTimeout(r, 0));
+
+    expect(authApi.refresh).not.toHaveBeenCalled();
+    expect(useAuthStore.getState().token).toBe('tab2-access');
+    expect(useAuthStore.getState().isAuthenticated).toBe(true);
   });
 
   describe('on a page load while another tab is still resuming, with no access token stored', () => {
@@ -270,35 +216,6 @@ describe('two tabs sharing one stored session', () => {
       expect(useAuthStore.getState().isAuthenticated).toBe(true);
     });
 
-    it('does not take a stored pair whose access token has expired: exchanges its own', async () => {
-      useAuthStore.getState().initialize();
-      anotherTabRotated('old-access', 'R0');
-      grant();
-      await vi.waitFor(() => expect(useAuthStore.getState().isResumingSession).toBe(false));
-
-      expect(authApi.refresh).toHaveBeenCalledWith('R1');
-    });
-  });
-
-  it("a signed-in tab whose access token cannot be read never takes another org's pair", async () => {
-    // A page load with no access token stored leaves no claims from the resume.
-    useAuthStore.setState({ token: null, refreshToken: 'R0', user, isAuthenticated: false });
-    vi.mocked(authApi.refresh).mockResolvedValue(pair('new-access', 'R1'));
-    useAuthStore.getState().initialize();
-    await vi.waitFor(() => expect(useAuthStore.getState().isResumingSession).toBe(false));
-    const readable = vi.mocked(jwtDecode).getMockImplementation()!;
-    vi.mocked(jwtDecode).mockImplementation(((t: string) => {
-      if (t === 'unreadable') throw new Error('bad token');
-      return readable(t);
-    }) as typeof jwtDecode);
-    useAuthStore.setState({ token: 'unreadable', refreshToken: 'R1', isAuthenticated: true });
-    anotherTabRotated('org-b-access', 'R9');
-    vi.mocked(authApi.refresh).mockResolvedValue(pair('next-access', 'R2'));
-
-    await useAuthStore.getState().refresh();
-
-    expect(authApi.refresh).toHaveBeenLastCalledWith('R1');
-    expect(useAuthStore.getState().refreshToken).toBe('R2');
   });
 
   it('exchanges the refresh token under a lock the tabs share', async () => {

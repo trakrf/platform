@@ -1,4 +1,5 @@
 import { apiClient } from './client';
+import { TOKEN_TIMEOUT } from '@/lib/auth/tokenQueue';
 
 export interface SignupRequest {
   email: string;
@@ -49,6 +50,10 @@ export interface RefreshResponse {
   expires_in: number;
 }
 
+export interface ChangePasswordResponse extends RefreshResponse {
+  message: string;
+}
+
 export interface MessageResponse {
   message: string;
 }
@@ -83,23 +88,24 @@ export const authApi = {
     apiClient.post<MessageResponse>('/auth/reset-password', { token, password }),
 
   // Authenticated rotation (TRA-1130): re-proves the current password, unlike
-  // the token-based reset above.
+  // the token-based reset above. It signs out every session, so callers must
+  // store the returned token pair to stay signed in.
   changePassword: (currentPassword: string, newPassword: string) =>
-    apiClient.put<MessageResponse>('/auth/password', {
+    apiClient.put<ChangePasswordResponse>('/auth/password', {
       current_password: currentPassword,
       new_password: newPassword,
-    }),
+    }, TOKEN_TIMEOUT),
 
   getInvitationInfo: (token: string) =>
     apiClient.get<InvitationInfoResponse>(
       `/auth/invitation-info?token=${encodeURIComponent(token)}`
     ),
 
+  // Longer than TOKEN_TIMEOUT: the server may already have spent the token, so
+  // giving up on a slow answer loses the session.
   refresh: (refreshToken: string) =>
-    // Bounded: the startup check waits on it, and an answer that never comes
-    // counts as no answer (the refresh token is kept for the next try).
-    apiClient.post<RefreshResponse>('/auth/refresh', { refresh_token: refreshToken }, { timeout: 15000 }),
+    apiClient.post<RefreshResponse>('/auth/refresh', { refresh_token: refreshToken }, { timeout: 60000 }),
 
   logout: (refreshToken: string) =>
-    apiClient.post<MessageResponse>('/auth/logout', { refresh_token: refreshToken }),
+    apiClient.post<MessageResponse>('/auth/logout', { refresh_token: refreshToken }, TOKEN_TIMEOUT),
 };
