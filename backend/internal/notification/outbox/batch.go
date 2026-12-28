@@ -105,6 +105,9 @@ func toDelivery(cmd Command) notificationdelivery.NotificationDelivery {
 	if cmd.AssetID != 0 {
 		d.AssetID = &cmd.AssetID
 	}
+	if cmd.UserID != 0 {
+		d.UserID = &cmd.UserID
+	}
 	return d
 }
 
