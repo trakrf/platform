@@ -1,5 +1,6 @@
 // Package notificationrecipients serves org-scoped notification contacts, the
-// asset subscriptions that link them, and the history of alerts sent to them.
+// asset subscriptions that link them, the history of alerts sent to them, and
+// each member's own in-app alerts.
 // Session-authenticated management endpoints, not part of the public API.
 package notificationrecipients
 
@@ -87,6 +88,12 @@ func (h *Handler) RegisterRoutes(r chi.Router, paidGate func(http.Handler) http.
 	r.Get("/api/v1/assets/{asset_id}/notification-subscriptions", h.ListSubscriptions)
 	r.With(fresh, member, paidGate).Post("/api/v1/assets/{asset_id}/notification-subscriptions", h.CreateSubscription)
 	r.With(fresh, member, paidGate).Patch("/api/v1/assets/{asset_id}/notification-subscriptions/{subscription_id}", h.UpdateSubscription)
+
+	// The member's own in-app alerts. Read state is not a paid mutation and
+	// outlasts no token, so neither paidGate nor a fresh session applies.
+	r.With(member).Get("/api/v1/notification-inbox", h.ListInbox)
+	r.With(member).Post("/api/v1/notification-inbox/view-all", h.ViewAllInbox)
+	r.With(member).Post("/api/v1/notification-inbox/{id}/view", h.ViewInboxItem)
 
 	r.Get("/api/v1/notification-alerts", h.ListAlerts)
 }
