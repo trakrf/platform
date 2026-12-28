@@ -8,8 +8,10 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/rs/zerolog"
 
+	"github.com/trakrf/platform/backend/internal/models/notificationdelivery"
 	"github.com/trakrf/platform/backend/internal/notification/dispatch"
 	"github.com/trakrf/platform/backend/internal/notification/email"
+	"github.com/trakrf/platform/backend/internal/notification/inapp"
 	"github.com/trakrf/platform/backend/internal/notification/outbox"
 	"github.com/trakrf/platform/backend/internal/notification/routing"
 	"github.com/trakrf/platform/backend/internal/notification/sms"
@@ -33,8 +35,9 @@ type notificationDeliveryDeps struct {
 
 // newNotificationDelivery builds the inserter, routing metrics, one set of
 // outbox metrics (shared by the planner and the runtime, since a second
-// registration on the same registry fails), the planner, the dispatch adapter
-// and the runtime with the trigger worker registered. It starts nothing. The
+// registration on the same registry fails), the planner, the channel adapters
+// (dispatch for email and SMS, inapp for in-app) and the runtime with the
+// trigger worker registered. It starts nothing. The
 // returned inserter is the insert-only client, for queueing triggers from
 // detection.
 func newNotificationDelivery(d notificationDeliveryDeps) (*outbox.Runtime, outbox.JobInserter, error) {
@@ -81,7 +84,12 @@ func newNotificationDelivery(d notificationDeliveryDeps) (*outbox.Runtime, outbo
 	if err != nil {
 		return nil, nil, err
 	}
-	runtime, err := outbox.NewRuntime(d.Pool, adapter, d.Store, outboxMetrics, routing.RegisterTriggerWorker(planner))
+	adapters := outbox.ByChannel{
+		notificationdelivery.ChannelEmail: adapter,
+		notificationdelivery.ChannelSMS:   adapter,
+		notificationdelivery.ChannelInApp: inapp.New(d.Log),
+	}
+	runtime, err := outbox.NewRuntime(d.Pool, adapters, d.Store, outboxMetrics, routing.RegisterTriggerWorker(planner))
 	if err != nil {
 		return nil, nil, err
 	}
