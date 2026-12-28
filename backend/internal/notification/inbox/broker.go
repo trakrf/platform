@@ -12,6 +12,15 @@ import (
 const (
 	EventCreated = "notification.created"
 	EventViewed  = "notification.viewed"
+
+	// EventEvicted is the last frame of a stream closed because the member
+	// opened more than maxStreamsPerMember streams and this was the oldest.
+	// Client contract: on stream.evicted, do not reconnect automatically;
+	// fall back to the 15 s poll and reconnect only when the tab becomes
+	// visible again (visibilitychange). Reconnecting at once would evict the
+	// next-oldest stream, and a member with that many live tabs would churn
+	// forever. On any other close, reconnect with backoff.
+	EventEvicted = "stream.evicted"
 )
 
 // clientBuffer is how many events one stream may fall behind before it is
@@ -36,9 +45,59 @@ type Event struct {
 
 type key struct{ orgID, userID int }
 
+// CloseReason says why a subscription's channel closed.
+type CloseReason string
+
+const (
+	// CloseNone: the channel is still open.
+	CloseNone CloseReason = ""
+	// CloseCancelled: the subscriber cancelled it.
+	CloseCancelled CloseReason = "cancelled"
+	// CloseOverflow: the subscriber fell clientBuffer events behind.
+	CloseOverflow CloseReason = "overflow"
+	// CloseEvicted: the member opened one stream more than
+	// maxStreamsPerMember and this was their oldest.
+	CloseEvicted CloseReason = "evicted"
+	// CloseShutdown: the broker closed.
+	CloseShutdown CloseReason = "shutdown"
+)
+
 type subscriber struct {
-	ch  chan Event
-	seq uint64 // subscription order, to find a member's oldest stream
+	ch     chan Event
+	seq    uint64      // subscription order, to find a member's oldest stream
+	reason CloseReason // set under the broker lock, before ch is closed
+}
+
+// Subscription is one open stream. C closes if the stream falls behind, if it
+// is the member's oldest when a stream past maxStreamsPerMember opens, or when
+// the broker closes; Reason then says which.
+type Subscription struct {
+	C <-chan Event
+
+	b    *Broker
+	k    key
+	s    *subscriber
+	once sync.Once
+}
+
+// Reason is why C closed, or CloseNone while it is open.
+func (sub *Subscription) Reason() CloseReason {
+	sub.b.mu.Lock()
+	defer sub.b.mu.Unlock()
+	return sub.s.reason
+}
+
+// Cancel ends the subscription. Idempotent, and safe after C has closed.
+func (sub *Subscription) Cancel() {
+	sub.once.Do(func() {
+		sub.b.mu.Lock()
+		defer sub.b.mu.Unlock()
+		// Whoever removes the subscriber closes its channel. If Publish, a
+		// newer Subscribe or Close already removed it, they closed it.
+		if sub.b.remove(sub.k, sub.s) {
+			end(sub.s, CloseCancelled)
+		}
+	})
 }
 
 // Broker fans events out to the open streams of one member in one org.
@@ -54,17 +113,14 @@ func NewBroker() *Broker {
 	return &Broker{subs: make(map[key]map[*subscriber]struct{})}
 }
 
-// Subscribe registers one stream, or refuses it with ErrClosed. The channel
-// is closed if the stream falls behind, if it is the member's oldest when a
-// stream past maxStreamsPerMember opens, or when the broker closes; cancel is
-// idempotent and safe after that.
-func (b *Broker) Subscribe(orgID, userID int) (<-chan Event, func(), error) {
+// Subscribe registers one stream, or refuses it with ErrClosed.
+func (b *Broker) Subscribe(orgID, userID int) (*Subscription, error) {
 	k := key{orgID: orgID, userID: userID}
 
 	b.mu.Lock()
+	defer b.mu.Unlock()
 	if b.closed {
-		b.mu.Unlock()
-		return nil, nil, ErrClosed
+		return nil, ErrClosed
 	}
 	set, ok := b.subs[k]
 	if !ok {
@@ -78,28 +134,14 @@ func (b *Broker) Subscribe(orgID, userID int) (<-chan Event, func(), error) {
 				oldest = o
 			}
 		}
-		// Remove, then close: the oldest stream's own cancel stays a no-op.
+		// Remove, then close: the oldest stream's own Cancel stays a no-op.
 		delete(set, oldest)
-		close(oldest.ch)
+		end(oldest, CloseEvicted)
 	}
 	b.nextSeq++
 	s := &subscriber{ch: make(chan Event, clientBuffer), seq: b.nextSeq}
 	set[s] = struct{}{}
-	b.mu.Unlock()
-
-	var once sync.Once
-	cancel := func() {
-		once.Do(func() {
-			b.mu.Lock()
-			defer b.mu.Unlock()
-			// Whoever removes the subscriber closes its channel. If Publish,
-			// a newer Subscribe or Close already removed it, they closed it.
-			if b.remove(k, s) {
-				close(s.ch)
-			}
-		})
-	}
-	return s.ch, cancel, nil
+	return &Subscription{C: s.ch, b: b, k: k, s: s}, nil
 }
 
 // Publish never blocks. A subscriber whose buffer is full is removed and its
@@ -108,7 +150,7 @@ func (b *Broker) Publish(orgID, userID int, ev Event) {
 	k := key{orgID: orgID, userID: userID}
 
 	// The lock is held across the sends so removal and close cannot race a
-	// concurrent cancel. Sends never block, so holding it stays cheap.
+	// concurrent Cancel. Sends never block, so holding it stays cheap.
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	for s := range b.subs[k] {
@@ -116,7 +158,7 @@ func (b *Broker) Publish(orgID, userID int, ev Event) {
 		case s.ch <- ev:
 		default:
 			b.remove(k, s)
-			close(s.ch)
+			end(s, CloseOverflow)
 		}
 	}
 }
@@ -130,10 +172,17 @@ func (b *Broker) Close() {
 	b.closed = true
 	for k, set := range b.subs {
 		for s := range set {
-			close(s.ch)
+			end(s, CloseShutdown)
 		}
 		delete(b.subs, k)
 	}
+}
+
+// end records why s closes, then closes it. Callers hold b.mu and have just
+// removed s from the registry, so it runs once per subscriber.
+func end(s *subscriber, reason CloseReason) {
+	s.reason = reason
+	close(s.ch)
 }
 
 // remove deletes s from the registry and drops an emptied member entry. It
