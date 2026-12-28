@@ -2,19 +2,25 @@
  * Tag Store - Manages RFID tag data and inventory state
  */
 import { create } from 'zustand';
-import { persist } from 'zustand/middleware';
+import { createJSONStorage, persist } from 'zustand/middleware';
 import type { ReconciliationItem } from '@/utils/reconciliationUtils';
 import { normalizeEpc, removeLeadingZeros, getMatchingKey } from '@/utils/reconciliationUtils';
 import { useSettingsStore } from './settingsStore';
 import { useAuthStore } from './authStore';
 import { useOrgStore } from './orgStore';
+import { combineScans } from './combineScans';
 import { createStoreWithTracking } from './createStore';
 import { lookupApi } from '@/lib/api/lookup';
 import { ensureOrgContext } from '@/lib/auth/orgContext';
+import { isSessionChange, orgIdOf } from '@/lib/auth/tokenOrg';
+import { isThisTabOnly, tabStorage } from '@/lib/auth/sharedStorage';
 
 // Module-level canary: track which org enrichment data belongs to
 // Used to detect if central invalidation was bypassed (fail loudly)
 let lastEnrichmentOrgId: number | null = null;
+
+const SCAN_STORAGE_KEY = 'tag-storage';
+let savedScan: string | null = null; // the scan in storage, as this tab last read or wrote it
 
 // Tag classification type
 export type TagType = 'asset' | 'location' | 'unknown';
@@ -64,6 +70,7 @@ export interface TagInfo {
 interface TagState {
   // Inventory state
   tags: TagInfo[];
+  clearedAt: number;  // When the list was last cleared here, in ms
   selectedTag: TagInfo | null;
   displayFormat: 'hex' | 'decimal';
 
@@ -124,6 +131,7 @@ export const useTagStore = create<TagState>()(
     createStoreWithTracking((set, get) => ({
   // Initial state
   tags: [],
+  clearedAt: 0,
   selectedTag: null,
   displayFormat: 'decimal', // Default to decimal format
 
@@ -170,7 +178,13 @@ export const useTagStore = create<TagState>()(
       currentPage: validCurrentPage
     });
   },
-  clearTags: () => set({ tags: [], totalPages: 1, currentPage: 1 }),
+  clearTags: () => set((state) => ({
+    tags: [],
+    // Not when following another tab, which may have scanned more since it cleared.
+    clearedAt: isThisTabOnly() ? state.clearedAt : Date.now(),
+    totalPages: 1,
+    currentPage: 1,
+  })),
 
   /**
    * Drop everything the current org resolved these tags to, and keep the scan.
@@ -541,6 +555,12 @@ export const useTagStore = create<TagState>()(
         lastEnrichmentOrgId = currentOrgId;
       }
     } catch (error) {
+      if (isSessionChange(error)) {
+        // Ask again under the new session, for what is still on the list.
+        const listed = new Set(get().tags.map(tag => tag.epc));
+        epcs.filter(epc => listed.has(epc)).forEach(epc => get()._lookupQueue.add(epc));
+        return; // `finally` sends the queue
+      }
       console.error('[TagStore] _flushLookupQueue: API error', error);
       // On error, re-queue the EPCs for retry on next batch — the next scan,
       // the next login, or the next explicit refreshAssetEnrichment().
@@ -569,9 +589,18 @@ export const useTagStore = create<TagState>()(
 
   }), 'TagStore'),
   {
-    name: 'tag-storage',
+    name: SCAN_STORAGE_KEY,
+    storage: createJSONStorage(() => tabStorage((value) => (savedScan = value))),
+    merge: (saved, current) => {
+      const state = { ...current, clearedAt: 0, ...(saved as Partial<TagState> | undefined) };
+      state.tags = combineScans(current, state, useSettingsStore.getState().showLeadingZeros);
+      state.clearedAt = Math.max(state.clearedAt, current.clearedAt);
+      const totalPages = Math.max(1, Math.ceil(state.tags.length / state.pageSize));
+      return { ...state, totalPages, currentPage: Math.min(state.currentPage, totalPages) };
+    },
     partialize: (state: TagState) => ({
       tags: state.tags,
+      clearedAt: state.clearedAt,
       currentPage: state.currentPage,
       sortColumn: state.sortColumn,
       sortDirection: state.sortDirection
@@ -582,6 +611,25 @@ export const useTagStore = create<TagState>()(
 
 // Re-enrich tags when user logs in (for tags scanned while anonymous)
 useAuthStore.subscribe((state, prevState) => {
+  // Another tab switched user or org. Drop the list before the page remounts: its first
+  // change, such as going to page 1, would save the old org's tags over the new scan.
+  const hadOrg = prevState.isAuthenticated && !!prevState.token && !!orgIdOf(prevState.token);
+  if (state.takeovers !== prevState.takeovers && state.token && hadOrg) useTagStore.getState().clearTags();
+
+  if (state.isAuthenticated !== prevState.isAuthenticated) {
+    // Add the scan another tab saved since, or this tab's copy would replace it.
+    // `persist` is missing when the browser blocks storage.
+    const savedElsewhere = !!useTagStore.persist && localStorage.getItem(SCAN_STORAGE_KEY) !== savedScan;
+    if (savedElsewhere) void useTagStore.persist.rehydrate();
+
+    // On a login only for another tab's scan, so that all of it is looked up here
+    // too: a page reload also counts as a login, and must keep what it has. Shares
+    // the store action with the org-scoped invalidation rather than repeating the
+    // field list. Two hand-rolled copies of "strip the org-scoped fields" is how one
+    // of them silently stops matching TagInfo (TRA-1191).
+    if (savedElsewhere || !state.isAuthenticated) useTagStore.getState().clearEnrichment();
+  }
+
   // Only react to login (false -> true transition)
   if (state.isAuthenticated && !prevState.isAuthenticated) {
     // User just logged in - re-enrich any unenriched tags from localStorage
@@ -593,15 +641,6 @@ useAuthStore.subscribe((state, prevState) => {
       unenriched: tagState.tags.filter(t => t.assetId === undefined && t.locationId === undefined).length,
     });
     tagState.refreshAssetEnrichment();
-  }
-
-  // Clear enrichment data when user logs out (true -> false transition)
-  if (!state.isAuthenticated && prevState.isAuthenticated) {
-    console.log('[TagStore] Auth subscription: logout detected, clearing enrichment');
-    // Shares the store action with the org-scoped invalidation rather than
-    // repeating the field list. Two hand-rolled copies of "strip the org-scoped
-    // fields" is how one of them silently stops matching TagInfo (TRA-1191).
-    useTagStore.getState().clearEnrichment();
   }
 });
 
