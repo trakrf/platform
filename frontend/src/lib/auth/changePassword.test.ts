@@ -45,6 +45,7 @@ describe('changePassword', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     localStorage.clear();
+    useAuthStore.persist.clearStorage();
     window.location.hash = '#profile';
     useAuthStore.setState({ token: OLD, refreshToken: 'old-refresh', isAuthenticated: true, user: null, profile: null });
   });
@@ -149,6 +150,29 @@ describe('changePassword', () => {
     await changePassword('old', 'new');
     expect(useAuthStore.getState().profile).toEqual(profile);
     expect(invalidateAllOrgScopedData).toHaveBeenCalled();
+  });
+
+  it('keeps the profile of a user who has no org left', async () => {
+    const profile = { id: 7, current_org: null };
+    fakeServer({
+      'PUT /auth/password': () => pair(jwt(0, 'no org'), 'new-refresh'),
+      'GET /users/me': () => ({ status: 200, data: { data: profile } }),
+    });
+
+    await changePassword('old', 'new');
+    expect(useAuthStore.getState().profile).toEqual(profile);
+  });
+
+  it('loads the new org again when the first try fails', async () => {
+    const profile = { id: 7, current_org: { id: 2 } };
+    let tries = 0;
+    fakeServer({
+      'PUT /auth/password': () => pair(jwt(2, 'moved'), 'new-refresh'),
+      'GET /users/me': () => (++tries === 1 ? { status: 500 } : { status: 200, data: { data: profile } }),
+    });
+
+    await changePassword('old', 'new');
+    await vi.waitFor(() => expect(useAuthStore.getState().profile).toEqual(profile));
   });
 
   it('does not bring the session back after a logout', async () => {
@@ -322,7 +346,7 @@ describe('changePassword', () => {
       'GET /assets': (c) => ({ status: c.headers.Authorization === `Bearer ${REFRESHED}` ? 200 : 401 }),
       'POST /auth/refresh': () => pair(REFRESHED, 'refreshed'),
     });
-    localStorage.clear(); // another tab dropped the expired token
+    useAuthStore.setState({ token: null }); // it had run out when the page loaded
 
     expect((await apiClient.get('/assets')).status).toBe(200);
   });

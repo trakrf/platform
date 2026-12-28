@@ -1,4 +1,5 @@
 import type { QueryClient } from '@tanstack/react-query';
+import { inThisTabOnly } from '@/lib/auth/sharedStorage';
 
 /**
  * Why org-scoped data is being invalidated.
@@ -67,11 +68,22 @@ const ORG_SCOPED_STORES: OrgScopedStore[] = [
     getStore: () => import('@/stores/barcodeStore').then((m) => m.useBarcodeStore),
     clearFn: 'clearBarcodes',
   },
+  {
+    name: 'kits',
+    getStore: () => import('@/stores/kitStore').then((m) => m.useKitStore),
+    clearFn: 'clearSession',
+  },
 ];
 
 const ORG_SCOPED_LOCALSTORAGE_KEYS = ['asset-store'];
 
-const ORG_SCOPED_QUERY_PREFIXES = ['assets', 'asset', 'locations', 'location', 'lookup'];
+const ORG_SCOPED_QUERY_PREFIXES = [
+  'assets', 'asset', 'locations', 'location', 'lookup',
+  'kit-find', 'kit-detail', 'kit-membership', // keyed without the org
+  // Keyed with the org, but the key has none until the profile has loaded.
+  'scanDevices', 'scanDevice', 'scanPoints', 'outputDevices', 'outputDevice',
+  'notificationRecipients', 'notificationAlerts', 'assetSubscriptions', 'reports',
+];
 
 /**
  * Invalidates ALL org-scoped data across the application.
@@ -80,10 +92,14 @@ const ORG_SCOPED_QUERY_PREFIXES = ['assets', 'asset', 'locations', 'location', '
  * Pass `'auth-change'` for login and logout. The default is the strict
  * `'org-switch'` behaviour, so forgetting to pass it can only over-clear, never
  * leak one org's data into another.
+ *
+ * `thisTabOnly` is for a tab that follows a change made in another one, which has
+ * already cleared what the tabs share and may have saved a new scan since.
  */
 export async function invalidateAllOrgScopedData(
   queryClient: QueryClient,
-  reason: OrgInvalidationReason = 'org-switch'
+  reason: OrgInvalidationReason = 'org-switch',
+  thisTabOnly = false
 ): Promise<void> {
   console.log(`[OrgCache] Invalidating all org-scoped data (${reason})`);
 
@@ -102,7 +118,8 @@ export async function invalidateAllOrgScopedData(
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const fn = (store.getState() as any)[method];
       if (typeof fn === 'function') {
-        fn();
+        if (thisTabOnly) inThisTabOnly(fn);
+        else fn();
         // Names the action actually called, not "cleared". The same store does
         // materially different things depending on the reason — tags keep their
         // scan on an auth change and lose it on an org switch — and a log that

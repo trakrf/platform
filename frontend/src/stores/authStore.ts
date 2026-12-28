@@ -1,10 +1,13 @@
 import { create } from 'zustand';
-import { persist } from 'zustand/middleware';
+import { createJSONStorage, persist } from 'zustand/middleware';
 import { createStoreWithTracking } from './createStore';
 import { authApi } from '@/lib/api/auth';
 import { orgsApi } from '@/lib/api/orgs';
-import { queueTokenWork } from '@/lib/auth/tokenQueue';
-import type { User } from '@/lib/api/auth';
+import { AUTH_STORAGE_KEY, inThisTabOnly, sharedStorage, takeOtherTabsChange } from '@/lib/auth/sharedStorage';
+import { isExpired, orgIdOf, sameUserAndOrg } from '@/lib/auth/tokenOrg';
+import { queueTokenWork, withTabLock } from '@/lib/auth/tokenQueue';
+import type { OrgInvalidationReason } from '@/lib/cache/orgScopedCache';
+import type { AuthResponse, User } from '@/lib/api/auth';
 import type { UserProfile } from '@/types/org';
 import { jwtDecode } from 'jwt-decode';
 import * as Sentry from '@sentry/react';
@@ -23,6 +26,8 @@ interface AuthState {
   error: string | null;
   profile: UserProfile | null;
   profileLoading: boolean;
+  // Changes of user or org made in another tab. The page remounts, dropping open forms.
+  takeovers: number;
 
   // Actions
   login: (email: string, password: string) => Promise<void>;
@@ -49,6 +54,31 @@ interface AuthState {
 let inFlightRefresh: Promise<boolean> | null = null;
 export const refreshInFlight = (): Promise<boolean> | null => inFlightRefresh;
 
+const SIGNED_OUT = {
+  user: null,
+  token: null,
+  refreshToken: null,
+  isAuthenticated: false,
+  error: null,
+  profile: null,
+};
+
+async function revoke(refreshToken: string): Promise<void> {
+  try {
+    await authApi.logout(refreshToken);
+  } catch (err) {
+    console.warn('[AuthStore] Server-side logout failed (ignored):', err);
+  }
+}
+
+async function clearOrgData(reason: OrgInvalidationReason, thisTabOnly = false): Promise<void> {
+  const [{ invalidateAllOrgScopedData }, { queryClient }] = await Promise.all([
+    import('@/lib/cache/orgScopedCache'),
+    import('@/lib/queryClient'),
+  ]);
+  await invalidateAllOrgScopedData(queryClient, reason, thisTabOnly);
+}
+
 export const useAuthStore = create<AuthState>()(
   persist(
     createStoreWithTracking(
@@ -67,9 +97,7 @@ export const useAuthStore = create<AuthState>()(
             // is no previous org whose data could follow the user across. The
             // strict form deleted the anonymous scan the login was about to
             // enrich (TRA-1191).
-            const { invalidateAllOrgScopedData } = await import('@/lib/cache/orgScopedCache');
-            const { queryClient } = await import('@/lib/queryClient');
-            await invalidateAllOrgScopedData(queryClient, 'auth-change');
+            await clearOrgData('auth-change');
           } catch (err) {
             if (attempt < 2) {
               console.warn('[AuthStore] setCurrentOrg failed, retrying...', err);
@@ -78,6 +106,29 @@ export const useAuthStore = create<AuthState>()(
               console.error('[AuthStore] Failed to set org context after retry:', err);
               throw new Error(`${actionName} failed: could not set organization context`);
             }
+          }
+        };
+
+        // Take the session a login or signup returned, in place of the one held here.
+        const startSession = async ({ access_token, refresh_token, user }: AuthResponse['data']): Promise<void> => {
+          const before = get();
+          if (before.refreshToken) void revoke(before.refreshToken);
+          set({
+            token: access_token,
+            refreshToken: refresh_token,
+            user,
+            profile: null,
+            isAuthenticated: true,
+            isLoading: false,
+            error: null,
+          });
+          Sentry.setUser({ id: String(user.id) });
+
+          // Another account's data must not stay on the page. A scan made while
+          // signed out does: the login is about to look its tags up.
+          // After an expired session it is not known whose data this is, so clear it too.
+          if (before.user?.id !== user.id) {
+            await clearOrgData(before.isAuthenticated ? 'org-switch' : 'auth-change');
           }
         };
 
@@ -91,25 +142,14 @@ export const useAuthStore = create<AuthState>()(
         error: null,
         profile: null,
         profileLoading: false,
+        takeovers: 0,
 
         // Login action
         login: async (email: string, password: string) => {
           set({ isLoading: true, error: null });
           try {
             const response = await authApi.login({ email, password });
-            const { access_token, refresh_token, user } = response.data.data;
-
-            set({
-              token: access_token,
-              refreshToken: refresh_token,
-              user,
-              isAuthenticated: true,
-              isLoading: false,
-              error: null,
-            });
-
-            // Set Sentry user context
-            Sentry.setUser({ id: String(user.id) });
+            await startSession(response.data.data);
 
             // Fetch profile to populate org data after login
             await get().fetchProfile();
@@ -166,19 +206,7 @@ export const useAuthStore = create<AuthState>()(
               acknowledge_non_prod: acknowledgeNonProd,
               invitation_token: invitationToken,
             });
-            const { access_token, refresh_token, user } = response.data.data;
-
-            set({
-              token: access_token,
-              refreshToken: refresh_token,
-              user,
-              isAuthenticated: true,
-              isLoading: false,
-              error: null,
-            });
-
-            // Set Sentry user context
-            Sentry.setUser({ id: String(user.id) });
+            await startSession(response.data.data);
 
             // Fetch profile to populate org data after signup
             await get().fetchProfile();
@@ -219,26 +247,15 @@ export const useAuthStore = create<AuthState>()(
           // the backend to mark it revoked so it can't be exchanged again.
           // Failures here don't block the client-side clear — the user wanted
           // out, and the access token expires shortly anyway.
-          const refreshToken = get().refreshToken;
-          if (refreshToken) {
-            try {
-              await authApi.logout(refreshToken);
-            } catch (err) {
-              console.warn('[AuthStore] Server-side logout failed (ignored):', err);
-            }
-          }
+          // Not awaited: a login made meanwhile must not be cleared by this one.
+          syncSession();
+          const { refreshToken } = get();
 
           // Clear Sentry user context
           Sentry.setUser(null);
 
-          set({
-            user: null,
-            token: null,
-            refreshToken: null,
-            isAuthenticated: false,
-            error: null,
-            profile: null,
-          });
+          set(SIGNED_OUT);
+          if (refreshToken) void revoke(refreshToken);
 
           // Clear all org-scoped data.
           //
@@ -252,12 +269,7 @@ export const useAuthStore = create<AuthState>()(
           // Asset and location data is still stripped. Only the EPCs the
           // antenna actually saw survive, which is the state an anonymous scan
           // would have left anyway.
-          Promise.all([
-            import('@/lib/cache/orgScopedCache'),
-            import('@/lib/queryClient'),
-          ]).then(([{ invalidateAllOrgScopedData }, { queryClient }]) => {
-            invalidateAllOrgScopedData(queryClient, 'auth-change');
-          });
+          void clearOrgData('auth-change');
         },
 
         // refresh exchanges the persisted refresh token for a new
@@ -266,13 +278,27 @@ export const useAuthStore = create<AuthState>()(
         // is responsible for triggering logout when refresh fails.
         refresh: () => {
           if (inFlightRefresh) return inFlightRefresh;
-          const currentRefresh = get().refreshToken;
-          if (!currentRefresh) {
+          syncSession();
+          const { token: tokenBefore, refreshToken } = get();
+          if (!refreshToken) {
             return Promise.resolve(false);
           }
-          inFlightRefresh = (async () => {
+          inFlightRefresh = withTabLock(async () => {
             try {
+              // Another tab may have refreshed while this one waited.
+              syncSession();
+              const { token, refreshToken: currentRefresh } = get();
+              if (token && token !== tokenBefore && !isExpired(token)) return true;
+              if (!currentRefresh) return false;
+
               const response = await authApi.refresh(currentRefresh);
+
+              // Signed out, or in again, meanwhile: the old session must not come back.
+              syncSession();
+              if (get().refreshToken !== currentRefresh) {
+                await revoke(response.data.refresh_token);
+                return !!get().token;
+              }
               set({
                 token: response.data.access_token,
                 refreshToken: response.data.refresh_token,
@@ -281,10 +307,12 @@ export const useAuthStore = create<AuthState>()(
             } catch (err) {
               console.warn('[AuthStore] Refresh failed:', err);
               return false;
-            } finally {
-              inFlightRefresh = null;
             }
-          })();
+            // Sending the token without the lock could spend it twice, which ends the
+            // session. This counts as no answer from the server.
+          }, async () => false).finally(() => {
+            inFlightRefresh = null;
+          });
           return inFlightRefresh;
         },
 
@@ -304,11 +332,12 @@ export const useAuthStore = create<AuthState>()(
             const now = Math.floor(Date.now() / 1000);
             if (decoded.exp && decoded.exp < now) {
               console.warn('AuthStore: Token expired, clearing auth state');
-              set({
+              // Another open tab may still be signed in and about to refresh.
+              inThisTabOnly(() => set({
                 token: null,
                 user: null,
                 isAuthenticated: false,
-              });
+              }));
               return;
             }
 
@@ -351,7 +380,8 @@ export const useAuthStore = create<AuthState>()(
       'authStore'
     ),
     {
-      name: 'auth-storage',
+      name: AUTH_STORAGE_KEY,
+      storage: createJSONStorage(sharedStorage),
       partialize: (state) => ({
         token: state.token,
         refreshToken: state.refreshToken,
@@ -368,6 +398,68 @@ export const useAuthStore = create<AuthState>()(
   )
 );
 
+// syncSession takes over a session change made in another tab. Returns true if the
+// user or org is no longer the one this tab was showing.
+export function syncSession(): boolean {
+  const stored = takeOtherTabsChange();
+  if (!stored) return false;
+  const before = useAuthStore.getState();
+  const { token, refreshToken } = stored;
+
+  if (!token) {
+    // A refresh token alone is a session whose access token ran out, not a logout.
+    if (refreshToken || (!before.token && !before.refreshToken)) return false;
+    // Counted, so a form left open here is gone if someone else signs in next.
+    inThisTabOnly(() => useAuthStore.setState({ ...SIGNED_OUT, takeovers: before.takeovers + 1 }));
+    Sentry.setUser(null);
+    void clearOrgData('auth-change', true);
+    return true;
+  }
+
+  const same = !!before.token && sameUserAndOrg(before.token, token);
+  // Not started yet, or the unsubscribe page, which never starts a session.
+  const idle = !!before.token && !before.isAuthenticated;
+  const user = (stored.user as User | null) ?? (same ? before.user : null);
+  inThisTabOnly(() =>
+    useAuthStore.setState({
+      token,
+      refreshToken,
+      user,
+      isAuthenticated: !idle,
+      takeovers: before.takeovers + (before.token && !same ? 1 : 0),
+      profile: same ? before.profile : null,
+    })
+  );
+  // The other tab may have made the forced password change. Only the server knows:
+  // the stored user is as old as the login.
+  if (same && !idle && before.profile?.must_change_password) void useAuthStore.getState().fetchProfile();
+  if (same || idle) return !same;
+
+  if (user) Sentry.setUser({ id: String(user.id) });
+  // Coming from no org, this is a login: keep the scan and look its tags up.
+  const hadOrg = !!before.token && !!orgIdOf(before.token);
+  void clearOrgData(hadOrg ? 'org-switch' : 'auth-change', true)
+    .catch((err) => console.error('[AuthStore] Failed to clear org data:', err))
+    .then(() => loadProfile(token));
+  return true;
+}
+
+// Without a profile the tab shows no org or role, so this tries until it has one.
+export async function loadProfile(forToken: string): Promise<void> {
+  for (let delay = 2000; ; delay = Math.min(delay * 2, 30000)) {
+    const { token, profile, fetchProfile } = useAuthStore.getState();
+    if (profile || !token || !sameUserAndOrg(token, forToken)) return;
+    await fetchProfile();
+    if (useAuthStore.getState().profile) return;
+    await new Promise((r) => setTimeout(r, delay));
+  }
+}
+
+window.addEventListener('storage', (event) => {
+  // The key is null when all of storage was cleared.
+  if (event.key === null || event.key === AUTH_STORAGE_KEY) syncSession();
+});
+
 // switchOrgTokens gets tokens for another org and stores them. Returns false, and
 // stores nothing, if the user logged out or another one logged in meanwhile:
 // neither user's session may end up in the other's hands.
@@ -379,13 +471,18 @@ export async function switchOrgTokens(orgId: number): Promise<boolean> {
   };
 
   return queueTokenWork(async () => {
+    syncSession();
     if (!sameSession()) return false;
     const { data } = await orgsApi.setCurrentOrg({ org_id: orgId });
+    syncSession();
     if (!sameSession()) {
-      await authApi.logout(data.refresh_token).catch(() => {});
+      await revoke(data.refresh_token);
       return false;
     }
+    const { refreshToken: replaced } = useAuthStore.getState();
     useAuthStore.setState({ token: data.access_token, refreshToken: data.refresh_token });
+    // The server leaves the old one working, and a later logout would miss it.
+    if (replaced) void revoke(replaced);
     return true;
   });
 }

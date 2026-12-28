@@ -73,7 +73,6 @@ export const useOrgStore = create<OrgState>()(
               currentOrg: profile.current_org,
               currentRole: profile.current_org?.role ?? null,
               orgs: profile.orgs,
-              isLoading: false,
             });
           }
         } catch (err: unknown) {
@@ -83,8 +82,10 @@ export const useOrgStore = create<OrgState>()(
             axiosError.response?.data?.error ||
             axiosError.message ||
             'Failed to switch organization';
-          set({ error: errorMessage, isLoading: false });
+          set({ error: errorMessage });
           throw err;
+        } finally {
+          set({ isLoading: false });
         }
       },
 
@@ -103,7 +104,6 @@ export const useOrgStore = create<OrgState>()(
               currentOrg: profile.current_org,
               currentRole: profile.current_org?.role ?? null,
               orgs: profile.orgs,
-              isLoading: false,
             });
           }
           return newOrg;
@@ -114,8 +114,10 @@ export const useOrgStore = create<OrgState>()(
             axiosError.response?.data?.error ||
             axiosError.message ||
             'Failed to create organization';
-          set({ error: errorMessage, isLoading: false });
+          set({ error: errorMessage });
           throw err;
+        } finally {
+          set({ isLoading: false });
         }
       },
 
