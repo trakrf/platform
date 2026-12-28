@@ -17,6 +17,8 @@ import { assetsApi } from '@/lib/api/assets';
 import { useMusterStore, useOrgStore } from '@/stores';
 import type { Asset } from '@/types/assets';
 import { OPERATOR_PLUS, relativeAge, fetchPersonRoster } from './helpers';
+import { tellSentBeforeChange } from '@/lib/auth/sentBeforeChange';
+import { isSessionChange, wasSentBeforeChange } from '@/lib/auth/tokenOrg';
 
 // Uppercase a MAC address so it matches what the backend stores / GL-S10 sends.
 function normaliseMac(raw: string): string {
@@ -86,8 +88,8 @@ export default function MusterBadges() {
       setShowAddForm(false);
       toast.success('Person added');
       await fetchPersons();
-    } catch {
-      toast.error('Failed to add person');
+    } catch (err) {
+      if (!wasSentBeforeChange(err)) toast.error('Failed to add person');
     } finally {
       setAdding(false);
     }
@@ -107,11 +109,13 @@ export default function MusterBadges() {
     }
 
     setAssigningId(asset.id);
+    let added = false;
     try {
       // Add the new badge FIRST so the old one is only removed on success.
       // If addTag fails (e.g. value already used by another asset), the old badge
       // stays intact — the catch below surfaces this to the user.
       await assetsApi.addTag(asset.id, { tag_type: 'rfid', value });
+      added = true;
       // Remove old rfid tag(s) only after the new one is confirmed saved.
       for (const t of existingRfid) {
         await assetsApi.removeTag(asset.id, t.id);
@@ -119,8 +123,9 @@ export default function MusterBadges() {
       setBadgeInputs((prev) => ({ ...prev, [asset.id]: '' }));
       toast.success('Badge assigned');
       await fetchPersons();
-    } catch {
-      toast.error('Badge unchanged — could not assign (value may already be in use)');
+    } catch (err) {
+      if (added && isSessionChange(err)) tellSentBeforeChange();
+      else if (!wasSentBeforeChange(err)) toast.error('Badge unchanged — could not assign (value may already be in use)');
     } finally {
       setAssigningId(null);
     }
@@ -132,8 +137,8 @@ export default function MusterBadges() {
       await assetsApi.update(asset.id, { is_active: false });
       toast.success(`${asset.name} deactivated`);
       await fetchPersons();
-    } catch {
-      toast.error('Failed to deactivate person');
+    } catch (err) {
+      if (!wasSentBeforeChange(err)) toast.error('Failed to deactivate person');
     } finally {
       setDeactivatingId(null);
     }

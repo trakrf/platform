@@ -8,6 +8,8 @@ import { locationsApi } from '@/lib/api/locations';
 import { normalizeLocation } from '@/lib/location/normalize';
 import { useLocationStore } from '@/stores/locations/locationStore';
 import { useEscapeToClose } from '@/hooks/useEscapeToClose';
+import { tellSentBeforeChange } from '@/lib/auth/sentBeforeChange';
+import { isSessionChange, SENT_BEFORE_CHANGE } from '@/lib/auth/tokenOrg';
 
 interface LocationFormModalProps {
   isOpen: boolean;
@@ -41,6 +43,7 @@ function LocationFormModalBody({ isOpen, mode, location, parentLocationId, onClo
   const handleSubmit = async (data: CreateLocationRequest | UpdateLocationRequest) => {
     setLoading(true);
     setError(null);
+    let written = false;
 
     try {
       if (mode === 'create') {
@@ -49,6 +52,7 @@ function LocationFormModalBody({ isOpen, mode, location, parentLocationId, onClo
         const { tags: _, ...createData } = data as CreateLocationRequest & { tags?: TagInput[] };
 
         const response = await locationsApi.create(createData as CreateLocationRequest);
+        written = true;
 
         const raw = response.data?.data;
         if (!raw || typeof raw !== 'object') {
@@ -68,6 +72,7 @@ function LocationFormModalBody({ isOpen, mode, location, parentLocationId, onClo
               value: tag.value,
             });
           } catch (tagErr) {
+            if (isSessionChange(tagErr)) throw tagErr;
             console.error('Failed to add tag:', tagErr);
           }
         }
@@ -105,6 +110,7 @@ function LocationFormModalBody({ isOpen, mode, location, parentLocationId, onClo
         const { tags: _, ...updateData } = data as UpdateLocationRequest & { tags?: TagInput[] };
 
         const response = await locationsApi.update(location.id, updateData);
+        written = true;
 
         const raw = response.data?.data;
         if (!raw || typeof raw !== 'object') {
@@ -119,6 +125,7 @@ function LocationFormModalBody({ isOpen, mode, location, parentLocationId, onClo
           try {
             await locationsApi.removeTag(location.id, tagId);
           } catch (tagErr: any) {
+            if (isSessionChange(tagErr)) throw tagErr;
             console.error('Failed to remove tag:', tagErr);
             toast.error(`Failed to remove tag: ${tagErr.message || 'Unknown error'}`);
           }
@@ -131,6 +138,7 @@ function LocationFormModalBody({ isOpen, mode, location, parentLocationId, onClo
               value: tag.value,
             });
           } catch (tagErr) {
+            if (isSessionChange(tagErr)) throw tagErr;
             console.error('Failed to add tag:', tagErr);
           }
         }
@@ -156,7 +164,11 @@ function LocationFormModalBody({ isOpen, mode, location, parentLocationId, onClo
     } catch (err: any) {
       const apiError = err.response?.data?.error?.detail;
 
-      if (err.code === 'ERR_NETWORK' || err.message?.includes('Network Error')) {
+      if (written && isSessionChange(err)) {
+        // What was saved is saved: "try again" would do it twice.
+        tellSentBeforeChange();
+        setError(SENT_BEFORE_CHANGE);
+      } else if (err.code === 'ERR_NETWORK' || err.message?.includes('Network Error')) {
         setError('Cannot connect to server. Please check your connection and try again.');
       } else if (err.response?.status === 404) {
         setError('Location API endpoint not found. The backend may not be running.');

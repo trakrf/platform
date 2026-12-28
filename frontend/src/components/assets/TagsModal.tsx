@@ -5,6 +5,7 @@ import toast from 'react-hot-toast';
 import type { Tag } from '@/types/shared';
 import { assetsApi } from '@/lib/api/assets';
 import { locationsApi } from '@/lib/api/locations';
+import { wasSentBeforeChange } from '@/lib/auth/tokenOrg';
 
 const handleLocateTag = (tagValue: string) => {
   window.location.hash = `#locate?epc=${encodeURIComponent(tagValue)}`;
@@ -55,7 +56,7 @@ export function TagsModal({
       toast.success('Tag removed');
       onTagRemoved?.(confirmingId);
     } catch (err) {
-      toast.error('Failed to remove tag');
+      if (!wasSentBeforeChange(err)) toast.error('Failed to remove tag');
     } finally {
       setRemovingId(null);
       setConfirmingId(null);

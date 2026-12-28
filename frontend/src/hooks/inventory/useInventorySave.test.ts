@@ -2,6 +2,7 @@ import React, { type ReactNode } from 'react';
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { SENT_BEFORE_CHANGE, SESSION_CHANGED } from '@/lib/auth/tokenOrg';
 import { useInventorySave } from './useInventorySave';
 import { inventoryApi } from '@/lib/api/inventory';
 import { ensureOrgContext } from '@/lib/auth/orgContext';
@@ -91,6 +92,22 @@ describe('useInventorySave', () => {
     await expect(result.current.save(mockRequest)).rejects.toThrow(error403);
     expect(inventoryApi.save).toHaveBeenCalledTimes(1);
     expect(toast.error).toHaveBeenCalledWith('Failed to save inventory');
+  });
+
+  it('says that the account or organization changed', async () => {
+    vi.mocked(inventoryApi.save).mockRejectedValueOnce(new Error(SESSION_CHANGED));
+    const { result } = renderHook(() => useInventorySave(), { wrapper: createWrapper() });
+
+    await expect(result.current.save(mockRequest)).rejects.toThrow(SESSION_CHANGED);
+    expect(toast.error).toHaveBeenCalledWith(SESSION_CHANGED);
+  });
+
+  it('does not say that a save failed after it reached the server', async () => {
+    vi.mocked(inventoryApi.save).mockRejectedValueOnce(new Error(SENT_BEFORE_CHANGE));
+    const { result } = renderHook(() => useInventorySave(), { wrapper: createWrapper() });
+
+    await expect(result.current.save(mockRequest)).rejects.toThrow(SENT_BEFORE_CHANGE);
+    expect(toast.error).not.toHaveBeenCalled();
   });
 
   it('shows error toast on non-403 failure', async () => {

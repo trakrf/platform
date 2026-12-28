@@ -6,6 +6,7 @@ import type {
   NotificationSubscription,
   UpdateNotificationSubscriptionRequest,
 } from '@/types/notifications';
+import { isSessionChange } from '@/lib/auth/tokenOrg';
 
 export interface UseAssetSubscriptionsOptions {
   enabled?: boolean;
@@ -71,6 +72,7 @@ export function useAssetSubscriptionMutations(assetId: number) {
           });
           result.succeeded.push(response.data.data);
         } catch (error) {
+          if (isSessionChange(error)) throw error;
           result.failed.push({ channel, error });
         }
       }
