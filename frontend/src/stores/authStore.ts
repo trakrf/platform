@@ -303,12 +303,22 @@ export const useAuthStore = create<AuthState>()(
               syncSession();
               if (get().refreshToken !== currentRefresh) {
                 await revoke(response.data.refresh_token);
-                return !!get().token;
+                // Only a new access token counts: one taken with a refresh token alone is this tab's old one.
+                const { token: now } = get();
+                return !!now && now !== tokenBefore && !isExpired(now);
               }
-              set({
-                token: response.data.access_token,
-                refreshToken: response.data.refresh_token,
-              });
+              // A refresh token taken from another tab can be for another org.
+              const newToken = response.data.access_token;
+              const before = get();
+              const changed = !!before.token && !sameUserAndOrg(before.token, newToken);
+              set({ token: newToken, refreshToken: response.data.refresh_token });
+              if (changed) {
+                // In this tab only: the scan cleared for it may be another tab's newer one.
+                inThisTabOnly(() => set({ takeovers: before.takeovers + 1, profile: null }));
+                void clearOrgData('org-switch', true)
+                  .catch((err) => console.error('[AuthStore] Failed to clear org data:', err))
+                  .then(() => loadProfile(newToken));
+              }
               // A page load that got no answer kept the session but showed the
               // user as signed out. It works again, so show them signed in.
               const { user, isAuthenticated } = get();
@@ -390,7 +400,16 @@ export function syncSession(): boolean {
 
   if (!token) {
     // A refresh token alone is a session whose access token ran out, not a logout.
-    if (refreshToken || (!before.token && !before.refreshToken)) return false;
+    // It is the newest one, so the one held here may be spent: take it for this user.
+    if (refreshToken) {
+      const user = stored.user as User | null;
+      const sameUser = !!user && !!before.user && user.id === before.user.id;
+      if (before.refreshToken && refreshToken !== before.refreshToken && sameUser) {
+        inThisTabOnly(() => useAuthStore.setState({ refreshToken, user }));
+      }
+      return false;
+    }
+    if (!before.token && !before.refreshToken) return false;
     // Counted, so a form left open here is gone if someone else signs in next.
     inThisTabOnly(() => useAuthStore.setState({ ...SIGNED_OUT, takeovers: before.takeovers + 1 }));
     Sentry.setUser(null);
@@ -408,6 +427,8 @@ export function syncSession(): boolean {
       refreshToken,
       user,
       isAuthenticated: !idle,
+      // Signed in now, so nothing waits for a resume still out.
+      ...(idle ? {} : { isResumingSession: false }),
       takeovers: before.takeovers + (before.token && !same ? 1 : 0),
       profile: same ? before.profile : null,
     })

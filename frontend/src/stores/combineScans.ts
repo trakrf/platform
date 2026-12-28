@@ -34,6 +34,9 @@ function combineTag(ours: TagInfo, theirs: TagInfo): TagInfo {
     reconciled: latest.reconciled ?? (other.reconciled == null ? latest.reconciled : true),
     assetIdentifier: latest.assetIdentifier ?? other.assetIdentifier,
     description: latest.description ?? other.description,
+    // The file's own text, which clearEnrichment puts back.
+    reconciliationAssetIdentifier: latest.reconciliationAssetIdentifier ?? other.reconciliationAssetIdentifier,
+    reconciliationDescription: latest.reconciliationDescription ?? other.reconciliationDescription,
     location: latest.location ?? other.location,
     // A tag can refuse this read, so one that worked is kept, as in addTags.
     tid: latest.tid ?? other.tid,
