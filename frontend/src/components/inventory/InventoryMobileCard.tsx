@@ -1,10 +1,12 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { CheckCircle, XCircle, Target, Pencil, Link2 } from 'lucide-react';
 import { SignalStrengthIndicator } from '@/components/SignalStrengthIndicator';
 import { useTagStore, useAssetStore } from '@/stores';
 import { AssetDetailsModal } from '@/components/assets/AssetDetailsModal';
 import { AssetFormModal } from '@/components/assets/AssetFormModal';
 import type { TagInfo } from '@/stores/tagStore';
+import { useAuthStore } from '@/stores/authStore';
+import { sendToLogin } from '@/utils/authRedirect';
 
 interface InventoryMobileCardProps {
   tag: TagInfo;
@@ -15,6 +17,17 @@ interface InventoryMobileCardProps {
 export function InventoryMobileCard({ tag, hasReconciliation, onAssetUpdated }: InventoryMobileCardProps) {
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [isAssetFormOpen, setIsAssetFormOpen] = useState(false);
+  // While a stored session is resuming, whether the user is logged in is not
+  // known yet: asset buttons wait instead of sending them to log in.
+  const isResumingSession = useAuthStore((state) => state.isResumingSession);
+
+  // The form writes org data: it closes when the session ends.
+  useEffect(
+    () => useAuthStore.subscribe((state) => {
+      if (!state.isAuthenticated) setIsAssetFormOpen(false);
+    }),
+    []
+  );
 
   const asset = useAssetStore(state =>
     tag.assetId ? state.cache.byId.get(tag.assetId) ?? null : null
@@ -132,7 +145,12 @@ export function InventoryMobileCard({ tag, hasReconciliation, onAssetUpdated }: 
 
       <div className="flex gap-2">
         <button
-          onClick={() => setIsAssetFormOpen(true)}
+          disabled={isResumingSession}
+          onClick={() => {
+            // Creating or editing an asset needs a login.
+            if (!useAuthStore.getState().isAuthenticated) return sendToLogin();
+            setIsAssetFormOpen(true);
+          }}
           className="flex-1 text-gray-700 dark:text-gray-300 bg-gray-100 dark:bg-gray-800 hover:bg-gray-200 dark:hover:bg-gray-700 text-xs sm:text-sm font-medium flex items-center justify-center py-1.5 sm:py-2 rounded-lg transition-colors"
           title={tag.assetId ? 'Edit Asset' : 'Create Asset'}
         >

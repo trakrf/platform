@@ -43,6 +43,11 @@ export interface TagInfo {
   readCount?: number;      // Total read count
 
   description?: string;
+  // The user's own text from the reconciliation CSV. `description` shows it
+  // ahead of the asset's description, and falls back to it when the org data
+  // is cleared. `assetIdentifier` falls back to the CSV's asset ID the same way.
+  reconciliationDescription?: string;
+  reconciliationAssetIdentifier?: string;
   location?: string;
 
   // Memory-bank data, when "capture all tag data" was on for the scan that
@@ -197,17 +202,20 @@ export const useTagStore = create<TagState>()(
    * Tags land back on `unknown`, which is what `refreshAssetEnrichment` selects
    * on, so the next lookup picks them up on its own.
    */
-  clearEnrichment: () => set((state) => ({
-    tags: state.tags.map(tag => ({
-      ...tag,
-      type: 'unknown' as const,
-      assetId: undefined,
-      assetName: undefined,
-      assetIdentifier: undefined,
-      locationId: undefined,
-      locationName: undefined,
-    })),
-  })),
+  clearEnrichment: () => {
+    set((state) => ({
+      tags: state.tags.map(tag => ({
+        ...tag,
+        type: 'unknown' as const,
+        assetId: undefined,
+        assetName: undefined,
+        assetIdentifier: tag.reconciliationAssetIdentifier,
+        locationId: undefined,
+        locationName: undefined,
+        description: tag.reconciliationDescription,
+      })),
+    }));
+  },
 
   selectTag: (tag) => set({ selectedTag: tag }),
   setDisplayFormat: (format) => set({ displayFormat: format }),
@@ -268,7 +276,9 @@ export const useTagStore = create<TagState>()(
         // Update existing tag with reconciliation data
         existing.reconciled = existing.source !== 'reconciliation';
         existing.assetIdentifier = item.assetIdentifier;
+        existing.reconciliationAssetIdentifier = item.assetIdentifier;
         existing.description = item.description;
+        existing.reconciliationDescription = item.description;
         existing.location = item.location;
         // Copy RSSI from reconciliation data if not already set
         if (item.rssi !== undefined && existing.rssi === undefined) {
@@ -286,7 +296,9 @@ export const useTagStore = create<TagState>()(
           source: 'reconciliation' as const,
           type: 'unknown',
           assetIdentifier: item.assetIdentifier,
+          reconciliationAssetIdentifier: item.assetIdentifier,
           description: item.description,
+          reconciliationDescription: item.description,
           location: item.location,
           rssi: item.rssi,
         });
@@ -510,9 +522,11 @@ export const useTagStore = create<TagState>()(
     });
 
     let requeuedAfterError = false;
+    let sentToken: string | null | undefined;
 
     try {
       await ensureOrgContext();
+      sentToken = useAuthStore.getState().token;
       const response = await lookupApi.byTags({ type: 'rfid', values: epcs });
       const results = response.data.data;
 
@@ -535,7 +549,7 @@ export const useTagStore = create<TagState>()(
               assetId: result.asset.id,
               assetName: result.asset.name,
               assetIdentifier: result.asset.external_key,
-              description: result.asset.description || undefined,
+              description: tag.reconciliationDescription || result.asset.description || undefined,
             };
           } else if (result?.location) {
             return {
@@ -555,7 +569,11 @@ export const useTagStore = create<TagState>()(
         lastEnrichmentOrgId = currentOrgId;
       }
     } catch (error) {
-      if (isSessionChange(error)) {
+      // A lookup that fails after the tokens changed (a logout and login, or a
+      // refresh) is asked again at once, or the new session's lookup, queued
+      // meanwhile, waits for the next scan.
+      const tokenChanged = sentToken !== undefined && useAuthStore.getState().token !== sentToken;
+      if (isSessionChange(error) || tokenChanged) {
         // Ask again under the new session, for what is still on the list.
         const listed = new Set(get().tags.map(tag => tag.epc));
         epcs.filter(epc => listed.has(epc)).forEach(epc => get()._lookupQueue.add(epc));
@@ -642,6 +660,14 @@ useAuthStore.subscribe((state, prevState) => {
     });
     tagState.refreshAssetEnrichment();
   }
+
+  // The access token dropped (a logout, or initialize() starting to resume a stored
+  // session) also ends what this tab may show. A page load starts signed out, so an
+  // expired token never makes the change above, and a device an earlier build left
+  // with no access token never drops one: the names stored with the scan would stay.
+  const tokenDropped = !!prevState.token && !state.token;
+  const resuming = state.isResumingSession && !prevState.isResumingSession;
+  if (tokenDropped || resuming) useTagStore.getState().clearEnrichment();
 });
 
 // Note: Org-scoped cache invalidation (including tag clearing) is now handled

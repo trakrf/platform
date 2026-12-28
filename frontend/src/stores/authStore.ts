@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { createJSONStorage, persist } from 'zustand/middleware';
 import { createStoreWithTracking } from './createStore';
+import { initializeSession } from './authInitialize';
 import { authApi } from '@/lib/api/auth';
 import { orgsApi } from '@/lib/api/orgs';
 import { AUTH_STORAGE_KEY, inThisTabOnly, sharedStorage, takeOtherTabsChange } from '@/lib/auth/sharedStorage';
@@ -9,10 +10,9 @@ import { queueTokenWork, withTabLock } from '@/lib/auth/tokenQueue';
 import type { OrgInvalidationReason } from '@/lib/cache/orgScopedCache';
 import type { AuthResponse, User } from '@/lib/api/auth';
 import type { UserProfile } from '@/types/org';
-import { jwtDecode } from 'jwt-decode';
 import * as Sentry from '@sentry/react';
 
-interface AuthState {
+export interface AuthState {
   // State
   user: User | null;
   // token is the short-lived access JWT (the Bearer credential). Field name
@@ -22,6 +22,9 @@ interface AuthState {
   // Persisted alongside the access token; rotated on every successful refresh.
   refreshToken: string | null;
   isAuthenticated: boolean;
+  // True while initialize() is trying the stored refresh token: whether the
+  // user is logged in is not known yet.
+  isResumingSession: boolean;
   isLoading: boolean;
   error: string | null;
   profile: UserProfile | null;
@@ -59,6 +62,7 @@ const SIGNED_OUT = {
   token: null,
   refreshToken: null,
   isAuthenticated: false,
+  isResumingSession: false,
   error: null,
   profile: null,
 };
@@ -119,6 +123,7 @@ export const useAuthStore = create<AuthState>()(
             user,
             profile: null,
             isAuthenticated: true,
+            isResumingSession: false, // this session replaces any resume still out
             isLoading: false,
             error: null,
           });
@@ -138,6 +143,7 @@ export const useAuthStore = create<AuthState>()(
         token: null,
         refreshToken: null,
         isAuthenticated: false,
+        isResumingSession: false,
         isLoading: false,
         error: null,
         profile: null,
@@ -297,12 +303,30 @@ export const useAuthStore = create<AuthState>()(
               syncSession();
               if (get().refreshToken !== currentRefresh) {
                 await revoke(response.data.refresh_token);
-                return !!get().token;
+                // Only a new access token counts: one taken with a refresh token alone is this tab's old one.
+                const { token: now } = get();
+                return !!now && now !== tokenBefore && !isExpired(now);
               }
-              set({
-                token: response.data.access_token,
-                refreshToken: response.data.refresh_token,
-              });
+              // A refresh token taken from another tab can be for another org.
+              const newToken = response.data.access_token;
+              const before = get();
+              const changed = !!before.token && !sameUserAndOrg(before.token, newToken);
+              set({ token: newToken, refreshToken: response.data.refresh_token });
+              if (changed) {
+                // In this tab only: the scan cleared for it may be another tab's newer one.
+                inThisTabOnly(() => set({ takeovers: before.takeovers + 1, profile: null }));
+                void clearOrgData('org-switch', true)
+                  .catch((err) => console.error('[AuthStore] Failed to clear org data:', err))
+                  .then(() => loadProfile(newToken));
+              }
+              // A page load that got no answer kept the session but showed the
+              // user as signed out. It works again, so show them signed in.
+              const { user, isAuthenticated } = get();
+              if (user && !isAuthenticated) {
+                set({ isAuthenticated: true });
+                Sentry.setUser({ id: String(user.id) });
+                void get().fetchProfile();
+              }
               return true;
             } catch (err) {
               console.warn('[AuthStore] Refresh failed:', err);
@@ -319,42 +343,10 @@ export const useAuthStore = create<AuthState>()(
         clearError: () => set({ error: null }),
 
         initialize: () => {
-          const state = get();
-
-          if (!state.token) {
-            set({ isAuthenticated: false, user: null });
-            return;
-          }
-
-          try {
-            const decoded = jwtDecode<{ exp: number }>(state.token);
-
-            const now = Math.floor(Date.now() / 1000);
-            if (decoded.exp && decoded.exp < now) {
-              console.warn('AuthStore: Token expired, clearing auth state');
-              // Another open tab may still be signed in and about to refresh.
-              inThisTabOnly(() => set({
-                token: null,
-                user: null,
-                isAuthenticated: false,
-              }));
-              return;
-            }
-
-            set({ isAuthenticated: true });
-
-            // Restore Sentry user context from persisted state
-            if (state.user) {
-              Sentry.setUser({ id: String(state.user.id) });
-            }
-          } catch (error) {
-            console.error('AuthStore: Failed to decode JWT, clearing auth state:', error);
-            set({
-              token: null,
-              user: null,
-              isAuthenticated: false,
-            });
-          }
+          // A second call while the startup refresh is out (React's StrictMode
+          // runs mount effects twice) would find no token and drop the user.
+          if (inFlightRefresh) return;
+          initializeSession(get, set, clearOrgData, syncSession);
         },
 
         fetchProfile: async () => {
@@ -408,7 +400,16 @@ export function syncSession(): boolean {
 
   if (!token) {
     // A refresh token alone is a session whose access token ran out, not a logout.
-    if (refreshToken || (!before.token && !before.refreshToken)) return false;
+    // It is the newest one, so the one held here may be spent: take it for this user.
+    if (refreshToken) {
+      const user = stored.user as User | null;
+      const sameUser = !!user && !!before.user && user.id === before.user.id;
+      if (before.refreshToken && refreshToken !== before.refreshToken && sameUser) {
+        inThisTabOnly(() => useAuthStore.setState({ refreshToken, user }));
+      }
+      return false;
+    }
+    if (!before.token && !before.refreshToken) return false;
     // Counted, so a form left open here is gone if someone else signs in next.
     inThisTabOnly(() => useAuthStore.setState({ ...SIGNED_OUT, takeovers: before.takeovers + 1 }));
     Sentry.setUser(null);
@@ -426,6 +427,8 @@ export function syncSession(): boolean {
       refreshToken,
       user,
       isAuthenticated: !idle,
+      // Signed in now, so nothing waits for a resume still out.
+      ...(idle ? {} : { isResumingSession: false }),
       takeovers: before.takeovers + (before.token && !same ? 1 : 0),
       profile: same ? before.profile : null,
     })

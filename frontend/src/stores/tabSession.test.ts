@@ -257,12 +257,15 @@ describe('one session in two tabs', () => {
   it('leaves the session alone when a login in another tab is refused', async () => {
     const [a] = await twoTabs();
     a.set({ token: jwt(1, 10, -60) });
+    // Tab C finds the expired token on load and resumes the session first.
     const c = await openTab(server);
+    await settle();
+    const refreshes = server.sent('POST /auth/refresh').length;
     const answer = server.answer.bind(server);
     server.answer = (key, token, body) => (key === 'POST /auth/login' ? { status: 401 } : answer(key, token, body));
     await expect(c.state().login('t@example.com', 'typo')).rejects.toThrow();
     expect(server.sent('POST /auth/login')).toHaveLength(1);
-    expect(server.sent('POST /auth/refresh')).toHaveLength(0);
+    expect(server.sent('POST /auth/refresh')).toHaveLength(refreshes);
     expect((await a.api.get('/assets')).status).toBe(200);
   });
 
@@ -292,6 +295,8 @@ describe('one session in two tabs', () => {
   it('keeps a scan made after the session ran out when another user logs in', async () => {
     const [a] = await twoTabs();
     a.set({ token: jwt(1, 10, -60) });
+    // Tab C tries the stored session on load and gets no answer before the login.
+    server.hold['POST /auth/refresh'] = new Promise(() => {});
     const c = await openTab(server);
     expect(c.state().isAuthenticated).toBe(false);
     // Without an org, so that only the change of user can clear the first one's data.

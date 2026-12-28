@@ -6,6 +6,16 @@
  * 2. sessionStorage (from the signed-out card's Log in CTA)
  * 3. Default to scan
  */
+/**
+ * Send someone who is signed out to the login screen, and back to the screen
+ * they were on once they have logged in.
+ */
+export function sendToLogin(): void {
+  const route = window.location.hash.slice(1).split('?')[0] || 'scan';
+  sessionStorage.setItem('redirectAfterLogin', route);
+  window.location.hash = '#login';
+}
+
 export function handleAuthRedirect(): void {
   // Priority 1: Check URL params (from AcceptInviteScreen flow)
   const hash = window.location.hash.slice(1); // Remove leading #
