@@ -1,5 +1,6 @@
 import { defineConfig, devices } from '@playwright/test';
 import { loadRootEnv } from './tests/config/load-root-env';
+import { PROD_HOSTS } from './tests/e2e/assert-preconditions';
 
 // Load the repo-root .env.local (TRA-1195). This used to be a bare
 // dotenv.config({ path: '.env.local' }), which resolved against the CWD —
@@ -97,7 +98,15 @@ export default defineConfig({
   projects: [
     {
       name: 'chromium',
-      use: { ...devices['Desktop Chrome'] },
+      use: {
+        ...devices['Desktop Chrome'],
+        // globalSetup refuses production by this run's own environment. A dev server that
+        // was already running can still point the app there, so the browser refuses it too.
+        // The * covers a trailing dot.
+        launchOptions: {
+          args: [`--host-resolver-rules=${PROD_HOSTS.map((host) => `MAP ${host}* ^NOTFOUND`).join(', ')}`],
+        },
+      },
     },
   ],
   // When PLAYWRIGHT_BASE_URL is set, tests run against a remote deployment

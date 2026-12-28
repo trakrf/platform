@@ -12,7 +12,7 @@ import { combineScans } from './combineScans';
 import { createStoreWithTracking } from './createStore';
 import { lookupApi } from '@/lib/api/lookup';
 import { ensureOrgContext } from '@/lib/auth/orgContext';
-import { isSessionChange } from '@/lib/auth/tokenOrg';
+import { isSessionChange, orgIdOf } from '@/lib/auth/tokenOrg';
 import { isThisTabOnly, tabStorage } from '@/lib/auth/sharedStorage';
 
 // Module-level canary: track which org enrichment data belongs to
@@ -611,6 +611,11 @@ export const useTagStore = create<TagState>()(
 
 // Re-enrich tags when user logs in (for tags scanned while anonymous)
 useAuthStore.subscribe((state, prevState) => {
+  // Another tab switched user or org. Drop the list before the page remounts: its first
+  // change, such as going to page 1, would save the old org's tags over the new scan.
+  const hadOrg = prevState.isAuthenticated && !!prevState.token && !!orgIdOf(prevState.token);
+  if (state.takeovers !== prevState.takeovers && state.token && hadOrg) useTagStore.getState().clearTags();
+
   if (state.isAuthenticated !== prevState.isAuthenticated) {
     // Add the scan another tab saved since, or this tab's copy would replace it.
     // `persist` is missing when the browser blocks storage.

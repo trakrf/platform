@@ -47,10 +47,17 @@ import (
 // Qualifying its built-ins as pg_catalog.* buys full hermeticity at no planner
 // cost, which is strictly better here than pinning the path.
 //
-// Add to this list only with the same justification: a body that cannot resolve
-// anything through the path at all, plus a reason the pin would cost something.
+// river_job_state_in_bitmask is the one entry whose built-ins are not qualified.
+// It is River's function, copied verbatim (000043), so its body is not ours to
+// edit. It calls only get_bit, which Postgres finds in pg_catalog first unless a
+// caller's path explicitly lists pg_catalog later, and it is not SECURITY DEFINER.
+//
+// Add one of our own functions only with normalize_tag_value's justification: a
+// body that cannot resolve anything through the path at all, plus a reason the
+// pin would cost something.
 var hermeticByConstruction = map[string]string{
-	"normalize_tag_value": "pg_catalog-qualified built-ins only; must stay inlinable for the generated column and ingest hot path (000017)",
+	"normalize_tag_value":        "pg_catalog-qualified built-ins only; must stay inlinable for the generated column and ingest hot path (000017)",
+	"river_job_state_in_bitmask": "River's own function, calls only the built-in get_bit; a pin would stop inlining, and river_job_unique_idx uses it (000043)",
 }
 
 // unpinnedFunctions returns every function in trakrf that neither pins a
