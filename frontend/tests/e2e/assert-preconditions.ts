@@ -33,7 +33,7 @@
  */
 
 /** Every hostname production answers on. Specs sign up users and create orgs there. */
-const PROD_HOSTS = ['app.trakrf.id', 'app.prod.gke.trakrf.id'];
+export const PROD_HOSTS = ['app.trakrf.id', 'app.prod.gke.trakrf.id'];
 
 /** Specs post to PLAYWRIGHT_BASE_URL and the app posts to VITE_API_URL, so check both. */
 function refuseProduction(): void {

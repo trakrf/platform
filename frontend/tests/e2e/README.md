@@ -148,7 +148,8 @@ launch — the remote deployment is treated as the server.
 
 Production is refused: the specs create users and orgs that nothing cleans up,
 so a run pointed at a production hostname stops before any request is sent. The
-hostnames are listed in `assert-preconditions.ts`.
+browser also can't reach those hostnames, in case a dev server you started
+yourself points the app at one. They are listed in `assert-preconditions.ts`.
 
 ### Skipping hardware-dependent specs
 

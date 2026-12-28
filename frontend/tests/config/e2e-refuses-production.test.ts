@@ -3,7 +3,8 @@
  * Playwright globalSetup must refuse one before sending any request.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import assertPreconditions from '../e2e/assert-preconditions';
+import assertPreconditions, { PROD_HOSTS } from '../e2e/assert-preconditions';
+import playwrightConfig from '../../playwright.config';
 
 const LOCAL = 'http://localhost:8080';
 const fetchSpy = vi.fn();
@@ -30,6 +31,13 @@ describe('e2e runs refuse production', () => {
 
     await expect(assertPreconditions()).rejects.toThrow('pointed at production');
     expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('blocks production in every browser, for a dev server that points there', () => {
+    for (const project of playwrightConfig.projects!) {
+      const args = project.use?.launchOptions?.args?.join(' ');
+      for (const host of PROD_HOSTS) expect(args).toContain(`MAP ${host}* ^NOTFOUND`);
+    }
   });
 
   it.each([
