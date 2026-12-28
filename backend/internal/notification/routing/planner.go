@@ -30,6 +30,7 @@ type Store interface {
 	InsertNotificationEventIfAbsentTx(ctx context.Context, tx pgx.Tx, orgID int, e notificationevent.NotificationEvent) (int, bool, error)
 	InsertNotificationDeliveryIfAbsentTx(ctx context.Context, tx pgx.Tx, orgID int, d notificationdelivery.NotificationDelivery) (int64, bool, error)
 	SetNotificationDeliveryRiverJobIDTx(ctx context.Context, tx pgx.Tx, orgID int, id, riverJobID int64) error
+	ListActiveMemberIDsTx(ctx context.Context, tx pgx.Tx, orgID int) ([]int, error)
 }
 
 var _ Store = (*storage.Storage)(nil)
@@ -56,11 +57,14 @@ type RecipientOutcome struct {
 
 // Result reports one Plan. Outcome is set when the whole event ended one way
 // (unentitled, duplicate, asset deleted, no subscribers); otherwise it is
-// empty and Recipients carries the outcomes.
+// empty and Recipients carries the outcomes. Members carries the in-app
+// alerts, one per active org member, written whenever the asset has a
+// subscriber, even if every contact was skipped.
 type Result struct {
 	EventID    int
 	Outcome    Outcome
 	Recipients []RecipientOutcome
+	Members    []MemberOutcome
 }
 
 // sourceSpec is everything that differs between an alarm and a move.
@@ -123,14 +127,17 @@ type planned struct {
 	msg  DeliveryMessage
 }
 
-// scheduled is what the transaction wrote.
+// scheduled is what the transaction wrote. results holds the contacts'
+// deliveries first, then one per member, in the order of members.
 type scheduled struct {
 	eventID   int
 	duplicate bool // the event already existed; nothing else was written
 	results   []outbox.BatchResult
+	members   []int
 }
 
-// Plan registers the event and enqueues one delivery per eligible subscriber.
+// Plan registers the event and enqueues one delivery per eligible subscriber,
+// and, when the asset has any subscriber, one in-app alert per active member.
 // A returned error other than ErrInvalidTrigger is worth retrying: nothing
 // was written.
 func (p *DeliveryPlanner) Plan(ctx context.Context, t Trigger) (Result, error) {
@@ -179,7 +186,7 @@ func (p *DeliveryPlanner) plan(ctx context.Context, t Trigger, log zerolog.Logge
 		return Result{}, err
 	}
 	if !assetFound {
-		sch, err := p.schedule(ctx, t, occ, nil)
+		sch, err := p.schedule(ctx, t, occ, nil, nil)
 		if err != nil {
 			return Result{}, err
 		}
@@ -200,8 +207,16 @@ func (p *DeliveryPlanner) plan(ctx context.Context, t Trigger, log zerolog.Logge
 	if err != nil {
 		return Result{}, err
 	}
+	// Members are alerted about every asset someone subscribed to, even when
+	// no contact could be sent anything.
+	var inApp *InAppMessage
+	if len(subs) > 0 {
+		if inApp, err = p.buildInApp(t.Source, data); err != nil {
+			return Result{}, err
+		}
+	}
 
-	sch, err := p.schedule(ctx, t, occ, msgs)
+	sch, err := p.schedule(ctx, t, occ, msgs, inApp)
 	if err != nil {
 		return Result{}, err
 	}
@@ -281,8 +296,10 @@ func (p *DeliveryPlanner) buildMessages(source notificationevent.Source, occ not
 
 // schedule writes the event, every delivery and every send job in one
 // transaction. An event that already exists means an earlier run finished, so
-// nothing more is written.
-func (p *DeliveryPlanner) schedule(ctx context.Context, t Trigger, occ notificationevent.Occurrence, msgs []planned) (scheduled, error) {
+// nothing more is written. With inApp set, the org's active members are read
+// in the same transaction, which holds them until it ends, and each gets an
+// in-app delivery.
+func (p *DeliveryPlanner) schedule(ctx context.Context, t Trigger, occ notificationevent.Occurrence, msgs []planned, inApp *InAppMessage) (scheduled, error) {
 	var out scheduled
 	err := p.store.WithOrgTx(ctx, t.OrgID, func(tx pgx.Tx) error {
 		ev := notificationevent.NotificationEvent{
@@ -310,11 +327,22 @@ func (p *DeliveryPlanner) schedule(ctx context.Context, t Trigger, occ notificat
 				EventID: id, RecipientID: msg.RecipientID, AssetID: msg.AssetID, Payload: payload,
 			})
 		}
+		var members []int
+		if inApp != nil {
+			if members, err = p.store.ListActiveMemberIDsTx(ctx, tx, t.OrgID); err != nil {
+				return fmt.Errorf("routing: list members: %w", err)
+			}
+			memberCmds, err := memberCommands(t.OrgID, id, occ.AssetID, *inApp, members)
+			if err != nil {
+				return err
+			}
+			cmds = append(cmds, memberCmds...)
+		}
 		results, err := outbox.EnqueueBatchTx(ctx, tx, p.store, p.jobs, cmds)
 		if err != nil {
 			return err
 		}
-		out = scheduled{eventID: id, results: results}
+		out = scheduled{eventID: id, results: results, members: members}
 		return nil
 	})
 	if err != nil {
@@ -343,6 +371,9 @@ func (p *DeliveryPlanner) record(sch scheduled, cands []candidate, msgs []planne
 		if sch.results[i].Duplicate {
 			r.Outcome = OutcomeDuplicate
 		}
+	}
+	if len(sch.members) > 0 {
+		res.Members = memberOutcomes(sch.members, sch.results[len(msgs):])
 	}
 	return res
 }
@@ -379,6 +410,7 @@ func (p *DeliveryPlanner) finish(log zerolog.Logger, t Trigger, res Result) Resu
 	for o, n := range tally {
 		counts.Int(string(o), n)
 	}
+	p.finishMembers(log, counts, res.Members)
 	log.Info().Dict("outcomes", counts).Msg("notification planned")
 	return res
 }

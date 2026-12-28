@@ -38,6 +38,10 @@ type fakeStore struct {
 	locations map[int]string
 	subs      []notificationrecipient.Subscriber
 
+	members    []int
+	membersErr error
+	membersN   int
+
 	eventInserted bool
 	events        []notificationevent.NotificationEvent
 	deliveries    []notificationdelivery.NotificationDelivery
@@ -110,6 +114,11 @@ func (f *fakeStore) SetNotificationDeliveryRiverJobIDTx(context.Context, pgx.Tx,
 	return nil
 }
 
+func (f *fakeStore) ListActiveMemberIDsTx(context.Context, pgx.Tx, int) ([]int, error) {
+	f.membersN++
+	return f.members, f.membersErr
+}
+
 type fakeJobs struct {
 	calls  int
 	failOn int
@@ -129,7 +138,7 @@ func (r fakeRenderer) Render(_ notificationevent.Source, ch notificationdelivery
 	if r.err != nil {
 		return Rendered{}, r.err
 	}
-	if ch == notificationdelivery.ChannelEmail {
+	if ch == notificationdelivery.ChannelEmail || ch == notificationdelivery.ChannelInApp {
 		return Rendered{Subject: "SUBJECT-TEXT", Body: "BODY-TEXT"}, nil
 	}
 	return Rendered{Body: "BODY-TEXT"}, nil
