@@ -19,7 +19,7 @@ func TestChannel_TargetsMember(t *testing.T) {
 	}
 }
 
-// The database's channel CHECK on notification_deliveries (migration 000071)
+// The database's channel CHECK on notification_deliveries (migration 000073)
 // allows exactly these values; a new channel needs a migration as well.
 func TestChannelValuesMatchSchema(t *testing.T) {
 	got := []string{string(ChannelEmail), string(ChannelSMS), string(ChannelInApp)}
