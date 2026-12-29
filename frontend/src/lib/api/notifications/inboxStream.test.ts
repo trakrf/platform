@@ -222,18 +222,39 @@ describe('openInboxStream', () => {
     expect(cb.onDown).toHaveBeenCalledTimes(7);
   });
 
-  it('resets the backoff after a successful open', async () => {
+  it('resets the backoff after a connection that stayed up', async () => {
     fetchMock.mockRejectedValueOnce(new Error('offline')).mockRejectedValueOnce(new Error('offline'));
     const b = controlledBody();
     fetchMock.mockResolvedValueOnce(ok(b.body));
     open();
     await vi.advanceTimersByTimeAsync(3000); // 1 s + 2 s
     expect(cb.onOpen).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(30_000);
     b.end();
     await flush();
     fetchMock.mockResolvedValue(ok(controlledBody().body));
     await vi.advanceTimersByTimeAsync(1000);
     expect(fetchMock).toHaveBeenCalledTimes(4);
+  });
+
+  it('keeps backing off when connections open and end at once', async () => {
+    fetchMock.mockImplementation(async () => {
+      const b = controlledBody();
+      b.end();
+      return ok(b.body);
+    });
+    open();
+    await flush();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1999);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+    expect(cb.onOpen).toHaveBeenCalledTimes(4);
   });
 
   it('close() aborts the request and stops reconnecting', async () => {

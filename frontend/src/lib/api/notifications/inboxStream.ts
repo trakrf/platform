@@ -39,6 +39,10 @@ export function parseInboxEvents(state: { buffer: string }, chunk: string): Inbo
 
 const INITIAL_BACKOFF_MS = 1000;
 const MAX_BACKOFF_MS = 15_000;
+// A connection that stayed up this long was healthy, so the backoff starts over.
+// Resetting on open instead would let a server that accepts and closes at once
+// drive a reconnect, and a refetch, every second.
+const HEALTHY_MS = 30_000;
 
 export interface InboxStreamHandle {
   close: () => void;
@@ -66,6 +70,7 @@ export function openInboxStream(opts: {
     while (!closed) {
       controller = new AbortController();
       const state = { buffer: '' };
+      let openedAt: number | null = null;
       try {
         const token = opts.getToken();
         const resp = await fetch(`${opts.baseURL}/notification-inbox/stream`, {
@@ -83,7 +88,7 @@ export function openInboxStream(opts: {
         refreshed = false;
         if (!resp.ok || !resp.body) throw new Error(`stream HTTP ${resp.status}`);
         opts.onOpen();
-        backoff = INITIAL_BACKOFF_MS;
+        openedAt = Date.now();
         const reader = resp.body.getReader();
         const decoder = new TextDecoder();
         for (;;) {
@@ -104,6 +109,7 @@ export function openInboxStream(opts: {
         if (closed) return;
         opts.onDown(err);
       }
+      if (openedAt !== null && Date.now() - openedAt >= HEALTHY_MS) backoff = INITIAL_BACKOFF_MS;
       await new Promise((r) => setTimeout(r, backoff));
       backoff = Math.min(backoff * 2, MAX_BACKOFF_MS);
     }
