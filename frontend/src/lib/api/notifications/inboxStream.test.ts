@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { openInboxStream, parseInboxEvents, type InboxStreamHandle } from './inboxStream';
+import { IDLE_TIMEOUT_MS, openInboxStream, parseInboxEvents, type InboxStreamHandle } from './inboxStream';
 
 const frame = (name: string, data: unknown = {}) => `event: ${name}\ndata: ${JSON.stringify(data)}\n\n`;
 
@@ -278,6 +278,58 @@ describe('openInboxStream', () => {
     await flush();
     handle?.close();
     await vi.advanceTimersByTimeAsync(60_000);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('aborts a stream that opens and then goes silent, and reconnects', async () => {
+    const b = controlledBody();
+    fetchMock.mockResolvedValue(ok(b.body));
+    open();
+    await flush();
+    expect(cb.onOpen).toHaveBeenCalledTimes(1);
+    const signal = (fetchMock.mock.calls[0][1] as { signal: AbortSignal }).signal;
+    await vi.advanceTimersByTimeAsync(IDLE_TIMEOUT_MS - 1);
+    expect(cb.onDown).not.toHaveBeenCalled();
+    expect(signal.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(signal.aborted).toBe(true);
+    expect(cb.onDown).toHaveBeenCalledTimes(1);
+    expect(cb.onDown).toHaveBeenCalledWith(new Error('stream idle'));
+    fetchMock.mockResolvedValue(ok(controlledBody().body));
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(cb.onOpen).toHaveBeenCalledTimes(2);
+  });
+
+  it('counts heartbeat pings as traffic', async () => {
+    const b = controlledBody();
+    fetchMock.mockResolvedValue(ok(b.body));
+    open();
+    await flush();
+    for (let i = 0; i < 6; i++) {
+      await vi.advanceTimersByTimeAsync(20_000);
+      b.push(': ping\n\n');
+      await flush();
+    }
+    // 120 s up, well past the idle timeout, and never torn down.
+    expect(cb.onDown).not.toHaveBeenCalled();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    // Silence after the last ping still trips it.
+    await vi.advanceTimersByTimeAsync(IDLE_TIMEOUT_MS);
+    expect(cb.onDown).toHaveBeenCalledTimes(1);
+  });
+
+  it('close() while idle leaves no timer running', async () => {
+    const b = controlledBody();
+    fetchMock.mockResolvedValue(ok(b.body));
+    open();
+    await flush();
+    await vi.advanceTimersByTimeAsync(IDLE_TIMEOUT_MS / 2);
+    handle?.close();
+    await flush();
+    expect(vi.getTimerCount()).toBe(0);
+    await vi.advanceTimersByTimeAsync(IDLE_TIMEOUT_MS * 2);
+    expect(cb.onDown).not.toHaveBeenCalled();
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });

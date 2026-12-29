@@ -43,6 +43,10 @@ const MAX_BACKOFF_MS = 15_000;
 // Resetting on open instead would let a server that accepts and closes at once
 // drive a reconnect, and a refetch, every second.
 const HEALTHY_MS = 30_000;
+/** No bytes for this long means the connection is dead even if it never closed:
+ *  the attempt is aborted and goes down the onDown + backoff path. The server
+ *  sends a `: ping` comment every 20 s, and any bytes, pings included, count. */
+export const IDLE_TIMEOUT_MS = 45_000;
 
 export interface InboxStreamHandle {
   close: () => void;
@@ -65,18 +69,44 @@ export function openInboxStream(opts: {
   let backoff = INITIAL_BACKOFF_MS;
   // One immediate retry per refresh: a second 401 in a row waits out the backoff.
   let refreshed = false;
+  let idleTimer: ReturnType<typeof setTimeout> | null = null;
+  // Rejects the current attempt's pending fetch or read: on idle, and on close()
+  // so the loop exits even if the body ignores the abort.
+  let interrupt: ((err: Error) => void) | null = null;
+
+  const clearIdle = () => {
+    if (idleTimer !== null) clearTimeout(idleTimer);
+    idleTimer = null;
+  };
 
   const run = async () => {
     while (!closed) {
-      controller = new AbortController();
+      const attempt = new AbortController();
+      controller = attempt;
       const state = { buffer: '' };
       let openedAt: number | null = null;
+      let fail: (err: Error) => void = () => {};
+      const interrupted = new Promise<never>((_, reject) => (fail = reject));
+      interrupted.catch(() => {}); // it may reject while nothing awaits it
+      interrupt = fail;
+      const armIdle = () => {
+        clearIdle();
+        idleTimer = setTimeout(() => {
+          idleTimer = null;
+          attempt.abort();
+          fail(new Error('stream idle'));
+        }, IDLE_TIMEOUT_MS);
+      };
       try {
+        armIdle();
         const token = opts.getToken();
-        const resp = await fetch(`${opts.baseURL}/notification-inbox/stream`, {
-          headers: { Accept: 'text/event-stream', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
-          signal: controller.signal,
-        });
+        const resp = await Promise.race([
+          fetch(`${opts.baseURL}/notification-inbox/stream`, {
+            headers: { Accept: 'text/event-stream', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+            signal: attempt.signal,
+          }),
+          interrupted,
+        ]);
         if (resp.status === 401) {
           if (refreshed || !(await opts.onUnauthorized())) {
             refreshed = false;
@@ -89,17 +119,19 @@ export function openInboxStream(opts: {
         if (!resp.ok || !resp.body) throw new Error(`stream HTTP ${resp.status}`);
         opts.onOpen();
         openedAt = Date.now();
+        armIdle();
         const reader = resp.body.getReader();
         const decoder = new TextDecoder();
         for (;;) {
-          const { value, done } = await reader.read();
+          const { value, done } = await Promise.race([reader.read(), interrupted]);
           if (done) break;
+          armIdle();
           const events = parseInboxEvents(state, decoder.decode(value, { stream: true }));
           const hints = events.filter((e) => e.type !== 'evicted');
           if (hints.length > 0) opts.onEvents(hints);
           if (hints.length < events.length) {
             closed = true;
-            controller.abort();
+            attempt.abort();
             opts.onEvicted();
             return;
           }
@@ -108,6 +140,9 @@ export function openInboxStream(opts: {
       } catch (err) {
         if (closed) return;
         opts.onDown(err);
+      } finally {
+        clearIdle();
+        interrupt = null;
       }
       if (openedAt !== null && Date.now() - openedAt >= HEALTHY_MS) backoff = INITIAL_BACKOFF_MS;
       await new Promise((r) => setTimeout(r, backoff));
@@ -119,7 +154,9 @@ export function openInboxStream(opts: {
   return {
     close: () => {
       closed = true;
+      clearIdle();
       controller?.abort();
+      interrupt?.(new Error('closed'));
     },
   };
 }
