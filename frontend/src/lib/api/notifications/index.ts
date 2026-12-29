@@ -120,11 +120,13 @@ export const notificationsApi = {
    * Mark one inbox entry viewed. 404 when it is not the caller's.
    * POST /api/v1/notification-inbox/:id/view
    */
-  viewInboxItem: (id: number) => apiClient.post<void>(`/notification-inbox/${id}/view`),
+  // `{}`, not no body: axios drops Content-Type from a bodiless request, and
+  // the server answers 415 to a POST that is not application/json.
+  viewInboxItem: (id: number) => apiClient.post<void>(`/notification-inbox/${id}/view`, {}),
 
   /**
    * Mark every inbox entry viewed.
    * POST /api/v1/notification-inbox/view-all
    */
-  viewAllInbox: () => apiClient.post<void>('/notification-inbox/view-all'),
+  viewAllInbox: () => apiClient.post<void>('/notification-inbox/view-all', {}),
 };

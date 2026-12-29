@@ -137,12 +137,12 @@ describe('notificationsApi', () => {
 
     it('posts to view one entry', async () => {
       await notificationsApi.viewInboxItem(7);
-      expect(apiClient.post).toHaveBeenCalledWith('/notification-inbox/7/view');
+      expect(apiClient.post).toHaveBeenCalledWith('/notification-inbox/7/view', {});
     });
 
     it('posts to view every entry', async () => {
       await notificationsApi.viewAllInbox();
-      expect(apiClient.post).toHaveBeenCalledWith('/notification-inbox/view-all');
+      expect(apiClient.post).toHaveBeenCalledWith('/notification-inbox/view-all', {});
     });
 
     it('returns the view responses unchanged', async () => {
