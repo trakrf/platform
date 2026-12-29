@@ -118,12 +118,17 @@ describe('MembersScreen', () => {
 
   describe('Add member', () => {
     beforeEach(() => {
+      window.__APP_CONFIG__ = { emailOff: true };
       vi.mocked(orgsApi.listMembers).mockResolvedValue({
         data: { data: [] },
       } as unknown as Awaited<ReturnType<typeof orgsApi.listMembers>>);
       vi.mocked(orgsApi.listInvitations).mockResolvedValue({
         data: { data: [] },
       } as unknown as Awaited<ReturnType<typeof orgsApi.listInvitations>>);
+    });
+
+    afterEach(() => {
+      delete window.__APP_CONFIG__;
     });
 
     const setSuperadmin = () =>
@@ -144,6 +149,14 @@ describe('MembersScreen', () => {
     };
 
     it('is hidden from an org admin who is not a superadmin', async () => {
+      render(<MembersScreen />);
+      await screen.findByText('No members found.');
+      expect(screen.queryByRole('button', { name: 'Add member' })).not.toBeInTheDocument();
+    });
+
+    it('is hidden from a superadmin where invitations can be emailed', async () => {
+      window.__APP_CONFIG__ = { emailOff: false };
+      setSuperadmin();
       render(<MembersScreen />);
       await screen.findByText('No members found.');
       expect(screen.queryByRole('button', { name: 'Add member' })).not.toBeInTheDocument();

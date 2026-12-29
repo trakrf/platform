@@ -27,6 +27,9 @@ type AppConfig struct {
 	// SentryEnvironment tags frontend events. It is the backend's APP_ENV, so
 	// both halves of one deploy report under the same environment name.
 	SentryEnvironment string `json:"sentryEnvironment"`
+	// EmailOff means this environment has no mail key, so no invitation can be
+	// sent and superadmins are offered a direct add instead.
+	EmailOff bool `json:"emailOff"`
 }
 
 type Handler struct {

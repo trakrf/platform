@@ -39,10 +39,9 @@ func userIDByEmail(t *testing.T, store *storage.Storage, email string) int {
 	return usr.ID
 }
 
-// newAdminOrgRouter passes a nil email client, so a pass here is also proof
-// that the add needs no RESEND_API_KEY.
 func TestAddMember_SuperadminAddsToForeignOrgAndCancelsInvite(t *testing.T) {
 	t.Setenv("JWT_SECRET", "test-secret-add-member")
+	t.Setenv("RESEND_API_KEY", "")
 	store, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 	ctx := context.Background()
@@ -88,6 +87,7 @@ func TestAddMember_SuperadminAddsToForeignOrgAndCancelsInvite(t *testing.T) {
 
 func TestAddMember_RefusalsChangeNothing(t *testing.T) {
 	t.Setenv("JWT_SECRET", "test-secret-add-member")
+	t.Setenv("RESEND_API_KEY", "")
 	store, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
 	pool := store.Pool().(*pgxpool.Pool)
@@ -146,4 +146,32 @@ func TestAddMember_RefusalsChangeNothing(t *testing.T) {
 	pending, err := store.HasPendingInvitation(ctx, org.ID, "admin@example.com")
 	require.NoError(t, err)
 	assert.True(t, pending, "a refused add leaves the invite alone")
+}
+
+// Where an invitation can be mailed, it is the only way in.
+func TestAddMember_RefusedWhereEmailIsSetUp(t *testing.T) {
+	t.Setenv("JWT_SECRET", "test-secret-add-member")
+	t.Setenv("RESEND_API_KEY", "re_test")
+	store, cleanup := testutil.SetupTestDB(t)
+	defer cleanup()
+	pool := store.Pool().(*pgxpool.Pool)
+	ctx := context.Background()
+
+	super := seedSessionUser(t, pool, "super@example.com", true)
+	seedSessionUser(t, pool, "new@example.com", false)
+	org, err := store.CreateOrganization(ctx, "Target Org", "target-org")
+	require.NoError(t, err)
+	_, err = store.CreateInvitation(ctx, org.ID, "new@example.com", models.RoleViewer, "hash-target",
+		userIDByEmail(t, store, "super@example.com"), time.Now().Add(time.Hour))
+	require.NoError(t, err)
+
+	w := postMember(t, store, super, org.ID, `{"email":"new@example.com","role":"manager"}`)
+	assert.Equal(t, http.StatusConflict, w.Code, w.Body.String())
+	assert.Contains(t, w.Body.String(), "Send an invitation instead")
+
+	_, err = store.GetUserOrgRole(ctx, userIDByEmail(t, store, "new@example.com"), org.ID)
+	assert.ErrorIs(t, err, storage.ErrOrgUserNotFound)
+	pending, err := store.HasPendingInvitation(ctx, org.ID, "new@example.com")
+	require.NoError(t, err)
+	assert.True(t, pending, "their invite is untouched")
 }

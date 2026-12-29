@@ -64,6 +64,11 @@ func OrgNotifyOverride() []string {
 	return nil
 }
 
+// Configured reports whether this environment has a mail key. Stage has none.
+func Configured() bool {
+	return strings.TrimSpace(os.Getenv("RESEND_API_KEY")) != ""
+}
+
 // getEnvironmentNotice returns an HTML notice for non-production environments.
 // Returns empty string for production/empty.
 func getEnvironmentNotice() string {

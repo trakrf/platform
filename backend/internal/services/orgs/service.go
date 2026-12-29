@@ -300,9 +300,18 @@ func (s *Service) ListMembers(ctx context.Context, orgID int) ([]organization.Or
 // ErrNoAccount is returned when adding a member whose email has no account.
 var ErrNoAccount = errors.New("no account with that email")
 
+// ErrInviteInstead is returned when adding a member where invitations can be emailed.
+var ErrInviteInstead = errors.New("email is configured, send an invitation")
+
 // AddMember adds an existing user to any org without an invitation. The caller
 // must be a superadmin, which the route enforces.
-func (s *Service) AddMember(ctx context.Context, orgID int, email string, role models.OrgRole) error {
+//
+// Only where there is no mail key. Everywhere else people join by invitation.
+func (s *Service) AddMember(ctx context.Context, orgID int, userEmail string, role models.OrgRole) error {
+	if email.Configured() {
+		return ErrInviteInstead
+	}
+
 	org, err := s.storage.GetOrganizationByID(ctx, orgID)
 	if err != nil {
 		return err
@@ -311,7 +320,7 @@ func (s *Service) AddMember(ctx context.Context, orgID int, email string, role m
 		return modelerrors.ErrOrgNotFound
 	}
 
-	usr, err := s.storage.GetUserByEmail(ctx, email)
+	usr, err := s.storage.GetUserByEmail(ctx, userEmail)
 	if err != nil {
 		return err
 	}

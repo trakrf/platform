@@ -61,12 +61,13 @@ func (h *Handler) ListMembers(w http.ResponseWriter, r *http.Request) {
 // @Failure 401 {object} modelerrors.ErrorResponse
 // @Failure 403 {object} modelerrors.ErrorResponse
 // @Failure 404 {object} modelerrors.ErrorResponse "No such organization, or no account with that email"
-// @Failure 409 {object} modelerrors.ErrorResponse "Already a member"
+// @Failure 409 {object} modelerrors.ErrorResponse "Already a member, or email is set up so an invitation is required"
 // @Failure 415 {object} modelerrors.ErrorResponse "unsupported_media_type"
 // @Failure 500 {object} modelerrors.ErrorResponse
 // @Security SessionAuth
 // @Router /api/v1/orgs/{id}/members [post]
-// AddMember puts an existing user into any organization without an invitation.
+// AddMember puts an existing user into any organization without an invitation,
+// where the environment has no mail key to send one with.
 // Authorization is enforced upstream by RequireSuperadmin.
 func (h *Handler) AddMember(w http.ResponseWriter, r *http.Request) {
 	requestID := middleware.GetRequestID(r.Context())
@@ -91,6 +92,9 @@ func (h *Handler) AddMember(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case err == nil:
 		httputil.WriteJSON(w, http.StatusCreated, map[string]any{"message": "Member added"})
+	case errors.Is(err, orgsservice.ErrInviteInstead):
+		httputil.WriteJSONError(w, r, http.StatusConflict, modelerrors.ErrConflict,
+			apierrors.MemberAddInviteInstead, requestID)
 	case errors.Is(err, modelerrors.ErrOrgNotFound):
 		httputil.Respond404(w, r, apierrors.OrgNotFound, requestID)
 	case errors.Is(err, orgsservice.ErrNoAccount):
