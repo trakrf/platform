@@ -130,6 +130,38 @@ describe('useInboxFeed', () => {
     expect(opened).toHaveLength(2);
   });
 
+  describe('evicted while visible', () => {
+    beforeEach(() => vi.useFakeTimers());
+    afterEach(() => vi.useRealTimers());
+
+    it('reopens after one poll interval', () => {
+      render();
+      act(() => opened[0].opts.onEvicted());
+      act(() => vi.advanceTimersByTime(14_999));
+      expect(opened).toHaveLength(1);
+      act(() => vi.advanceTimersByTime(1));
+      expect(opened).toHaveLength(2);
+    });
+
+    it('waits to be shown instead once hidden', () => {
+      render();
+      act(() => opened[0].opts.onEvicted());
+      act(() => setVisibility('hidden'));
+      act(() => vi.advanceTimersByTime(60_000));
+      expect(opened).toHaveLength(1);
+      act(() => setVisibility('visible'));
+      expect(opened).toHaveLength(2);
+    });
+
+    it('cancels the retry on unmount', () => {
+      const { unmount } = render();
+      act(() => opened[0].opts.onEvicted());
+      unmount();
+      act(() => vi.advanceTimersByTime(60_000));
+      expect(opened).toHaveLength(1);
+    });
+  });
+
   it('removes the eviction listener and closes the stream on unmount', () => {
     const remove = vi.spyOn(document, 'removeEventListener');
     const { unmount } = render();

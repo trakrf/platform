@@ -5,15 +5,18 @@
 // switch mints a new token and a new server-side scope, so the old stream must
 // close and a fresh one open. `live` tells the inbox query to stop polling.
 //
-// After an eviction (another window of this member took the slot) the stream
-// stays closed until this window is visible again, so two open windows do not
-// keep evicting each other; meanwhile the query falls back to polling.
+// After an eviction (another window of this member took the slot) a hidden
+// window stays closed until it is visible again, so windows do not keep
+// evicting each other; meanwhile the query falls back to polling. A window
+// evicted while visible retries after one poll interval, taking the slot back
+// from whichever window is oldest, most likely a hidden one.
 
 import { useEffect, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { openInboxStream } from '@/lib/api/notifications/inboxStream';
 import { API_BASE_URL, refreshSession } from '@/lib/api/client';
 import { useAuthStore } from '@/stores/authStore';
+import { INBOX_POLL_MS } from '@/hooks/notifications/useNotificationInbox';
 import { useOrgStore } from '@/stores/orgStore';
 
 export function useInboxFeed({ enabled }: { enabled: boolean }): {
@@ -32,9 +35,16 @@ export function useInboxFeed({ enabled }: { enabled: boolean }): {
 
     const refetch = () => queryClient.invalidateQueries({ queryKey: ['notificationInbox'] });
     let onVisible: (() => void) | null = null;
+    let retry: ReturnType<typeof setTimeout> | null = null;
     const stopWaiting = () => {
       if (onVisible) document.removeEventListener('visibilitychange', onVisible);
       onVisible = null;
+      if (retry !== null) clearTimeout(retry);
+      retry = null;
+    };
+    const reopen = () => {
+      stopWaiting();
+      setReopenTick((n) => n + 1);
     };
 
     const handle = openInboxStream({
@@ -58,11 +68,16 @@ export function useInboxFeed({ enabled }: { enabled: boolean }): {
         setLive(false);
         stopWaiting();
         onVisible = () => {
-          if (document.visibilityState !== 'visible') return;
-          stopWaiting();
-          setReopenTick((n) => n + 1);
+          if (document.visibilityState === 'visible') {
+            reopen();
+          } else if (retry !== null) {
+            // Hidden now: wait to be shown rather than retake the slot.
+            clearTimeout(retry);
+            retry = null;
+          }
         };
         document.addEventListener('visibilitychange', onVisible);
+        if (document.visibilityState === 'visible') retry = setTimeout(reopen, INBOX_POLL_MS);
       },
     });
 
