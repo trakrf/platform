@@ -15,6 +15,8 @@ type Channel string
 const (
 	ChannelEmail Channel = "email"
 	ChannelSMS   Channel = "sms"
+	// ChannelInApp is an alert shown in the app to one org member.
+	ChannelInApp Channel = "in_app"
 )
 
 type State string
@@ -82,6 +84,11 @@ type NotificationDelivery struct {
 	EventID     *int
 	RecipientID *int
 	AssetID     *int
+	// UserID is the org member an in-app delivery is for; nil for email and SMS.
+	UserID *int
+	// ViewedAt is when the member opened an in-app delivery; nil means unread.
+	// Only in-app deliveries have it.
+	ViewedAt *time.Time
 	// Payload is the rendered message as raw JSON; nil means NULL. It holds
 	// the recipient's address and message text, so never log it.
 	Payload []byte
