@@ -2,6 +2,8 @@ import { useMutation, useQuery, useQueryClient, type QueryKey } from '@tanstack/
 import { useOrgStore } from '@/stores/orgStore';
 import { notificationsApi } from '@/lib/api/notifications';
 import { ensureOrgContext } from '@/lib/auth/orgContext';
+import { sameUserAndOrg } from '@/lib/auth/tokenOrg';
+import { useAuthStore } from '@/stores/authStore';
 import type { InboxItem, ListInboxResponse } from '@/types/notifications';
 
 const INBOX_KEY = 'notificationInbox';
@@ -67,6 +69,18 @@ export function useNotificationInbox({
 
 type Snapshot = [QueryKey, ListInboxResponse | undefined][];
 
+/** What a pending mutation restores on failure, and for whom it was taken. */
+interface Context {
+  snapshot: Snapshot;
+  token: string | null;
+}
+
+/** Whether `token` is still for the signed-in user and org. */
+function sameSession(token: string | null): boolean {
+  const now = useAuthStore.getState().token;
+  return token === now || (!!token && !!now && sameUserAndOrg(token, now));
+}
+
 /** Marks one or all entries viewed, optimistically in every cached page. */
 export function useInboxMutations() {
   const queryClient = useQueryClient();
@@ -76,7 +90,8 @@ export function useInboxMutations() {
   // Applies `update` to every cached page and returns what they held before.
   const optimistic = async (
     update: (page: ListInboxResponse, viewedAt: string) => ListInboxResponse,
-  ): Promise<{ snapshot: Snapshot }> => {
+  ): Promise<Context> => {
+    const token = useAuthStore.getState().token;
     await queryClient.cancelQueries({ queryKey: prefix });
     const snapshot = queryClient.getQueriesData<ListInboxResponse>({
       queryKey: prefix,
@@ -85,10 +100,13 @@ export function useInboxMutations() {
     queryClient.setQueriesData<ListInboxResponse>({ queryKey: prefix }, (page) =>
       page ? update(page, viewedAt) : page,
     );
-    return { snapshot };
+    return { snapshot, token };
   };
 
-  const restore = (context: { snapshot: Snapshot } | undefined) => {
+  // The key holds only the org, so a snapshot taken for one member must not be
+  // written back once another has signed in: it would show them these alerts.
+  const restore = (context: Context | undefined) => {
+    if (!context || !sameSession(context.token)) return;
     for (const [key, data] of context?.snapshot ?? []) queryClient.setQueryData(key, data);
   };
 

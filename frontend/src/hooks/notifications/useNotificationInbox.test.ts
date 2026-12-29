@@ -4,6 +4,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { useNotificationInbox, useInboxMutations, INBOX_POLL_MS } from './useNotificationInbox';
 import { notificationsApi } from '@/lib/api/notifications';
+import { useAuthStore } from '@/stores/authStore';
 import type { InboxItem, ListInboxResponse } from '@/types/notifications';
 
 vi.mock('@/lib/api/notifications');
@@ -33,6 +34,9 @@ const page = (items: InboxItem[], unread: number, perPage: number): ListInboxRes
   pagination: { total: items.length, page: 1, per_page: perPage },
   unread_count: unread,
 });
+
+const jwt = (user: number, org: number) =>
+  `h.${btoa(JSON.stringify({ user_id: user, current_org_id: org }))}.s`;
 
 const BELL_KEY = ['notificationInbox', 7, { page: 1, per_page: 5 }];
 const SCREEN_KEY = ['notificationInbox', 7, { page: 1, per_page: 20 }];
@@ -131,6 +135,7 @@ describe('useInboxMutations', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    useAuthStore.setState({ token: jwt(1, 7) });
     queryClient = createClient();
     queryClient.setQueryData(BELL_KEY, page([item(1), item(2, '2026-12-02T00:00:00Z')], 3, 5));
     queryClient.setQueryData(
@@ -199,6 +204,50 @@ describe('useInboxMutations', () => {
 
     expect(cached(BELL_KEY)).toEqual(before.bell);
     expect(cached(SCREEN_KEY)).toEqual(before.screen);
+  });
+
+  // Another member signs in to the same org while the request is pending; the
+  // org data is cleared for them, and the failure must not put these back.
+  it.each([
+    ['markViewed', () => vi.mocked(notificationsApi.viewInboxItem)],
+    ['markAllViewed', () => vi.mocked(notificationsApi.viewAllInbox)],
+  ] as const)('%s does not roll back once another member has signed in', async (name, api) => {
+    const request = deferred();
+    api().mockReturnValue(request.promise as never);
+    const result = renderMutations();
+
+    let done!: Promise<void>;
+    act(() => {
+      done = name === 'markViewed' ? result.current.markViewed(1) : result.current.markAllViewed();
+    });
+    await waitFor(() => expect(cached(BELL_KEY).unread_count).toBeLessThan(3));
+
+    useAuthStore.setState({ token: jwt(2, 7) });
+    queryClient.removeQueries({ queryKey: ['notificationInbox'] });
+    request.reject(new Error('Unauthorized'));
+    await act(() => expect(done).rejects.toThrow('Unauthorized'));
+
+    expect(queryClient.getQueryData(BELL_KEY)).toBeUndefined();
+    expect(queryClient.getQueryData(SCREEN_KEY)).toBeUndefined();
+  });
+
+  it('still rolls back after a token refresh for the same member and org', async () => {
+    const before = cached(BELL_KEY);
+    const request = deferred();
+    vi.mocked(notificationsApi.viewAllInbox).mockReturnValue(request.promise as never);
+    const result = renderMutations();
+
+    let done!: Promise<void>;
+    act(() => {
+      done = result.current.markAllViewed();
+    });
+    await waitFor(() => expect(cached(BELL_KEY).unread_count).toBe(0));
+
+    useAuthStore.setState({ token: `${jwt(1, 7)}x` });
+    request.reject(new Error('boom'));
+    await act(() => expect(done).rejects.toThrow('boom'));
+
+    expect(cached(BELL_KEY)).toEqual(before);
   });
 
   it('marks everything viewed and zeroes the unread count', async () => {

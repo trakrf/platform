@@ -1,11 +1,12 @@
 import React, { type ReactNode } from 'react';
-import { renderHook, act, cleanup } from '@testing-library/react';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { renderHook, act, cleanup, waitFor } from '@testing-library/react';
+import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { useInboxFeed } from './useInboxFeed';
 import { openInboxStream, type InboxStreamHandle } from '@/lib/api/notifications/inboxStream';
 import { refreshSession } from '@/lib/api/client';
 import { useOrgStore } from '@/stores/orgStore';
+import { useAuthStore } from '@/stores/authStore';
 
 // Stub only the transport and the token refresh; the hook's lifecycle is real.
 vi.mock('@/lib/api/notifications/inboxStream', () => ({
@@ -23,6 +24,16 @@ interface OpenedStream {
   handle: InboxStreamHandle & { close: ReturnType<typeof vi.fn> };
 }
 
+let tokenSerial = 0;
+const jwt = (org: number) =>
+  `h.${btoa(JSON.stringify({ user_id: 1, current_org_id: org, n: ++tokenSerial }))}.s`;
+
+// The org the server scopes the stream by.
+function setTokenOrg(id: number | null) {
+  useAuthStore.setState({ token: id === null ? null : jwt(id) });
+}
+
+// The profile's org, which the stream does not follow.
 function setActiveOrg(id: number | null) {
   useOrgStore.setState({
     currentOrg: id === null ? null : ({ id, name: `Org ${id}`, role: 'admin' } as never),
@@ -60,6 +71,7 @@ describe('useInboxFeed', () => {
     queryClient = new QueryClient();
     invalidate = vi.spyOn(queryClient, 'invalidateQueries').mockResolvedValue();
     setActiveOrg(1);
+    setTokenOrg(1);
   });
 
   afterEach(() => {
@@ -95,20 +107,59 @@ describe('useInboxFeed', () => {
     expect(opened).toHaveLength(1);
   });
 
-  it('closes the stream and opens a fresh one when the active org changes', () => {
+  it("reopens when the token's org changes, even with the profile's org unchanged", () => {
     render();
-    act(() => setActiveOrg(2));
+    act(() => setTokenOrg(2));
     expect(opened[0].handle.close).toHaveBeenCalledTimes(1);
     expect(opened).toHaveLength(2);
+    expect(useOrgStore.getState().currentOrg?.id).toBe(1);
   });
 
-  it('opens nothing while disabled or without an org', () => {
+  it("keeps the stream across a token refresh in the same org and a profile org change", () => {
+    render();
+    act(() => setTokenOrg(1));
+    act(() => setActiveOrg(2));
+    expect(opened).toHaveLength(1);
+    expect(opened[0].handle.close).not.toHaveBeenCalled();
+  });
+
+  it('opens nothing while disabled or without an org in the token', () => {
     const { rerender } = render(false);
     expect(opened).toHaveLength(0);
 
-    act(() => setActiveOrg(null));
+    act(() => setTokenOrg(0));
     rerender({ on: true });
     expect(opened).toHaveLength(0);
+
+    act(() => setTokenOrg(null));
+    expect(opened).toHaveLength(0);
+  });
+
+  it('restarts a first load in flight when a hint arrives, so its answer is not stale', async () => {
+    invalidate.mockRestore();
+    let release!: (value: string) => void;
+    const queryFn = vi
+      .fn<() => Promise<string>>()
+      .mockImplementationOnce(() => new Promise((resolve) => (release = resolve)))
+      .mockResolvedValue('fresh');
+    const { result } = renderHook(
+      () => {
+        useInboxFeed({ enabled: true });
+        return useQuery({ queryKey: ['notificationInbox', 1, { page: 1 }], queryFn });
+      },
+      {
+        wrapper: ({ children }: { children: ReactNode }) =>
+          React.createElement(QueryClientProvider, { client: queryClient }, children),
+      },
+    );
+    await waitFor(() => expect(queryFn).toHaveBeenCalledTimes(1));
+
+    // The alert lands after the server read the inbox for the first load.
+    act(() => opened[0].opts.onEvents([{ type: 'created' }]));
+    act(() => release('stale'));
+
+    await waitFor(() => expect(result.current.data).toBe('fresh'));
+    expect(queryFn).toHaveBeenCalledTimes(2);
   });
 
   it('stays closed after an eviction until the window is visible again, then reopens once', () => {
