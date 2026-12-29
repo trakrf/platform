@@ -25,6 +25,15 @@ type DeliveryMessage struct {
 	OccurredAt  time.Time                    `json:"occurred_at"`
 }
 
+// InAppMessage is the stored text of an alert shown in the app to one org
+// member: payload {"title", "body"}. It names no contact and no address. The
+// member, the event and the asset are columns on the delivery row, not part
+// of the message.
+type InAppMessage struct {
+	Title string `json:"title"`
+	Body  string `json:"body"`
+}
+
 // deliveryID is the stable identity of one event x recipient x channel: the
 // same trigger planned twice yields the same id, so the outbox can refuse the
 // second.
