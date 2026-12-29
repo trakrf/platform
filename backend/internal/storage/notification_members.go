@@ -19,16 +19,29 @@ const activeMemberFilter = `
 // order, for in-app alerts. It holds them until tx ends, so none can be
 // removed before the alert rows naming them are written.
 //
-// Users are locked first, the order RemoveMember takes them in, so the two
-// never deadlock. The second statement reads the memberships afresh: after
-// waiting on a removal, the first one would still see the removed membership.
+// Users are locked first, the order RemoveMember takes them in. The second
+// statement reads the memberships afresh: after waiting on a removal, the
+// first one would still see the removed membership. It is limited to the
+// users the first statement locked, so it never returns a user whose row is
+// unlocked: writing that user's alert would wait on a RemoveMember that is
+// waiting on this transaction's membership lock, and deadlock. A member who
+// becomes active between the two statements is left out of this alert.
 func (s *Storage) ListActiveMemberIDsTx(ctx context.Context, tx pgx.Tx, orgID int) ([]int, error) {
-	if _, err := tx.Exec(ctx,
-		`SELECT u.id`+activeMemberFilter+` ORDER BY u.id FOR KEY SHARE OF u`, orgID); err != nil {
+	lockRows, err := tx.Query(ctx,
+		`SELECT u.id`+activeMemberFilter+` ORDER BY u.id FOR KEY SHARE OF u`, orgID)
+	if err != nil {
 		return nil, fmt.Errorf("failed to lock org members: %w", err)
 	}
+	locked, err := pgx.CollectRows(lockRows, pgx.RowTo[int])
+	if err != nil {
+		return nil, fmt.Errorf("failed to lock org members: %w", err)
+	}
+	if len(locked) == 0 {
+		return []int{}, nil
+	}
 	rows, err := tx.Query(ctx,
-		`SELECT ou.user_id`+activeMemberFilter+` ORDER BY ou.user_id FOR SHARE OF ou`, orgID)
+		`SELECT ou.user_id`+activeMemberFilter+` AND ou.user_id = ANY($2)
+		ORDER BY ou.user_id FOR SHARE OF ou`, orgID, locked)
 	if err != nil {
 		return nil, fmt.Errorf("failed to list org members: %w", err)
 	}

@@ -161,3 +161,55 @@ func TestListActiveMemberIDsTx_WaitsOutARemovalInFlight(t *testing.T) {
 		t.Fatal("lookup did not finish after the removal committed")
 	}
 }
+
+// waitForLookupBlocked waits until a session in this test's database is
+// waiting on a lock.
+func waitForLookupBlocked(t *testing.T, db *testutil.TestDB) {
+	t.Helper()
+	require.Eventually(t, func() bool {
+		var waiting int
+		err := db.AdminPool.QueryRow(context.Background(), `
+			SELECT count(*) FROM pg_stat_activity
+			WHERE datname = current_database() AND wait_event_type = 'Lock'`).Scan(&waiting)
+		return err == nil && waiting >= 1
+	}, 10*time.Second, 20*time.Millisecond, "lookup never waited on a lock")
+}
+
+// A member who becomes active after the users are locked is left out: their
+// users row was never locked, so writing their alert could deadlock with a
+// removal of them.
+func TestListActiveMemberIDsTx_LeavesOutAMemberActivatedMidLookup(t *testing.T) {
+	db := testutil.SetupTestDBFull(t)
+	ctx := context.Background()
+	orgID := testutil.CreateTestAccount(t, db.AdminPool)
+	existing := addNotifyMember(t, db, orgID, "existing@members.test", "active")
+	joining := addNotifyMember(t, db, orgID, "joining@members.test", "invited")
+
+	// Hold the existing member's users row so the lookup's first statement,
+	// its snapshot already taken, waits on it.
+	holder, err := db.AdminPool.Begin(ctx)
+	require.NoError(t, err)
+	defer holder.Rollback(ctx)
+	_, err = holder.Exec(ctx, `SELECT 1 FROM trakrf.users WHERE id = $1 FOR UPDATE`, existing)
+	require.NoError(t, err)
+
+	got := make(chan []int, 1)
+	go func() { got <- listActiveMembers(t, db, orgID) }()
+	waitForLookupBlocked(t, db)
+
+	// Activate the invited member while the first statement waits, so only
+	// the second statement's fresh read sees them as active.
+	_, err = db.AdminPool.Exec(ctx,
+		`UPDATE trakrf.org_users SET status = 'active' WHERE org_id = $1 AND user_id = $2`, orgID, joining)
+	require.NoError(t, err)
+	require.NoError(t, holder.Commit(ctx))
+
+	select {
+	case ids := <-got:
+		require.Equal(t, []int{existing}, ids, "the member activated mid-lookup is not listed")
+	case <-time.After(5 * time.Second):
+		t.Fatal("lookup did not finish after the holder committed")
+	}
+	require.ElementsMatch(t, []int{existing, joining}, listActiveMembers(t, db, orgID),
+		"the next lookup lists them")
+}
