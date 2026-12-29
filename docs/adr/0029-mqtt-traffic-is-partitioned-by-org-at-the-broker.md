@@ -1,7 +1,7 @@
 # ADR 0029 — MQTT traffic is partitioned by org at the broker
 
 Date: 2026-12-17
-Status: Accepted
+Status: Accepted; how the broker gets the logins (rules 9 and 10) changed 2026-12-28
 Tracking: TRA-857, TRA-1392
 
 ## Context
@@ -45,8 +45,9 @@ In detail:
    pattern readwrite %u/#
    ```
 
-   The org's login reads and writes under its slug and nowhere else. A new org
-   needs a login, not a new rule. A narrower login is named `<slug>.<name>` and
+   The org's login reads and writes under its slug and nowhere else. Where the
+   app writes the rules (rule 9), it gives each org's login this same rule by
+   name, `<slug>/#`. A narrower login is named `<slug>.<name>` and
    gets an explicit rule for its part of the org's topics. A slug cannot
    contain a dot, so the name cannot be another org's.
 
@@ -90,8 +91,8 @@ In detail:
 
 7. **A password changes by overlap.** A username has one password, so after a
    change in place, every device using it fails at its next reconnect until it
-   has the new one. Whether open connections are cut at once depends on the
-   broker and its plugin. Instead the org gets a second login for the duration,
+   has the new one, and the broker cuts their open connections as soon as it
+   reloads. Instead the org gets a second login for the duration,
    also named `<slug>.<name>`, with an explicit rule for all of the org's
    topics. Devices move one at a time, then the old login is deleted and the
    second one becomes the org's login. Recreating `<slug>` at that point would
@@ -106,19 +107,27 @@ In detail:
 
 9. **Device logins are managed in the app.** The org's login is in the org
    settings, and a device's own login is in that device's settings. The backend
-   creates and deletes them, so it is what enforces rules 5 and 6. The broker
-   checks them through an auth plugin, so a change takes effect without a broker
-   restart, which would disconnect every org. Until the plugin is in place,
-   logins are added to the password file by hand under the same rules, and each
-   change does restart the broker.
+   creates and deletes them, so it is what enforces rules 5 and 6. A
+   sidecar next to the broker copies them, with their topic rules, from the
+   app's database into the broker's own password and ACL files, and reloads the
+   broker when they change. A reload disconnects only the devices whose login was
+   deleted or got a new password. The broker never waits for the database: if it
+   is down, the last copy stays in use. The sidecar also refuses a rule outside
+   the login's slug, except one for a single device on the older base (rule 4).
 
-10. **A password is shown once and stored only as a hash.** The hash is one the
-    broker's plugin can check, such as bcrypt, Argon2id or PBKDF2, not the plain
-    SHA-256 used for API key secrets. Nobody can read a password back, including
-    us, so a device added later gets its own `<slug>.<name>` login unless the
-    org kept its password. An org that loses its password gets a new login by
-    overlap (rule 7). A device with its own login gets a new password without
-    affecting any other device.
+   The copy lags by seconds, and by longer if the sidecar cannot reach the
+   database. So the confirmation in rule 6 has to come from the sidecar. A fixed
+   wait is not one.
+
+10. **A password is shown once and stored only as a hash.** The hash is
+    Mosquitto's own PBKDF2-SHA512 format with 101 rounds, not the plain SHA-256
+    used for API key secrets. More rounds would pause the broker, which checks
+    every connected device again on each reload. So few are safe only because
+    the password is long and generated, so nobody may choose their own. Nobody
+    can read a password back, including us, so a device added later gets its
+    own `<slug>.<name>` login unless the org kept its password. An org that
+    loses its password gets a new login by overlap (rule 7). A device with its
+    own login gets a new password without affecting any other device.
     Where a provisioning script sets up the device, the script creates that
     device's login and writes the password in the same step, so nobody has to
     copy it.
@@ -134,6 +143,13 @@ In detail:
   as the only method.
 - **A broker per org.** The strongest isolation, at an operating cost we
   cannot carry.
+
+- **An auth plugin that queries the database** (mosquitto-go-auth). Mosquitto
+  waits for each answer, and the plugin puts no time limit on a query. In a
+  test with the database cut off silently, as when its node dies, one unknown
+  device signing in froze the broker for every org.
+- **Mosquitto's dynamic security plugin.** It keeps its own list of logins, so
+  the backend would have to push every change to it and keep the two in step.
 
 ## Consequences
 
@@ -157,7 +173,7 @@ In detail:
   broker: a login could not publish to or read another org's topics, including
   through `#` and `+` and between slugs where one is a prefix of the other.
 - The broker's configuration and the service logins live in trakrf/infra. Device
-  logins live in the app's database once the plugin is in place, and that is the
-  source of truth. If the plugin keeps its own list, as Mosquitto's dynamic
-  security does, the backend pushes every change to it. This ADR is the contract
-  both implement.
+  logins live in the app's database, and that is the source of truth. The
+  broker's files are a copy. If the broker's pod is replaced while the database
+  is down, only the service logins work until it is back. This ADR is the
+  contract both implement.
