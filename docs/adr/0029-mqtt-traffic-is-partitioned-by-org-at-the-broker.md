@@ -39,17 +39,20 @@ In detail:
    use it unless they have a narrower login of their own. After a password
    change the org's login may be named `<slug>.<name>` instead (rule 7).
 
-2. **One ACL rule covers every org:**
+2. **Every login has explicit ACL rules, and the broker has no pattern rule.**
+   An org's login, `<slug>` or the `<slug>.<name>` that replaces it after a
+   password change (rule 7), gets:
 
    ```
-   pattern readwrite %u/#
+   topic readwrite <slug>/#
    ```
 
-   The org's login reads and writes under its slug and nowhere else. Where the
-   app writes the rules (rule 9), it gives each org's login this same rule by
-   name, `<slug>/#`. A narrower login is named `<slug>.<name>` and
-   gets an explicit rule for its part of the org's topics. A slug cannot
-   contain a dot, so the name cannot be another org's.
+   It reads and writes under its slug and nowhere else, apart from the
+   exceptions in rule 4. A narrower login is also named `<slug>.<name>`, and gets
+   rules only for its part of the org's topics. A slug cannot contain a dot, so
+   the name cannot be another org's. A pattern rule on the username
+   (`%u/#`) would not do: it would give `acme.next` the topics under
+   `acme.next/`, not `acme/`.
 
 3. **A service is not an org.** The backend, the metrics exporter and the
    operator tools each have their own login with its own explicit rules.
@@ -87,6 +90,11 @@ In detail:
    The org's own logins are gone by step 3, so the backend clears the messages
    with its own service login (rule 3).
 
+   Nothing gives the confirmation in step 1 yet. Until something does, the slug
+   of a deleted org that has ever had a login stays reserved. The confirmation
+   must also hold for later passes: the sidecar (rule 9) reads the primary
+   database, because a lagging replica could bring a deleted login back.
+
    Renaming an org does not change its slug, so it needs nothing here.
 
 7. **A password changes by overlap.** A username has one password, so after a
@@ -105,6 +113,10 @@ In detail:
    slug can belong to different orgs in preview and prod. With a shared
    store, a preview org's login would open that slug on prod.
 
+   The store is the environment's database (rule 9), so a copy of another
+   environment's database brings that environment's logins with it. They are
+   removed from the copy before this environment's broker reads it.
+
 9. **Device logins are managed in the app.** The org's login is in the org
    settings, and a device's own login is in that device's settings. The backend
    creates and deletes them, so it is what enforces rules 5 and 6. A
@@ -119,9 +131,24 @@ In detail:
    database. So the confirmation in rule 6 has to come from the sidecar. A fixed
    wait is not one.
 
+   The sidecar reads the logins through one function, one row per topic rule:
+
+   ```sql
+   trakrf.mqtt_broker_logins()
+     returns table (username text, password_hash text, access text, topic text)
+   ```
+
+   `access` is `read`, `write` or `readwrite`. A login without a topic rule never
+   reaches the broker. The function is `SECURITY DEFINER` with a fixed
+   `search_path`. Because it returns hashes, the migration that creates it also
+   revokes `EXECUTE` from `PUBLIC`, and grants it to the sidecar's database role,
+   `trakrf-broker`, where that role exists. That role can read no table.
+
 10. **A password is shown once and stored only as a hash.** The hash is
-    Mosquitto's own PBKDF2-SHA512 format with 101 rounds, not the plain SHA-256
-    used for API key secrets. More rounds would pause the broker, which checks
+    Mosquitto's own PBKDF2-SHA512 format with 101 rounds,
+    `$7$101$<salt>$<hash>`, not the plain SHA-256 used for API key secrets. The
+    salt is 12 bytes and the hash 64, both in base64; the sidecar refuses any
+    other length. More rounds would pause the broker, which checks
     every connected device again on each reload. So few are safe only because
     the password is long and generated, so nobody may choose their own. Nobody
     can read a password back, including us, so a device added later gets its
@@ -139,7 +166,7 @@ In detail:
   them the minimum means a login to create, deliver and revoke for every device
   before any org is isolated.
 - **Client certificates** (TRA-1137). Stronger than a password, and the same
-  rule can key on the certificate's name. GL-S10 gateways make it impractical
+  rules can key on the certificate's name. GL-S10 gateways make it impractical
   as the only method.
 - **A broker per org.** The strongest isolation, at an operating cost we
   cannot carry.
