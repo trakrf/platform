@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/trakrf/platform/backend/internal/notification/phone"
 	"github.com/trakrf/platform/backend/migrations"
 )
 
@@ -55,7 +56,7 @@ func provisionStageCopy(ctx context.Context, t *testing.T, maxVersion uint) (str
 	pool = poolAs(ctx, t, dbURL, fileHistoryTestDB, "", "")
 	mustExec(ctx, t, pool, `
 		WITH o AS (INSERT INTO trakrf.organizations (name, identifier) VALUES ('Acme', 'acme') RETURNING id),
-		u AS (INSERT INTO trakrf.users (email, name, password_hash) VALUES ('a@example.com', 'A', 'keep-me') RETURNING id),
+		u AS (INSERT INTO trakrf.users (email, name, phone, password_hash) VALUES ('a@example.com', 'A', '(555) 123-4567', 'keep-me') RETURNING id),
 		k AS (INSERT INTO trakrf.api_keys (org_id, name, scopes, created_by, secret_hash)
 			SELECT o.id, 'key', '{assets:read}', u.id, 'h' FROM o, u RETURNING id),
 		r1 AS (INSERT INTO trakrf.refresh_tokens (token_type, user_id, token_hash, expires_at)
@@ -74,8 +75,8 @@ func provisionStageCopy(ctx context.Context, t *testing.T, maxVersion uint) (str
 	// Separate statements: the subscription trigger must see the asset and recipient.
 	mustExec(ctx, t, pool, `INSERT INTO trakrf.assets (org_id, name, external_key)
 		SELECT id, 'Forklift', 'forklift' FROM trakrf.organizations`)
-	mustExec(ctx, t, pool, `INSERT INTO trakrf.notification_recipients (org_id, name, email)
-		SELECT id, 'Owner', 'owner@example.com' FROM trakrf.organizations`)
+	mustExec(ctx, t, pool, `INSERT INTO trakrf.notification_recipients (org_id, name, email, phone)
+		SELECT id, 'Owner', 'owner@example.com', '+15551234567' FROM trakrf.organizations`)
 	mustExec(ctx, t, pool, `INSERT INTO trakrf.asset_notification_recipients (org_id, asset_id, recipient_id)
 		SELECT a.org_id, a.id, r.id FROM trakrf.assets a JOIN trakrf.notification_recipients r USING (org_id)`)
 	return dbURL, pool
@@ -105,8 +106,10 @@ func usable(ctx context.Context, t *testing.T, pool *pgxpool.Pool) map[string]in
 		"api_keys": "true", "refresh_tokens": "true", "org_invitations": "true",
 		"password_reset_tokens": "true", "webhooks": "true", "river_job": "true",
 		// The test-fire endpoint ignores is_active, so an address is usable by itself.
-		"output_devices":          "is_active OR base_url <> ''",
-		"notification_recipients": "is_active", "asset_notification_recipients": "is_active",
+		"output_devices":                "is_active OR base_url <> ''",
+		"asset_notification_recipients": "is_active",
+		"notification_recipients":       "is_active OR email NOT LIKE '%.invalid' OR phone NOT LIKE '+999%'",
+		"users":                         "email NOT LIKE '%.invalid' OR phone NOT LIKE '+999%'",
 	} {
 		var n int
 		if err := pool.QueryRow(ctx, "SELECT count(*) FROM trakrf."+table+" WHERE "+where).Scan(&n); err != nil {
@@ -149,8 +152,10 @@ func TestStageCopy_NothingUsableIsLeft(t *testing.T) {
 			dbURL, pool := provisionStageCopy(ctx, t, version)
 			assertUntouched(ctx, t, pool) // the fixture filled every table
 
-			if out, err := runMakeSafe(t, dbURL, "-v", "target=local"); err != nil {
-				t.Fatalf("script failed: %v\n%s", err, out)
+			for range 2 { // the second run must change nothing more
+				if out, err := runMakeSafe(t, dbURL, "-v", "target=local"); err != nil {
+					t.Fatalf("script failed: %v\n%s", err, out)
+				}
 			}
 			for table, n := range usable(ctx, t, pool) {
 				if n != 0 {
@@ -158,14 +163,25 @@ func TestStageCopy_NothingUsableIsLeft(t *testing.T) {
 				}
 			}
 
-			var hash string
+			var hash, userPhone, email, sms string
 			var devices int
-			if err := pool.QueryRow(ctx, `SELECT (SELECT password_hash FROM trakrf.users WHERE email = 'a@example.com'),
-				(SELECT count(*) FROM trakrf.output_devices)`).Scan(&hash, &devices); err != nil {
+			if err := pool.QueryRow(ctx, `SELECT u.password_hash, u.phone, r.email, r.phone,
+				(SELECT count(*) FROM trakrf.output_devices)
+				FROM trakrf.users u, trakrf.notification_recipients r
+				WHERE u.email = 'a@example.com.invalid'`).Scan(&hash, &userPhone, &email, &sms, &devices); err != nil {
 				t.Fatal(err)
 			}
 			if hash != "keep-me" || devices != 2 {
 				t.Errorf("password hash %q and %d devices, want both kept", hash, devices)
+			}
+			if userPhone != "+9995551234567" || email != "owner@example.com.invalid" || sms != "+99915551234567" {
+				t.Errorf("got user phone %q, recipient %q %q", userPhone, email, sms)
+			}
+			// What alert routing does with a number before it sends an SMS.
+			for _, number := range []string{userPhone, sms} {
+				if got, err := phone.NormalizeE164(number, "US"); err == nil {
+					t.Errorf("%s is still sendable, as %s", number, got)
+				}
 			}
 		})
 	}
