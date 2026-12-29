@@ -99,6 +99,60 @@ describe('notificationsApi', () => {
     });
   });
 
+  describe('inbox', () => {
+    it('lists the inbox with page params', async () => {
+      await notificationsApi.listInbox({ page: 2, per_page: 50 });
+      expect(apiClient.get).toHaveBeenCalledWith('/notification-inbox', {
+        params: { page: 2, per_page: 50 },
+      });
+    });
+
+    it('lists the inbox with no params by default', async () => {
+      await notificationsApi.listInbox();
+      expect(apiClient.get).toHaveBeenCalledWith('/notification-inbox', { params: {} });
+    });
+
+    it('returns the inbox page and unread count unchanged', async () => {
+      const response = {
+        data: {
+          data: [
+            {
+              id: 7,
+              asset_id: 3,
+              asset_name: 'Forklift 3',
+              type: 'alarm',
+              title: 'Alarm',
+              body: 'Forklift 3 left the yard',
+              sent_at: '2026-12-01T10:00:00Z',
+              viewed_at: null,
+            },
+          ],
+          pagination: { page: 1, per_page: 20, total: 1 },
+          unread_count: 1,
+        },
+      };
+      vi.mocked(apiClient.get).mockResolvedValue(response as never);
+      await expect(notificationsApi.listInbox()).resolves.toBe(response);
+    });
+
+    it('posts to view one entry', async () => {
+      await notificationsApi.viewInboxItem(7);
+      expect(apiClient.post).toHaveBeenCalledWith('/notification-inbox/7/view');
+    });
+
+    it('posts to view every entry', async () => {
+      await notificationsApi.viewAllInbox();
+      expect(apiClient.post).toHaveBeenCalledWith('/notification-inbox/view-all');
+    });
+
+    it('returns the view responses unchanged', async () => {
+      const response = { status: 204, data: '' };
+      vi.mocked(apiClient.post).mockResolvedValue(response as never);
+      await expect(notificationsApi.viewInboxItem(7)).resolves.toBe(response);
+      await expect(notificationsApi.viewAllInbox()).resolves.toBe(response);
+    });
+  });
+
   it('returns the axios response unchanged', async () => {
     const response = { data: { data: [{ id: 1, name: 'Ana' }] } };
     vi.mocked(apiClient.get).mockResolvedValue(response as never);

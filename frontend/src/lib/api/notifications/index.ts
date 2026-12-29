@@ -19,6 +19,8 @@ import type {
   UpdateNotificationSubscriptionRequest,
   ListNotificationAlertsResponse,
   NotificationAlertFilters,
+  ListInboxParams,
+  ListInboxResponse,
 } from '@/types/notifications';
 
 /**
@@ -105,4 +107,24 @@ export const notificationsApi = {
     apiClient.get<ListNotificationAlertsResponse>('/notification-alerts', {
       params: query,
     }),
+
+  /**
+   * The signed-in member's in-app inbox, newest first and paginated, with the
+   * inbox-wide unread count.
+   * GET /api/v1/notification-inbox
+   */
+  listInbox: (query: ListInboxParams = {}) =>
+    apiClient.get<ListInboxResponse>('/notification-inbox', { params: query }),
+
+  /**
+   * Mark one inbox entry viewed. 404 when it is not the caller's.
+   * POST /api/v1/notification-inbox/:id/view
+   */
+  viewInboxItem: (id: number) => apiClient.post<void>(`/notification-inbox/${id}/view`),
+
+  /**
+   * Mark every inbox entry viewed.
+   * POST /api/v1/notification-inbox/view-all
+   */
+  viewAllInbox: () => apiClient.post<void>('/notification-inbox/view-all'),
 };
