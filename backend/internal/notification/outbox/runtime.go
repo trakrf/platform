@@ -36,6 +36,9 @@ func NewRuntime(pool *pgxpool.Pool, adapter ChannelAdapter, store deliveryWorker
 	client, err := river.NewClient(riverpgxv5.New(pool), &river.Config{
 		Queues: map[string]river.QueueConfig{
 			river.QueueDefault: {MaxWorkers: 10},
+			// In-app jobs run the same delivery worker on their own workers,
+			// so a large member fan-out never queues ahead of an email or SMS.
+			InAppQueue: {MaxWorkers: 10},
 		},
 		Workers: workers,
 		// Under serve's 5s shutdown budget: after a soft Stop, a send still

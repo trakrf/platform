@@ -190,6 +190,7 @@ func TestEnqueueBatch_MixedInsertedAndDuplicateKeepsInputOrder(t *testing.T) {
 	}, jobs.args)
 	for _, opts := range jobs.opts {
 		require.Equal(t, 6, opts.MaxAttempts)
+		require.Empty(t, opts.Queue, "email stays on the default queue")
 	}
 	require.Equal(t, map[int64]int64{101: 9001, 102: 9002}, store.links)
 
@@ -271,6 +272,26 @@ func TestEnqueueBatchTx_MapsMemberOfAnInAppDelivery(t *testing.T) {
 	require.Nil(t, got.RecipientID, "an in-app delivery targets a member, not a contact")
 	require.Equal(t, 9, *got.EventID)
 	require.Equal(t, 77, *got.AssetID)
+}
+
+func TestEnqueueBatchTx_PutsInAppJobsOnTheirOwnQueue(t *testing.T) {
+	store := newFakeBatchStore()
+	jobs := &fakeInserter{}
+	email := batchCmd("evt-9:contact-1:email")
+	sms := batchCmd("evt-9:contact-1:sms")
+	sms.Channel = notificationdelivery.ChannelSMS
+	inApp := outbox.Command{DeliveryID: "evt-9:member-31:in_app", OrgID: 42, Channel: notificationdelivery.ChannelInApp, UserID: 31}
+
+	_, err := outbox.EnqueueBatchTx(context.Background(), nil, store, jobs, []outbox.Command{email, inApp, sms})
+	require.NoError(t, err)
+
+	require.Len(t, jobs.opts, 3)
+	require.Empty(t, jobs.opts[0].Queue, "email stays on the default queue")
+	require.Equal(t, outbox.InAppQueue, jobs.opts[1].Queue)
+	require.Empty(t, jobs.opts[2].Queue, "SMS stays on the default queue")
+	for _, opts := range jobs.opts {
+		require.Equal(t, 6, opts.MaxAttempts)
+	}
 }
 
 func TestEnqueueBatchTx_AllDuplicateInsertsNoJobs(t *testing.T) {

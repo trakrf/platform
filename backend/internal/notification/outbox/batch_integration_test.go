@@ -9,6 +9,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/prometheus/client_golang/prometheus"
@@ -311,18 +312,19 @@ func (f batchFixture) inAppCommand(userID int) outbox.Command {
 	}
 }
 
-// jobDeliveryID reads which delivery row the job linked to a row works.
-func (f batchFixture) jobDeliveryID(t *testing.T, deliveryRowID int64) int64 {
+// jobQueue reads the queue and args of the job linked to a delivery row.
+func (f batchFixture) jobQueue(t *testing.T, deliveryRowID int64) (string, int64) {
 	t.Helper()
+	var queue string
 	var jobDeliveryID int64
 	require.NoError(t, f.db.AdminPool.QueryRow(context.Background(), `
-		SELECT (j.args->>'notification_delivery_id')::bigint
+		SELECT j.queue, (j.args->>'notification_delivery_id')::bigint
 		FROM trakrf.notification_deliveries d JOIN trakrf.river_job j ON j.id = d.river_job_id
-		WHERE d.id = $1`, deliveryRowID).Scan(&jobDeliveryID))
-	return jobDeliveryID
+		WHERE d.id = $1`, deliveryRowID).Scan(&queue, &jobDeliveryID))
+	return queue, jobDeliveryID
 }
 
-func TestEnqueueBatch_BulkLinksEachRowToItsJob(t *testing.T) {
+func TestEnqueueBatch_BulkLinksEachRowToItsJobOnItsChannelsQueue(t *testing.T) {
 	f := newBatchFixture(t)
 	ctx := context.Background()
 	member := f.member(t)
@@ -340,6 +342,7 @@ func TestEnqueueBatch_BulkLinksEachRowToItsJob(t *testing.T) {
 	require.Len(t, results, len(cmds))
 
 	wantDuplicate := []bool{false, false, true, false, true}
+	wantQueue := []string{river.QueueDefault, outbox.InAppQueue, "", river.QueueDefault, ""}
 	for i, cmd := range cmds {
 		require.Equal(t, cmd.DeliveryID, results[i].DeliveryID, "results come back in input order")
 		require.Equal(t, wantDuplicate[i], results[i].Duplicate, "command %d", i)
@@ -355,7 +358,9 @@ func TestEnqueueBatch_BulkLinksEachRowToItsJob(t *testing.T) {
 		require.Equal(t, results[i].RiverJobID, *d.RiverJobID)
 		require.JSONEq(t, string(cmd.Payload), string(d.Payload))
 
-		require.Equal(t, d.ID, f.jobDeliveryID(t, d.ID), "the linked job works this row")
+		queue, jobDeliveryID := f.jobQueue(t, d.ID)
+		require.Equal(t, wantQueue[i], queue, "command %d", i)
+		require.Equal(t, d.ID, jobDeliveryID, "the linked job works this row")
 	}
 
 	got, err := f.db.Store.GetNotificationDeliveryByDeliveryID(ctx, f.orgID, inApp.DeliveryID)
@@ -365,4 +370,26 @@ func TestEnqueueBatch_BulkLinksEachRowToItsJob(t *testing.T) {
 
 	require.Equal(t, 4, f.deliveryCount(t))
 	require.Equal(t, 4, f.jobCount(t))
+}
+
+func TestRuntime_WorksInAppJobsOnTheirOwnQueue(t *testing.T) {
+	f := newBatchFixture(t)
+	ctx := context.Background()
+	results, err := outbox.NewBatchEnqueuer(f.db.Store, f.runtime.Client, f.metrics).
+		EnqueueBatch(ctx, f.orgID, []outbox.Command{f.inAppCommand(f.member(t))})
+	require.NoError(t, err)
+
+	require.NoError(t, f.runtime.Start(ctx))
+	t.Cleanup(func() { _ = f.runtime.Stop(context.Background()) })
+
+	require.Eventually(t, func() bool {
+		var state string
+		err := f.db.AdminPool.QueryRow(ctx, `SELECT state FROM trakrf.river_job WHERE id = $1`,
+			results[0].RiverJobID).Scan(&state)
+		return err == nil && state == "completed"
+	}, 15*time.Second, 100*time.Millisecond, "the in-app job is worked on the %s queue", outbox.InAppQueue)
+
+	d, err := f.db.Store.GetNotificationDeliveryByDeliveryID(ctx, f.orgID, results[0].DeliveryID)
+	require.NoError(t, err)
+	require.Equal(t, notificationdelivery.StateDelivered, d.State)
 }
