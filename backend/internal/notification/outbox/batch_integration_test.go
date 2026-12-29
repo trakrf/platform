@@ -159,10 +159,10 @@ func TestEnqueueBatch_ReplayIsAllDuplicateAndQueuesNothing(t *testing.T) {
 	require.Equal(t, float64(3), enqueueCount(t, f.registry, "duplicate"))
 }
 
-// failingNthInserter delegates to a real River client but fails insert
-// number failOn, simulating River breaking partway through a batch.
+// failingNthInserter delegates to a real River client but fails when job
+// number failOn is inserted, simulating River breaking partway through a batch.
 type failingNthInserter struct {
-	inner  outbox.JobInserter
+	inner  outbox.BatchJobInserter
 	failOn int32
 	calls  atomic.Int32
 	err    error
@@ -173,6 +173,15 @@ func (f *failingNthInserter) InsertTx(ctx context.Context, tx pgx.Tx, args river
 		return nil, f.err
 	}
 	return f.inner.InsertTx(ctx, tx, args, opts)
+}
+
+func (f *failingNthInserter) InsertManyTx(ctx context.Context, tx pgx.Tx, params []river.InsertManyParams) ([]*rivertype.JobInsertResult, error) {
+	for range params {
+		if f.calls.Add(1) == f.failOn {
+			return nil, f.err
+		}
+	}
+	return f.inner.InsertManyTx(ctx, tx, params)
 }
 
 func TestEnqueueBatch_FailurePartwayLeavesNothingBehind(t *testing.T) {
@@ -187,8 +196,8 @@ func TestEnqueueBatch_FailurePartwayLeavesNothingBehind(t *testing.T) {
 	require.Nil(t, results)
 	require.EqualValues(t, 2, jobs.calls.Load(), "the batch stops at the failing insert")
 
-	// The first command's row and job were written before the failure; the
-	// rollback must take both with it.
+	// Every row was written before the jobs failed; the rollback must take
+	// them with it.
 	require.Zero(t, f.deliveryCount(t), "no delivery row may survive a failed batch")
 	require.Zero(t, f.jobCount(t), "no River job may survive a failed batch")
 	require.Equal(t, float64(0), enqueueCount(t, f.registry, "ok"))
@@ -274,4 +283,86 @@ func TestEnqueueBatch_OtherOrgCannotReadDeliveries(t *testing.T) {
 	}
 	require.Equal(t, 1, visible(f.orgID))
 	require.Zero(t, visible(otherOrgID), "RLS must hide org A's deliveries from org B")
+}
+
+// member adds an active member to the fixture's org: an in-app delivery must
+// name one.
+func (f batchFixture) member(t *testing.T) int {
+	t.Helper()
+	ctx := context.Background()
+	var userID int
+	require.NoError(t, f.db.AdminPool.QueryRow(ctx,
+		`INSERT INTO trakrf.users (email, name, password_hash) VALUES ($1, $1, 'hash') RETURNING id`,
+		fmt.Sprintf("batch-member-%d@acme.test", f.orgID)).Scan(&userID))
+	_, err := f.db.AdminPool.Exec(ctx,
+		`INSERT INTO trakrf.org_users (org_id, user_id, role, status) VALUES ($1, $2, 'viewer', 'active')`,
+		f.orgID, userID)
+	require.NoError(t, err)
+	return userID
+}
+
+// inAppCommand is one member's in-app alert for the fixture's event.
+func (f batchFixture) inAppCommand(userID int) outbox.Command {
+	return outbox.Command{
+		DeliveryID: fmt.Sprintf("evt-batch:member-%d:in_app", userID),
+		OrgID:      f.orgID, Channel: notificationdelivery.ChannelInApp,
+		EventID: f.eventID, UserID: userID, AssetID: f.assetID,
+		Payload: []byte(`{"title":"Asset left zone","body":"b"}`),
+	}
+}
+
+// jobDeliveryID reads which delivery row the job linked to a row works.
+func (f batchFixture) jobDeliveryID(t *testing.T, deliveryRowID int64) int64 {
+	t.Helper()
+	var jobDeliveryID int64
+	require.NoError(t, f.db.AdminPool.QueryRow(context.Background(), `
+		SELECT (j.args->>'notification_delivery_id')::bigint
+		FROM trakrf.notification_deliveries d JOIN trakrf.river_job j ON j.id = d.river_job_id
+		WHERE d.id = $1`, deliveryRowID).Scan(&jobDeliveryID))
+	return jobDeliveryID
+}
+
+func TestEnqueueBatch_BulkLinksEachRowToItsJob(t *testing.T) {
+	f := newBatchFixture(t)
+	ctx := context.Background()
+	member := f.member(t)
+	enqueuer := outbox.NewBatchEnqueuer(f.db.Store, f.runtime.Client, f.metrics)
+
+	existing := f.commands(2)[1]
+	_, err := enqueuer.EnqueueBatch(ctx, f.orgID, []outbox.Command{existing})
+	require.NoError(t, err)
+
+	emails := f.commands(3)
+	inApp := f.inAppCommand(member)
+	cmds := []outbox.Command{emails[0], inApp, existing, emails[2], inApp}
+	results, err := enqueuer.EnqueueBatch(ctx, f.orgID, cmds)
+	require.NoError(t, err)
+	require.Len(t, results, len(cmds))
+
+	wantDuplicate := []bool{false, false, true, false, true}
+	for i, cmd := range cmds {
+		require.Equal(t, cmd.DeliveryID, results[i].DeliveryID, "results come back in input order")
+		require.Equal(t, wantDuplicate[i], results[i].Duplicate, "command %d", i)
+		if wantDuplicate[i] {
+			require.Zero(t, results[i].NotificationDeliveryID)
+			require.Zero(t, results[i].RiverJobID)
+			continue
+		}
+		d, err := f.db.Store.GetNotificationDeliveryByDeliveryID(ctx, f.orgID, cmd.DeliveryID)
+		require.NoError(t, err)
+		require.Equal(t, results[i].NotificationDeliveryID, d.ID)
+		require.NotNil(t, d.RiverJobID)
+		require.Equal(t, results[i].RiverJobID, *d.RiverJobID)
+		require.JSONEq(t, string(cmd.Payload), string(d.Payload))
+
+		require.Equal(t, d.ID, f.jobDeliveryID(t, d.ID), "the linked job works this row")
+	}
+
+	got, err := f.db.Store.GetNotificationDeliveryByDeliveryID(ctx, f.orgID, inApp.DeliveryID)
+	require.NoError(t, err)
+	require.Equal(t, member, *got.UserID)
+	require.Nil(t, got.RecipientID)
+
+	require.Equal(t, 4, f.deliveryCount(t))
+	require.Equal(t, 4, f.jobCount(t))
 }

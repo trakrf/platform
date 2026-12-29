@@ -28,8 +28,8 @@ type Store interface {
 	IsSuppressed(ctx context.Context, orgID int, ch notificationdelivery.Channel, address string, assetID int) (bool, error)
 	WithOrgTx(ctx context.Context, orgID int, fn func(tx pgx.Tx) error) error
 	InsertNotificationEventIfAbsentTx(ctx context.Context, tx pgx.Tx, orgID int, e notificationevent.NotificationEvent) (int, bool, error)
-	InsertNotificationDeliveryIfAbsentTx(ctx context.Context, tx pgx.Tx, orgID int, d notificationdelivery.NotificationDelivery) (int64, bool, error)
-	SetNotificationDeliveryRiverJobIDTx(ctx context.Context, tx pgx.Tx, orgID int, id, riverJobID int64) error
+	InsertNotificationDeliveriesIfAbsentTx(ctx context.Context, tx pgx.Tx, orgID int, ds []notificationdelivery.NotificationDelivery) ([]int64, error)
+	SetNotificationDeliveryRiverJobIDsTx(ctx context.Context, tx pgx.Tx, orgID int, ids, riverJobIDs []int64) error
 	ListActiveMemberIDsTx(ctx context.Context, tx pgx.Tx, orgID int) ([]int, error)
 }
 
@@ -38,7 +38,7 @@ var _ Store = (*storage.Storage)(nil)
 // Deps is everything a DeliveryPlanner needs; all but Log are required.
 type Deps struct {
 	Store         Store
-	Jobs          outbox.JobInserter
+	Jobs          outbox.BatchJobInserter
 	Renderer      Renderer
 	Metrics       *Metrics
 	OutboxMetrics *outbox.Metrics
@@ -77,7 +77,7 @@ type sourceSpec struct {
 // send jobs, all in one transaction.
 type DeliveryPlanner struct {
 	store         Store
-	jobs          outbox.JobInserter
+	jobs          outbox.BatchJobInserter
 	renderer      Renderer
 	metrics       *Metrics
 	outboxMetrics *outbox.Metrics
@@ -298,7 +298,8 @@ func (p *DeliveryPlanner) buildMessages(source notificationevent.Source, occ not
 // transaction. An event that already exists means an earlier run finished, so
 // nothing more is written. With inApp set, the org's active members are read
 // in the same transaction, which holds them until it ends, and each gets an
-// in-app delivery.
+// in-app delivery. The deliveries and jobs are written in bulk, so those
+// locks are held briefly.
 func (p *DeliveryPlanner) schedule(ctx context.Context, t Trigger, occ notificationevent.Occurrence, msgs []planned, inApp *InAppMessage) (scheduled, error) {
 	var out scheduled
 	err := p.store.WithOrgTx(ctx, t.OrgID, func(tx pgx.Tx) error {

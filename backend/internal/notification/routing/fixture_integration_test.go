@@ -124,7 +124,7 @@ func (f *plannerFixture) subscribeEmails(t *testing.T, n int) {
 }
 
 // planner builds a DeliveryPlanner on the real store and the given inserter.
-func (f *plannerFixture) planner(t *testing.T, jobs outbox.JobInserter) *routing.DeliveryPlanner {
+func (f *plannerFixture) planner(t *testing.T, jobs outbox.BatchJobInserter) *routing.DeliveryPlanner {
 	t.Helper()
 	renderer, err := routing.NewTemplateRenderer()
 	require.NoError(t, err)
@@ -185,9 +185,9 @@ func (f *plannerFixture) assertNothingWritten(t *testing.T) {
 	require.Zero(t, f.jobs(t, outbox.DeliveryJobArgs{}.Kind()), "delivery jobs")
 }
 
-// failingJobs delegates to inner but fails the failOn-th InsertTx.
+// failingJobs delegates to inner but fails when the failOn-th job is inserted.
 type failingJobs struct {
-	inner  outbox.JobInserter
+	inner  outbox.BatchJobInserter
 	failOn int
 	calls  int
 }
@@ -198,4 +198,14 @@ func (f *failingJobs) InsertTx(ctx context.Context, tx pgx.Tx, args river.JobArg
 		return nil, fmt.Errorf("injected insert failure")
 	}
 	return f.inner.InsertTx(ctx, tx, args, opts)
+}
+
+func (f *failingJobs) InsertManyTx(ctx context.Context, tx pgx.Tx, params []river.InsertManyParams) ([]*rivertype.JobInsertResult, error) {
+	for range params {
+		f.calls++
+		if f.calls == f.failOn {
+			return nil, fmt.Errorf("injected insert failure")
+		}
+	}
+	return f.inner.InsertManyTx(ctx, tx, params)
 }

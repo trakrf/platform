@@ -2,6 +2,7 @@ package outbox_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 
@@ -26,8 +27,10 @@ type fakeBatchStore struct {
 	committed  bool
 	rolledBack bool
 
-	inserted []notificationdelivery.NotificationDelivery
-	links    map[int64]int64 // notification delivery id -> river job id
+	inserted    []notificationdelivery.NotificationDelivery
+	insertCalls int
+	linkCalls   int
+	links       map[int64]int64 // notification delivery id -> river job id
 }
 
 func newFakeBatchStore(existing ...string) *fakeBatchStore {
@@ -48,28 +51,37 @@ func (s *fakeBatchStore) WithOrgTx(ctx context.Context, orgID int, fn func(tx pg
 	return nil
 }
 
-func (s *fakeBatchStore) InsertNotificationDeliveryIfAbsentTx(ctx context.Context, tx pgx.Tx, orgID int, d notificationdelivery.NotificationDelivery) (int64, bool, error) {
-	if s.existing[d.DeliveryID] {
-		return 0, false, nil
+func (s *fakeBatchStore) InsertNotificationDeliveriesIfAbsentTx(ctx context.Context, tx pgx.Tx, orgID int, ds []notificationdelivery.NotificationDelivery) ([]int64, error) {
+	s.insertCalls++
+	ids := make([]int64, len(ds))
+	for i, d := range ds {
+		if s.existing[d.DeliveryID] {
+			continue
+		}
+		s.existing[d.DeliveryID] = true
+		s.nextID++
+		s.inserted = append(s.inserted, d)
+		ids[i] = s.nextID
 	}
-	s.existing[d.DeliveryID] = true
-	s.nextID++
-	s.inserted = append(s.inserted, d)
-	return s.nextID, true, nil
+	return ids, nil
 }
 
-func (s *fakeBatchStore) SetNotificationDeliveryRiverJobIDTx(ctx context.Context, tx pgx.Tx, orgID int, id, riverJobID int64) error {
-	s.links[id] = riverJobID
+func (s *fakeBatchStore) SetNotificationDeliveryRiverJobIDsTx(ctx context.Context, tx pgx.Tx, orgID int, ids, riverJobIDs []int64) error {
+	s.linkCalls++
+	for i, id := range ids {
+		s.links[id] = riverJobIDs[i]
+	}
 	return nil
 }
 
-// fakeInserter stands in for *river.Client; failOn makes the Nth call
-// (1-based) fail.
+// fakeInserter stands in for *river.Client; failOn makes the Nth job
+// (1-based) fail. calls counts jobs, insertManyCalls counts statements.
 type fakeInserter struct {
-	failOn int
-	calls  int
-	args   []outbox.DeliveryJobArgs
-	opts   []*river.InsertOpts
+	failOn          int
+	calls           int
+	insertManyCalls int
+	args            []outbox.DeliveryJobArgs
+	opts            []*river.InsertOpts
 }
 
 func (f *fakeInserter) InsertTx(ctx context.Context, tx pgx.Tx, args river.JobArgs, opts *river.InsertOpts) (*rivertype.JobInsertResult, error) {
@@ -79,7 +91,24 @@ func (f *fakeInserter) InsertTx(ctx context.Context, tx pgx.Tx, args river.JobAr
 	}
 	f.args = append(f.args, args.(outbox.DeliveryJobArgs))
 	f.opts = append(f.opts, opts)
-	return &rivertype.JobInsertResult{Job: &rivertype.JobRow{ID: int64(9000 + f.calls)}}, nil
+	encoded, err := json.Marshal(args)
+	if err != nil {
+		return nil, err
+	}
+	return &rivertype.JobInsertResult{Job: &rivertype.JobRow{ID: int64(9000 + f.calls), EncodedArgs: encoded}}, nil
+}
+
+func (f *fakeInserter) InsertManyTx(ctx context.Context, tx pgx.Tx, params []river.InsertManyParams) ([]*rivertype.JobInsertResult, error) {
+	f.insertManyCalls++
+	out := make([]*rivertype.JobInsertResult, 0, len(params))
+	for _, p := range params {
+		res, err := f.InsertTx(ctx, tx, p.Args, p.InsertOpts)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, res)
+	}
+	return out, nil
 }
 
 func newTestMetrics(t *testing.T) (*outbox.Metrics, *prometheus.Registry) {
@@ -152,6 +181,9 @@ func TestEnqueueBatch_MixedInsertedAndDuplicateKeepsInputOrder(t *testing.T) {
 	}, results)
 
 	require.Equal(t, 2, jobs.calls, "duplicates must not get a River job")
+	require.Equal(t, 1, store.insertCalls, "every row is inserted in one statement")
+	require.Equal(t, 1, jobs.insertManyCalls, "every job is inserted in one call")
+	require.Equal(t, 1, store.linkCalls, "every job id is linked in one statement")
 	require.Equal(t, []outbox.DeliveryJobArgs{
 		{OrgID: 42, NotificationDeliveryID: 101},
 		{OrgID: 42, NotificationDeliveryID: 102},
@@ -181,7 +213,7 @@ func TestEnqueueBatch_FailedBatchRecordsNoMetrics(t *testing.T) {
 	require.Nil(t, results)
 	require.True(t, store.rolledBack)
 	require.False(t, store.committed)
-	require.Contains(t, err.Error(), "evt-1:contact-3:email", "the error names the failing delivery")
+	require.Contains(t, err.Error(), "evt-1:contact-1:email..evt-1:contact-3:email", "the error names the deliveries")
 	require.NotContains(t, err.Error(), "secret message")
 	require.NotContains(t, err.Error(), "someone@example.test")
 	require.Zero(t, enqueueCount(t, registry, "ok"))
@@ -239,4 +271,15 @@ func TestEnqueueBatchTx_MapsMemberOfAnInAppDelivery(t *testing.T) {
 	require.Nil(t, got.RecipientID, "an in-app delivery targets a member, not a contact")
 	require.Equal(t, 9, *got.EventID)
 	require.Equal(t, 77, *got.AssetID)
+}
+
+func TestEnqueueBatchTx_AllDuplicateInsertsNoJobs(t *testing.T) {
+	store := newFakeBatchStore("evt-1:contact-1:email")
+	jobs := &fakeInserter{}
+
+	results, err := outbox.EnqueueBatchTx(context.Background(), nil, store, jobs, []outbox.Command{batchCmd("evt-1:contact-1:email")})
+	require.NoError(t, err)
+	require.Equal(t, []outbox.BatchResult{{DeliveryID: "evt-1:contact-1:email", Duplicate: true}}, results)
+	require.Zero(t, jobs.insertManyCalls)
+	require.Zero(t, store.linkCalls)
 }

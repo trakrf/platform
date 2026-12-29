@@ -105,12 +105,16 @@ func (f *fakeStore) InsertNotificationEventIfAbsentTx(_ context.Context, _ pgx.T
 	return 500, true, nil
 }
 
-func (f *fakeStore) InsertNotificationDeliveryIfAbsentTx(_ context.Context, _ pgx.Tx, _ int, d notificationdelivery.NotificationDelivery) (int64, bool, error) {
-	f.deliveries = append(f.deliveries, d)
-	return int64(len(f.deliveries)), true, nil
+func (f *fakeStore) InsertNotificationDeliveriesIfAbsentTx(_ context.Context, _ pgx.Tx, _ int, ds []notificationdelivery.NotificationDelivery) ([]int64, error) {
+	ids := make([]int64, len(ds))
+	for i, d := range ds {
+		f.deliveries = append(f.deliveries, d)
+		ids[i] = int64(len(f.deliveries))
+	}
+	return ids, nil
 }
 
-func (f *fakeStore) SetNotificationDeliveryRiverJobIDTx(context.Context, pgx.Tx, int, int64, int64) error {
+func (f *fakeStore) SetNotificationDeliveryRiverJobIDsTx(context.Context, pgx.Tx, int, []int64, []int64) error {
 	return nil
 }
 
@@ -130,6 +134,23 @@ func (j *fakeJobs) InsertTx(context.Context, pgx.Tx, river.JobArgs, *river.Inser
 		return nil, errors.New("river insert failed")
 	}
 	return &rivertype.JobInsertResult{Job: &rivertype.JobRow{ID: int64(9000 + j.calls)}}, nil
+}
+
+// InsertManyTx counts and fails per job, like InsertTx.
+func (j *fakeJobs) InsertManyTx(_ context.Context, _ pgx.Tx, params []river.InsertManyParams) ([]*rivertype.JobInsertResult, error) {
+	out := make([]*rivertype.JobInsertResult, 0, len(params))
+	for _, p := range params {
+		j.calls++
+		if j.calls == j.failOn {
+			return nil, errors.New("river insert failed")
+		}
+		args, err := json.Marshal(p.Args)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, &rivertype.JobInsertResult{Job: &rivertype.JobRow{ID: int64(9000 + j.calls), EncodedArgs: args}})
+	}
+	return out, nil
 }
 
 type fakeRenderer struct{ err error }
