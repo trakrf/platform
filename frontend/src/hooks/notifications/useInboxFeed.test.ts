@@ -1,0 +1,155 @@
+import React, { type ReactNode } from 'react';
+import { renderHook, act, cleanup } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { useInboxFeed } from './useInboxFeed';
+import { openInboxStream, type InboxStreamHandle } from '@/lib/api/notifications/inboxStream';
+import { refreshSession } from '@/lib/api/client';
+import { useOrgStore } from '@/stores/orgStore';
+
+// Stub only the transport and the token refresh; the hook's lifecycle is real.
+vi.mock('@/lib/api/notifications/inboxStream', () => ({
+  openInboxStream: vi.fn(),
+}));
+vi.mock('@/lib/api/client', async (importActual) => {
+  const actual = await importActual<typeof import('@/lib/api/client')>();
+  return { ...actual, refreshSession: vi.fn() };
+});
+
+type StreamOpts = Parameters<typeof openInboxStream>[0];
+
+interface OpenedStream {
+  opts: StreamOpts;
+  handle: InboxStreamHandle & { close: ReturnType<typeof vi.fn> };
+}
+
+function setActiveOrg(id: number | null) {
+  useOrgStore.setState({
+    currentOrg: id === null ? null : ({ id, name: `Org ${id}`, role: 'admin' } as never),
+  });
+}
+
+function setVisibility(state: DocumentVisibilityState) {
+  Object.defineProperty(document, 'visibilityState', {
+    configurable: true,
+    get: () => state,
+  });
+  document.dispatchEvent(new Event('visibilitychange'));
+}
+
+describe('useInboxFeed', () => {
+  let opened: OpenedStream[];
+  let queryClient: QueryClient;
+  let invalidate: ReturnType<typeof vi.spyOn>;
+
+  const render = (enabled = true) =>
+    renderHook(({ on }) => useInboxFeed({ enabled: on }), {
+      initialProps: { on: enabled },
+      wrapper: ({ children }: { children: ReactNode }) =>
+        React.createElement(QueryClientProvider, { client: queryClient }, children),
+    });
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    opened = [];
+    vi.mocked(openInboxStream).mockImplementation((opts) => {
+      const handle = { close: vi.fn() };
+      opened.push({ opts, handle });
+      return handle;
+    });
+    queryClient = new QueryClient();
+    invalidate = vi.spyOn(queryClient, 'invalidateQueries').mockResolvedValue();
+    setActiveOrg(1);
+  });
+
+  afterEach(() => {
+    cleanup();
+    setVisibility('visible');
+  });
+
+  it('opens one stream and goes live on open, refetching the inbox once', () => {
+    const { result } = render();
+    expect(opened).toHaveLength(1);
+    expect(result.current.live).toBe(false);
+
+    act(() => opened[0].opts.onOpen());
+    expect(result.current.live).toBe(true);
+    expect(invalidate).toHaveBeenCalledTimes(1);
+    expect(invalidate).toHaveBeenCalledWith({
+      queryKey: ['notificationInbox'],
+    });
+  });
+
+  it('refetches once per batch of events', () => {
+    render();
+    act(() => opened[0].opts.onEvents([{ type: 'created' }, { type: 'viewed' }]));
+    act(() => opened[0].opts.onEvents([{ type: 'created' }]));
+    expect(invalidate).toHaveBeenCalledTimes(2);
+  });
+
+  it('drops live when the stream goes down', () => {
+    const { result } = render();
+    act(() => opened[0].opts.onOpen());
+    act(() => opened[0].opts.onDown(new Error('reset')));
+    expect(result.current.live).toBe(false);
+    expect(opened).toHaveLength(1);
+  });
+
+  it('closes the stream and opens a fresh one when the active org changes', () => {
+    render();
+    act(() => setActiveOrg(2));
+    expect(opened[0].handle.close).toHaveBeenCalledTimes(1);
+    expect(opened).toHaveLength(2);
+  });
+
+  it('opens nothing while disabled or without an org', () => {
+    const { rerender } = render(false);
+    expect(opened).toHaveLength(0);
+
+    act(() => setActiveOrg(null));
+    rerender({ on: true });
+    expect(opened).toHaveLength(0);
+  });
+
+  it('stays closed after an eviction until the window is visible again, then reopens once', () => {
+    const { result } = render();
+    act(() => opened[0].opts.onOpen());
+    act(() => opened[0].opts.onEvicted());
+    expect(result.current.live).toBe(false);
+
+    act(() => setVisibility('hidden'));
+    expect(opened).toHaveLength(1);
+
+    act(() => setVisibility('visible'));
+    expect(opened).toHaveLength(2);
+    expect(opened[0].handle.close).toHaveBeenCalledTimes(1);
+
+    // The listener went with the reopen: further changes open nothing.
+    act(() => setVisibility('hidden'));
+    act(() => setVisibility('visible'));
+    expect(opened).toHaveLength(2);
+  });
+
+  it('removes the eviction listener and closes the stream on unmount', () => {
+    const remove = vi.spyOn(document, 'removeEventListener');
+    const { unmount } = render();
+    act(() => opened[0].opts.onEvicted());
+
+    unmount();
+    expect(opened[0].handle.close).toHaveBeenCalledTimes(1);
+    expect(remove).toHaveBeenCalledWith('visibilitychange', expect.any(Function));
+
+    act(() => setVisibility('visible'));
+    expect(opened).toHaveLength(1);
+    remove.mockRestore();
+  });
+
+  it('reports a failed token refresh as false and a good one as true', async () => {
+    render();
+    vi.mocked(refreshSession).mockRejectedValueOnce(new Error('refresh failed'));
+    await expect(opened[0].opts.onUnauthorized()).resolves.toBe(false);
+
+    vi.mocked(refreshSession).mockResolvedValueOnce(true);
+    await expect(opened[0].opts.onUnauthorized()).resolves.toBe(true);
+  });
+});
