@@ -287,6 +287,11 @@ func TestMQTTBrokerLogins_Grants(t *testing.T) {
 	acme := orgID(ctx, t, pool, "acme")
 	mustLogin(ctx, t, pool, acme, "acme", "org")
 
+	const denied = "42501"
+	app := poolAs(ctx, t, dbURL, fileHistoryTestDB, testAppRole, testRolePassword)
+	_, err := app.Exec(ctx, "SELECT * FROM trakrf.mqtt_broker_logins()")
+	wantCode(t, "app runs the function after the migration", err, denied)
+
 	// Local, CI and edge databases re-run the blanket grants after migrating.
 	if _, err := exec.LookPath("psql"); err != nil {
 		t.Fatal("psql not found; install the PostgreSQL client")
@@ -296,10 +301,8 @@ func TestMQTTBrokerLogins_Grants(t *testing.T) {
 		t.Fatalf("03-grants.sql failed: %v\n%s", err, out)
 	}
 
-	const denied = "42501"
-	app := poolAs(ctx, t, dbURL, fileHistoryTestDB, testAppRole, testRolePassword)
-	_, err := app.Exec(ctx, "SELECT * FROM trakrf.mqtt_broker_logins()")
-	wantCode(t, "app runs the function", err, denied)
+	_, err = app.Exec(ctx, "SELECT * FROM trakrf.mqtt_broker_logins()")
+	wantCode(t, "app runs the function after 03-grants.sql", err, denied)
 
 	// The app reads its own org's logins in full.
 	conn, err := app.Acquire(ctx)
