@@ -153,6 +153,24 @@ describe('openInboxStream', () => {
     expect(cb.onDown).not.toHaveBeenCalled();
   });
 
+  it('backs off when the refreshed token is refused too', async () => {
+    fetchMock.mockResolvedValue({ status: 401, ok: false, body: null });
+    open();
+    await flush();
+    expect(cb.onUnauthorized).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(cb.onDown).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(999);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    // After the backoff: one more refresh and retry, then back off again (2 s).
+    await vi.advanceTimersByTimeAsync(1);
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+    expect(cb.onUnauthorized).toHaveBeenCalledTimes(2);
+    expect(cb.onDown).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1999);
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+  });
+
   it('stops for good on stream.evicted', async () => {
     const b = controlledBody();
     fetchMock.mockResolvedValue(ok(b.body));

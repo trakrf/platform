@@ -59,6 +59,8 @@ export function openInboxStream(opts: {
   let closed = false;
   let controller: AbortController | null = null;
   let backoff = INITIAL_BACKOFF_MS;
+  // One immediate retry per refresh: a second 401 in a row waits out the backoff.
+  let refreshed = false;
 
   const run = async () => {
     while (!closed) {
@@ -71,9 +73,14 @@ export function openInboxStream(opts: {
           signal: controller.signal,
         });
         if (resp.status === 401) {
-          if (!(await opts.onUnauthorized())) throw new Error('unauthorized');
+          if (refreshed || !(await opts.onUnauthorized())) {
+            refreshed = false;
+            throw new Error('unauthorized');
+          }
+          refreshed = true;
           continue; // retry at once with the refreshed token
         }
+        refreshed = false;
         if (!resp.ok || !resp.body) throw new Error(`stream HTTP ${resp.status}`);
         opts.onOpen();
         backoff = INITIAL_BACKOFF_MS;
