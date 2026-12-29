@@ -112,6 +112,9 @@ describe('AssetsScreen asset deep link', () => {
 
   afterEach(() => {
     cleanup();
+    // The toast spies wrap react-hot-toast's shared module object, which
+    // outlives this file in the single test fork; leave it as it was found.
+    vi.restoreAllMocks();
     window.history.replaceState(null, '', '#');
   });
 
