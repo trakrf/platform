@@ -373,6 +373,8 @@ func (h *Handler) RegisterRoutes(r chi.Router, store routeStore, capGate func(ht
 
 	// Member management routes
 	r.With(member).Get("/api/v1/orgs/{id}/members", h.ListMembers)
+	// Superadmin only: org admins invite, so nobody is put into an org by a stranger.
+	r.With(fresh, superadmin).Post("/api/v1/orgs/{id}/members", h.AddMember)
 	r.With(admin, fresh).Put("/api/v1/orgs/{id}/members/{userId}", h.UpdateMemberRole)
 	r.With(fresh, admin).Delete("/api/v1/orgs/{id}/members/{userId}", h.RemoveMember)
 

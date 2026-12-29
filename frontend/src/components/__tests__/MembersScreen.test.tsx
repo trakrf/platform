@@ -1,6 +1,6 @@
 import '@testing-library/jest-dom';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { render, screen, waitFor, cleanup } from '@testing-library/react';
+import { render, screen, waitFor, cleanup, fireEvent } from '@testing-library/react';
 import MembersScreen from '@/components/MembersScreen';
 import { useOrgStore, useAuthStore } from '@/stores';
 import { orgsApi } from '@/lib/api/orgs';
@@ -11,6 +11,8 @@ vi.mock('@/lib/api/orgs', () => ({
     listMembers: vi.fn(),
     updateMemberRole: vi.fn(),
     removeMember: vi.fn(),
+    addMember: vi.fn(),
+    listInvitations: vi.fn(),
   },
 }));
 
@@ -112,5 +114,65 @@ describe('MembersScreen', () => {
     render(<MembersScreen />);
 
     expect(screen.getByText('No Organization Selected')).toBeInTheDocument();
+  });
+
+  describe('Add member', () => {
+    beforeEach(() => {
+      vi.mocked(orgsApi.listMembers).mockResolvedValue({
+        data: { data: [] },
+      } as unknown as Awaited<ReturnType<typeof orgsApi.listMembers>>);
+      vi.mocked(orgsApi.listInvitations).mockResolvedValue({
+        data: { data: [] },
+      } as unknown as Awaited<ReturnType<typeof orgsApi.listInvitations>>);
+    });
+
+    const setSuperadmin = () =>
+      useAuthStore.setState((s) => ({
+        profile: s.profile && { ...s.profile, is_superadmin: true },
+      }));
+
+    const submit = async () => {
+      render(<MembersScreen />);
+      fireEvent.click(await screen.findByRole('button', { name: 'Add member' }));
+      fireEvent.change(screen.getByTestId('invite-email-input'), {
+        target: { value: 'new@example.com' },
+      });
+      fireEvent.change(screen.getByTestId('invite-role-select'), {
+        target: { value: 'manager' },
+      });
+      fireEvent.click(screen.getByTestId('invite-send-button'));
+    };
+
+    it('is hidden from an org admin who is not a superadmin', async () => {
+      render(<MembersScreen />);
+      await screen.findByText('No members found.');
+      expect(screen.queryByRole('button', { name: 'Add member' })).not.toBeInTheDocument();
+    });
+
+    it('adds the person, then reloads members and pending invitations', async () => {
+      setSuperadmin();
+      vi.mocked(orgsApi.addMember).mockResolvedValueOnce(
+        {} as Awaited<ReturnType<typeof orgsApi.addMember>>
+      );
+      await submit();
+
+      await waitFor(() => {
+        expect(orgsApi.addMember).toHaveBeenCalledWith(1, 'new@example.com', 'manager');
+        expect(orgsApi.listMembers).toHaveBeenCalledTimes(2);
+        expect(orgsApi.listInvitations).toHaveBeenCalledTimes(2);
+      });
+      expect(screen.queryByTestId('invite-email-input')).not.toBeInTheDocument();
+    });
+
+    it('shows the server error and keeps the dialog open', async () => {
+      setSuperadmin();
+      vi.mocked(orgsApi.addMember).mockRejectedValueOnce({
+        response: { data: { error: { detail: 'No account found' } } },
+      });
+      await submit();
+
+      expect(await screen.findByText('No account found')).toBeInTheDocument();
+      expect(orgsApi.listMembers).toHaveBeenCalledTimes(1);
+    });
   });
 });

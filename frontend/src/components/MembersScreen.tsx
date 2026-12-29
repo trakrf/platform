@@ -5,15 +5,17 @@
  * - "You" badge on current user's row
  * - Role dropdown to change roles (admin only)
  * - Remove member button (admin only)
+ * - Add member button (superadmin only) for existing accounts, no invitation
  * - Backend enforces last-admin protection
  */
 
 import { useState, useEffect, useCallback } from 'react';
-import { ArrowLeft, Trash2 } from 'lucide-react';
+import { ArrowLeft, Trash2, UserPlus } from 'lucide-react';
 import { useOrgStore, useAuthStore } from '@/stores';
 import { orgsApi } from '@/lib/api/orgs';
 import type { OrgMember, OrgRole } from '@/types/org';
 import InvitationsSection from './InvitationsSection';
+import { InviteModal } from './InviteModal';
 import toast from 'react-hot-toast';
 
 const ROLES: OrgRole[] = ['owner', 'admin', 'manager', 'operator', 'viewer'];
@@ -26,6 +28,8 @@ export default function MembersScreen() {
   const [error, setError] = useState<string | null>(null);
   const [updatingUserId, setUpdatingUserId] = useState<number | null>(null);
   const [removingUserId, setRemovingUserId] = useState<number | null>(null);
+  const [showAddModal, setShowAddModal] = useState(false);
+  const [invitationsKey, setInvitationsKey] = useState(0);
 
   const isAdmin = currentRole === 'owner' || currentRole === 'admin';
   const currentUserId = profile?.id;
@@ -106,6 +110,13 @@ export default function MembersScreen() {
     }
   };
 
+  const handleAddSuccess = () => {
+    toast.success('Member added');
+    fetchMembers();
+    // Adding someone cancels their invitation, so remount to reload the list
+    setInvitationsKey((k) => k + 1);
+  };
+
   // Format date for display
   const formatDate = (dateString: string) => {
     return new Date(dateString).toLocaleDateString(undefined, {
@@ -153,6 +164,15 @@ export default function MembersScreen() {
           <span className="text-gray-500">
             {currentOrg.name}
           </span>
+          {profile?.is_superadmin && (
+            <button
+              onClick={() => setShowAddModal(true)}
+              className="ml-auto flex items-center gap-2 px-3 py-1.5 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors text-sm"
+            >
+              <UserPlus className="w-4 h-4" />
+              Add member
+            </button>
+          )}
         </div>
 
         {/* Error */}
@@ -274,7 +294,16 @@ export default function MembersScreen() {
 
         {/* Invitations Section */}
         {isAdmin && currentOrg && (
-          <InvitationsSection orgId={currentOrg.id} isAdmin={isAdmin} />
+          <InvitationsSection key={invitationsKey} orgId={currentOrg.id} isAdmin={isAdmin} />
+        )}
+
+        {showAddModal && (
+          <InviteModal
+            direct
+            orgId={currentOrg.id}
+            onClose={() => setShowAddModal(false)}
+            onSuccess={handleAddSuccess}
+          />
         )}
       </div>
     </div>

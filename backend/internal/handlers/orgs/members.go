@@ -2,6 +2,8 @@ package orgs
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 
 	"github.com/go-chi/chi/v5"
@@ -10,6 +12,8 @@ import (
 	"github.com/trakrf/platform/backend/internal/models"
 	modelerrors "github.com/trakrf/platform/backend/internal/models/errors"
 	"github.com/trakrf/platform/backend/internal/models/organization"
+	orgsservice "github.com/trakrf/platform/backend/internal/services/orgs"
+	"github.com/trakrf/platform/backend/internal/storage"
 	"github.com/trakrf/platform/backend/internal/util/httputil"
 )
 
@@ -43,6 +47,61 @@ func (h *Handler) ListMembers(w http.ResponseWriter, r *http.Request) {
 	}
 
 	httputil.WriteJSON(w, http.StatusOK, map[string]any{"data": members})
+}
+
+// @Summary Add an existing user to an organization (superadmin only)
+// @Tags org-members,internal
+// @ID org_members.add
+// @Accept json
+// @Produce json
+// @Param id path int true "Organization id" minimum(1) format(int64)
+// @Param request body organization.AddMemberRequest true "Account email and role"
+// @Success 201 {object} map[string]any "message: Member added"
+// @Failure 400 {object} modelerrors.ErrorResponse
+// @Failure 401 {object} modelerrors.ErrorResponse
+// @Failure 403 {object} modelerrors.ErrorResponse
+// @Failure 404 {object} modelerrors.ErrorResponse "No such organization, or no account with that email"
+// @Failure 409 {object} modelerrors.ErrorResponse "Already a member"
+// @Failure 415 {object} modelerrors.ErrorResponse "unsupported_media_type"
+// @Failure 500 {object} modelerrors.ErrorResponse
+// @Security SessionAuth
+// @Router /api/v1/orgs/{id}/members [post]
+// AddMember puts an existing user into any organization without an invitation.
+// Authorization is enforced upstream by RequireSuperadmin.
+func (h *Handler) AddMember(w http.ResponseWriter, r *http.Request) {
+	requestID := middleware.GetRequestID(r.Context())
+	orgID, err := httputil.ParseSurrogateID("id", chi.URLParam(r, "id"))
+	if err != nil {
+		httputil.RespondPathParamError(w, r, err, requestID)
+		return
+	}
+
+	var request organization.AddMemberRequest
+	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+		httputil.WriteJSONError(w, r, http.StatusBadRequest, modelerrors.ErrBadRequest, err.Error(), requestID)
+		return
+	}
+
+	if err := validate.Struct(request); err != nil {
+		httputil.WriteJSONError(w, r, http.StatusBadRequest, modelerrors.ErrValidation, err.Error(), requestID)
+		return
+	}
+
+	err = h.service.AddMember(r.Context(), orgID, request.Email, models.OrgRole(request.Role))
+	switch {
+	case err == nil:
+		httputil.WriteJSON(w, http.StatusCreated, map[string]any{"message": "Member added"})
+	case errors.Is(err, modelerrors.ErrOrgNotFound):
+		httputil.Respond404(w, r, apierrors.OrgNotFound, requestID)
+	case errors.Is(err, orgsservice.ErrNoAccount):
+		httputil.Respond404(w, r, fmt.Sprintf(apierrors.MemberAddNoAccount, request.Email), requestID)
+	case errors.Is(err, storage.ErrAlreadyOrgMember):
+		httputil.WriteJSONError(w, r, http.StatusConflict, modelerrors.ErrConflict,
+			fmt.Sprintf(apierrors.InvitationAlreadyMember, request.Email), requestID)
+	default:
+		httputil.WriteJSONError(w, r, http.StatusInternalServerError, modelerrors.ErrInternal,
+			apierrors.MemberAddFailed, requestID)
+	}
 }
 
 // @Summary Update a member's role in an organization

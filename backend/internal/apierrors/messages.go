@@ -133,6 +133,8 @@ const (
 // Member management error messages
 const (
 	MemberListFailed           = "Failed to list members"
+	MemberAddFailed            = "Failed to add member"
+	MemberAddNoAccount         = "No account found for %s. They need to sign up first."
 	MemberUpdateInvalidID      = "Invalid user ID"
 	MemberUpdateInvalidJSON    = "Invalid JSON"
 	MemberUpdateValidationFail = "Validation failed"

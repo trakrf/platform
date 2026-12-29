@@ -56,6 +56,10 @@ export const orgsApi = {
   listMembers: (orgId: number) =>
     apiClient.get<{ data: OrgMember[] }>(`/orgs/${orgId}/members`),
 
+  // Superadmin-only: adds an existing account directly, no invitation email.
+  addMember: (orgId: number, email: string, role: string) =>
+    apiClient.post<MessageResponse>(`/orgs/${orgId}/members`, { email, role }),
+
   updateMemberRole: (orgId: number, userId: number, role: string) =>
     apiClient.put<MessageResponse>(`/orgs/${orgId}/members/${userId}`, { role }),
 
