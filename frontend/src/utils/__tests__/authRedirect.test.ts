@@ -38,6 +38,15 @@ describe('handleAuthRedirect', () => {
       expect(sessionStorage.getItem('redirectAfterLogin')).toBeNull();
     });
 
+    it('should redirect to a saved route with its query, such as an asset link', () => {
+      window.location.hash = '#login';
+      sessionStorage.setItem('redirectAfterLogin', 'assets?id=5');
+      handleAuthRedirect();
+
+      expect(window.location.hash).toBe('#assets?id=5');
+      expect(sessionStorage.getItem('redirectAfterLogin')).toBeNull();
+    });
+
     it('should handle empty sessionStorage gracefully', () => {
       sessionStorage.removeItem('redirectAfterLogin');
       handleAuthRedirect();
