@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach } from 'vitest';
-import { handleAuthRedirect } from '../authRedirect';
+import { handleAuthRedirect, sendToLogin } from '../authRedirect';
 
 describe('handleAuthRedirect', () => {
   beforeEach(() => {
@@ -98,5 +98,30 @@ describe('handleAuthRedirect', () => {
       handleAuthRedirect();
       expect(window.location.hash).toBe('#accept-invite?token=signup123');
     });
+  });
+});
+
+describe('sendToLogin', () => {
+  beforeEach(() => {
+    sessionStorage.clear();
+    window.location.hash = '';
+  });
+
+  it('saves the current hash with its query and goes to login', () => {
+    window.location.hash = '#assets?id=5';
+    sendToLogin();
+    expect(sessionStorage.getItem('redirectAfterLogin')).toBe('assets?id=5');
+    expect(window.location.hash).toBe('#login');
+  });
+
+  it('saves a plain route as before', () => {
+    window.location.hash = '#inventory';
+    sendToLogin();
+    expect(sessionStorage.getItem('redirectAfterLogin')).toBe('inventory');
+  });
+
+  it('falls back to scan with no hash', () => {
+    sendToLogin();
+    expect(sessionStorage.getItem('redirectAfterLogin')).toBe('scan');
   });
 });
