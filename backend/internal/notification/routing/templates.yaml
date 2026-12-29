@@ -11,6 +11,10 @@ generic:
       You're receiving this because you're subscribed to alerts for this asset in TrakRF.
   sms:
     body: "TrakRF: {{.AssetName}}: activity at {{.LocationName}} on {{.OccurredAt}} UTC."
+  # In-app: subject is the title shown in the app's notification list.
+  in_app:
+    subject: "Activity: {{.AssetName}}"
+    body: "At {{.LocationName}} on {{.OccurredAt}} UTC."
 alarm:
   email:
     subject: "Alarm: {{.AssetName}}"
@@ -24,6 +28,9 @@ alarm:
       You're receiving this because you're subscribed to alerts for this asset in TrakRF.
   sms:
     body: "TrakRF: {{.AssetName}} triggered an alarm at {{.LocationName}} on {{.OccurredAt}} UTC."
+  in_app:
+    subject: "{{.AssetName}} triggered an alarm"
+    body: "At {{.LocationName}} on {{.OccurredAt}} UTC."
 # FromLocationName is empty when the asset had no location before.
 location_change:
   email:
@@ -39,3 +46,6 @@ location_change:
       You're receiving this because you're subscribed to alerts for this asset in TrakRF.
   sms:
     body: "TrakRF: {{.AssetName}} {{if .FromLocationName}}moved from {{.FromLocationName}} to{{else}}is now at{{end}} {{.LocationName}} on {{.OccurredAt}} UTC."
+  in_app:
+    subject: "{{.AssetName}} {{if .FromLocationName}}moved to{{else}}is now at{{end}} {{.LocationName}}"
+    body: "{{if .FromLocationName}}From {{.FromLocationName}}, on{{else}}On{{end}} {{.OccurredAt}} UTC."

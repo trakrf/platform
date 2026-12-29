@@ -42,7 +42,8 @@ func newTemplateData(asset storage.AssetIdentity, locationName string, at time.T
 	}
 }
 
-// Rendered is a finished message. Subject is empty for channels without one.
+// Rendered is a finished message. Subject is empty for channels without one;
+// for in-app it is the alert's title.
 type Rendered struct{ Subject, Body string }
 
 // Renderer turns a notification into message text.
@@ -51,7 +52,7 @@ type Renderer interface {
 }
 
 type compiled struct {
-	subject *template.Template // nil for sms
+	subject *template.Template // nil for sms; the title for in_app
 	body    *template.Template
 }
 
@@ -94,7 +95,8 @@ func parseTemplates(data []byte) (*TemplateRenderer, error) {
 			key := templateKey(source, channel)
 			var c compiled
 			switch notificationdelivery.Channel(channel) {
-			case notificationdelivery.ChannelEmail:
+			case notificationdelivery.ChannelEmail, notificationdelivery.ChannelInApp:
+				// For in-app, the subject is the alert's title.
 				if t.Subject == "" || t.Body == "" {
 					return nil, fmt.Errorf("templates: %s needs subject and body", key)
 				}
@@ -119,7 +121,7 @@ func parseTemplates(data []byte) (*TemplateRenderer, error) {
 		}
 	}
 
-	for _, ch := range []notificationdelivery.Channel{notificationdelivery.ChannelEmail, notificationdelivery.ChannelSMS} {
+	for _, ch := range []notificationdelivery.Channel{notificationdelivery.ChannelEmail, notificationdelivery.ChannelSMS, notificationdelivery.ChannelInApp} {
 		if _, ok := r.byKey[templateKey(genericKey, string(ch))]; !ok {
 			return nil, fmt.Errorf("templates: %s is required", templateKey(genericKey, string(ch)))
 		}
