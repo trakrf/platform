@@ -1,7 +1,7 @@
-import React, { useState, useMemo, useCallback } from 'react';
+import React, { useState, useMemo, useCallback, useEffect } from 'react';
 import { Plus, Package, Upload } from 'lucide-react';
 import toast from 'react-hot-toast';
-import { useAssets, useAssetMutations } from '@/hooks/assets';
+import { useAssets, useAsset, useAssetMutations } from '@/hooks/assets';
 import { useAssetStore } from '@/stores';
 import { getApiErrorMessage } from '@/lib/api/errorMessage';
 import { EmptyState, NoResults, ConfirmModal } from '@/components/shared';
@@ -19,6 +19,7 @@ import { ExportModal } from '@/components/export';
 import { useExport } from '@/hooks/useExport';
 import { useAssetLocations } from '@/hooks/reports';
 import { generateAssetCSV, generateAssetExcel, generateAssetPDF } from '@/utils/export';
+import { assetIdFromHash, clearAssetIdFromHash } from '@/lib/routing/assetLink';
 import type { Asset } from '@/types/assets';
 import type { ExportFormat, ExportResult } from '@/types/export';
 
@@ -30,8 +31,11 @@ export default function AssetsScreen() {
   const [viewingAsset, setViewingAsset] = useState<Asset | null>(null);
   const [currentPage, setCurrentPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
+  // An `#assets?id=<id>` deep link, read on mount and on every hashchange.
+  const [linkedAssetId, setLinkedAssetId] = useState<number | null>(() => assetIdFromHash());
 
   const { isLoading } = useAssets();
+  const { asset: linkedAsset, error: linkedAssetError } = useAsset(linkedAssetId);
   const { delete: deleteAsset } = useAssetMutations();
   const { isModalOpen: isExportModalOpen, selectedFormat, openExport, closeExport } = useExport();
   // TRA-799: current location is fact data sourced from the reports endpoint.
@@ -55,6 +59,29 @@ export default function AssetsScreen() {
   React.useEffect(() => {
     setCurrentPage(1);
   }, [filters, sort]);
+
+  useEffect(() => {
+    const onHashChange = () => setLinkedAssetId(assetIdFromHash());
+    window.addEventListener('hashchange', onHashChange);
+    return () => window.removeEventListener('hashchange', onHashChange);
+  }, []);
+
+  useEffect(() => {
+    if (linkedAssetId !== null && linkedAsset) setViewingAsset(linkedAsset);
+  }, [linkedAssetId, linkedAsset]);
+
+  useEffect(() => {
+    if (linkedAssetId === null || linkedAsset || !linkedAssetError) return;
+    toast.error('Asset not found', { id: 'asset-link-not-found' });
+    setLinkedAssetId(null);
+    clearAssetIdFromHash();
+  }, [linkedAssetId, linkedAsset, linkedAssetError]);
+
+  const closeAssetDetails = () => {
+    setViewingAsset(null);
+    setLinkedAssetId(null);
+    clearAssetIdFromHash();
+  };
 
   const hasActiveFilters =
     (filters.is_active !== 'all' && filters.is_active !== undefined) ||
@@ -233,7 +260,7 @@ export default function AssetsScreen() {
       <AssetDetailsModal
         asset={viewingAsset}
         isOpen={!!viewingAsset}
-        onClose={() => setViewingAsset(null)}
+        onClose={closeAssetDetails}
         onEdit={handleEditAsset}
       />
 
