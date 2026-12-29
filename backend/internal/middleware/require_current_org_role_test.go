@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -85,7 +86,7 @@ func TestRequireCurrentOrgRole_RejectsNonMember(t *testing.T) {
         VALUES ('Other Org', 'other-org', true) RETURNING id`).Scan(&orgB)
 	require.NoError(t, err)
 	userID, _ := seedUserWithRole(t, pool, orgA, "operator", "stranger@current-org")
-	token, tokErr := jwt.Generate(userID, "stranger@current-org", &orgB)
+	token, tokErr := jwt.Generate(userID, "stranger@current-org", &orgB, time.Time{})
 	require.NoError(t, tokErr)
 
 	w := postVerify(t, store, token)
@@ -101,7 +102,7 @@ func TestRequireCurrentOrgRole_RejectsMissingOrgContext(t *testing.T) {
 	orgID := testutil.CreateTestAccount(t, pool)
 	userID, _ := seedUserWithRole(t, pool, orgID, "operator", "no-org@current-org")
 	// JWT without a current org.
-	token, err := jwt.Generate(userID, "no-org@current-org", nil)
+	token, err := jwt.Generate(userID, "no-org@current-org", nil, time.Time{})
 	require.NoError(t, err)
 
 	w := postVerify(t, store, token)

@@ -107,10 +107,35 @@ type Capabilities struct {
 }
 
 // Status is the response to Reader.GetStatus. The status topic carries StatusDoc.
+//
+// Reading is false when no enabled antenna is being driven, whether none is
+// enabled or the reader shut them off. AntennaFaults says which and why.
 type Status struct {
-	Online        bool   `json:"online"`
-	Reading       bool   `json:"reading"`
-	ActiveProfile string `json:"active_profile,omitempty"`
+	Online        bool             `json:"online"`
+	Reading       bool             `json:"reading"`
+	ActiveProfile string           `json:"active_profile,omitempty"`
+	AntennaFaults []AntennaFault   `json:"antenna_faults,omitempty"`
+	PowerReduced  []PowerReduction `json:"power_reduced,omitempty"`
+}
+
+// AntennaFault is an enabled antenna the reader has shut off. Code is the
+// reader's own ("0309" is too much reflected power: a loose, bad or missing
+// antenna). The reflected power is the reader's figure at the first trip, and
+// is not reliable enough to act on.
+type AntennaFault struct {
+	Antenna      int     `json:"antenna"`
+	Code         string  `json:"code"`
+	Detail       string  `json:"detail,omitempty"`
+	ReflectedDBm float64 `json:"reflected_dbm,omitempty"`
+	ThresholdDBm float64 `json:"threshold_dbm,omitempty"`
+}
+
+// PowerReduction is an antenna the daemon runs below the power it was set to,
+// because it faulted there. Setting the antenna's power again clears it.
+type PowerReduction struct {
+	Antenna      int     `json:"antenna"`
+	RequestedDBm float64 `json:"requested_dbm"`
+	AppliedDBm   float64 `json:"applied_dbm"`
 }
 
 // SetConfigResult is the response to Reader.SetOperProfile.

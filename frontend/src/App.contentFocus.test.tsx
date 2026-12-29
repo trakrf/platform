@@ -12,7 +12,9 @@ vi.mock('@/lib/openreplay', async (importOriginal) => ({
   initOpenReplay: vi.fn(),
   trackPageView: vi.fn(),
 }));
-vi.mock('@/components/InventoryScreen', () => ({ default: () => <div data-testid="scan-screen" /> }));
+vi.mock('@/components/InventoryScreen', () => ({
+  default: () => <div data-testid="scan-screen"><input aria-label="New asset name" /></div>,
+}));
 vi.mock('@/components/LoginScreen', () => ({ default: () => <div data-testid="login-screen" /> }));
 vi.mock('@/components/auth/ForcedPasswordChangeScreen', () => ({
   default: () => <div data-testid="forced-password-change" />,
@@ -80,6 +82,16 @@ describe('App content area focus', () => {
     expect(useUIStore.getState().activeTab).toBe('login');
     expect(screen.getByRole('main')).toHaveFocus();
     await screen.findByTestId('login-screen');
+  });
+
+  it('drops a half-filled form when another tab changes the org', async () => {
+    renderApp();
+    fireEvent.change(await screen.findByLabelText('New asset name'), { target: { value: 'for org A' } });
+
+    act(() => useAuthStore.setState((s) => ({ takeovers: s.takeovers + 1 })));
+
+    expect(screen.getByLabelText('New asset name')).toHaveValue('');
+    expect(await screen.findByText(/changed in another tab/)).toBeInTheDocument();
   });
 
   it('takes focus when the shell first appears, after a forced password change', async () => {

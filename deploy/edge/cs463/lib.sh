@@ -13,7 +13,7 @@ load_settings() {
   # shellcheck disable=SC1090
   . "$env"
   : "${FACTORY_IP:=192.168.25.160}" "${BROKER_PORT:=8883}" "${BROKER_TLS:=true}" "${NET_MODE:=dhcp}"
-  : "${DHCP_LEASES_CMD:=cat /var/lib/NetworkManager/dnsmasq-br-demo.leases}"
+  : "${DHCP_LEASES_CMD:=sudo cat /var/lib/NetworkManager/dnsmasq-br-demo.leases}"
   : "${DHCP_HOSTS_FILE:=/etc/NetworkManager/dnsmasq-shared.d/dhcp-hosts-trakrf.conf}"
   : "${DHCP_RELOAD:=sudo nmcli con up br-demo}"
   : "${BACKUP_DIR:=$HOME/reader-backups}" "${SECRETS_FILE:=$HOME/.config/trakrf/reader-secrets.env}"
@@ -63,9 +63,10 @@ gen_pass() { openssl rand -base64 96 | tr -dc 'A-Za-z0-9' | head -c "${1:-24}"; 
 
 # reader_parse cs463-xxyyzz | cs203x-xxyyzz -> READER MODEL MAC6 MAC KEYU SVC
 reader_parse() {
-  [[ ${1:-} =~ ^(cs463|cs203x)-([0-9a-f]{6})$ ]] ||
-    die "reader must be cs463-xxyyzz or cs203x-xxyyzz (last three MAC octets, lower case); got '${1:-}'"
-  READER=$1; MODEL=${BASH_REMATCH[1]}; MAC6=${BASH_REMATCH[2]}
+  local key=${1:-}; key=${key,,}   # a key typed off the label in capitals names the same reader
+  [[ $key =~ ^(cs463|cs203x)-([0-9a-f]{6})$ ]] ||
+    die "reader must be cs463-xxyyzz or cs203x-xxyyzz (last three MAC octets); got '${1:-}'"
+  READER=$key; MODEL=${BASH_REMATCH[1]}; MAC6=${BASH_REMATCH[2]}
   local u=${MAC6^^}
   MAC=00:05:7B:${u:0:2}:${u:2:2}:${u:4:2}
   KEYU=${MODEL^^}_$u
@@ -103,15 +104,29 @@ alias_set() {
   local cfg=${SSH_CONFIG:-$HOME/.ssh/config}
   mkdir -p "$(dirname "$cfg")"; touch "$cfg"
   python3 - "$cfg" "$1" "$2" <<'EOF'
-import re, sys
+import re, shlex, sys
 path, host, ip = sys.argv[1:4]
-s = open(path).read()
-block = re.compile(r'(^Host %s\n    HostName )\S+' % re.escape(host), re.M)
-if block.search(s):
-    s = block.sub(lambda m: m.group(1) + ip, s)
-else:
-    s += '\nHost %s\n    HostName %s\n    User root\n    HostKeyAlias %s\n' % (host, ip, host)
-open(path, 'w').write(s)
+lines = open(path).readlines()
+# ssh reads a keyword in any letter case and with any indent, and a Host line can
+# hold more names and a comment, so a block edited by hand is found too. Only its
+# HostName value changes.
+# shortcut: a block with no HostName line gets a second block, which ssh then reads.
+# limit: a key inside a pattern ("cs463-*") is not found. A name with a "#" in it ends at the "#".
+mine = found = False
+for i, line in enumerate(lines):
+    try:
+        words = shlex.split(line.replace('=', ' ', 1), comments=True)   # ssh also reads Keyword=value
+    except ValueError:   # an unbalanced quote: ssh refuses the whole file, so the line stays
+        continue
+    key = words[0].lower() if words else ''
+    if key in ('host', 'match'):
+        mine = key == 'host' and host in words[1:]
+    elif mine and key == 'hostname':
+        lines[i] = re.sub(r'(?i)(hostname[ \t=]+)\S+', lambda m: m.group(1) + ip, line, count=1)
+        mine, found = False, True
+if not found:
+    lines.append('\nHost %s\n    HostName %s\n    User root\n    HostKeyAlias %s\n' % (host, ip, host))
+open(path, 'w').write(''.join(lines))
 print('ssh alias %s -> %s' % (host, ip))
 EOF
 }

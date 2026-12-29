@@ -39,10 +39,9 @@ bench router:
    `/srv/trakrf/secrets/.env` and the login in `/srv/trakrf/secrets/logins.passwords`.
    The login's current org must be the one `ORG_SLUG` names. Both files are
    readable only by the stack's own user, so read them with `sudo`.
-6. The lease table is readable only by root. In `commission.env`, set
-   `DHCP_LEASES_CMD='sudo cat /var/lib/NetworkManager/dnsmasq-br-demo.leases'`,
-   and run `sudo -v` just before `first`. Without it `first` ends in "no DHCP
-   lease after 90 s" with the real error hidden.
+6. The lease table is readable only by root, so `DHCP_LEASES_CMD` reads it with
+   `sudo cat`. Run `sudo -v` just before `first`, or `sudo` asks for the password
+   in the middle of it.
 
 `just test-commission` runs the scripts' own checks, with no reader attached.
 
@@ -60,7 +59,7 @@ bench router:
 | 7 | `install`, then `recover` | the daemon, its rollback guard, and the site's recovery login | |
 | 8 | `ready <reader> <place>` | waits for `api=healthy golden=applied` | |
 | 9 | `release <reader> <place>` | moves the daemon to the newest signed release over the broker, which proves remote update. For a CS203X it refuses a release cut before `READERD_MODEL` existed | |
-| 10 | `health <reader> <place>`, `rpc <reader> <place>` | reads on the broker and in the platform; a control round trip, which leaves the antenna enabled at 30 dBm | |
+| 10 | `health <reader> <place>`, `rpc <reader> <place>` | reads on the broker and in the platform, and any antenna the reader shut off (an error) or the daemon lowered (shown); a control round trip, which changes the antenna's power by 1 dB and puts it back | |
 | 11 | `address_static <reader> <ip>` | the address it ships on, when the site gives one (`NET_*` settings). This machine needs an address on that subnet to follow the reader there | |
 | 12 | `poweroff` | stops the daemon, drives every output off, powers off only if each was acknowledged | |
 
@@ -75,17 +74,13 @@ already generated, and never replaces a factory backup.
 `./commission-one.sh <reader> <place> <location-key> "<Location name>"` runs
 steps 1 to 10 and `poweroff` for one factory-fresh reader, in order. It stops at
 the first step that exits with an error, pauses for the plug-in, the antenna and
-the tag, and resumes from a named step with `FROM=<step>`. `health` and
-`poweroff` report without failing, so read their last lines.
+the tag, and resumes from a named step with `FROM=<step>`.
 
 What to expect:
 
 - **Wait for the vendor app, not for ping.** A reader answers ping about a
   minute before its app does. `first` run in that gap stops with "model: not
   reported". Run it again; `commission-one.sh` waits for the app itself.
-- **The reader key is lower case.** A key typed off the label in capitals is
-  refused.
-- **`release` prints nothing for about three minutes.** It is not hung.
 - **`dhcp_reserve` leaves the SSH alias on the old lease.** Once the reader takes
   the pinned address, every step fails with "No route to host" until `HostName`
   for that reader in `~/.ssh/config` is changed to the pinned address.
@@ -133,11 +128,9 @@ differs, each seen on a bench unit (web application 1.4.92, RFID firmware 2.6.47
 - **Its vendor app stops the system journal when it starts**, so the daemon's log
   lines are not kept and `journalctl -u mqtt-rpcd` shows nothing. `health` says
   so. `ready` and `release` use the daemon's status on the broker instead.
-- **A power change over RPC does not take.** The vendor's profile form throws on
-  this version after enabling the antenna. `Reader.SetOperProfile` refuses to
-  report success, so `rpc` shows an error on its first power change. Enabling
-  and disabling antennas works. The profile's dwell also read back as 2000 ms,
-  not the daemon's 500.
+- **The bench unit does not run at the default 30 dBm.** Its internal antenna
+  trips the reflected-power guard there, and the daemon lowers it to 27, so its
+  status line shows `power_reduced`.
 - `reboot_cycle.sh` classifies a boot from the CS463's log file, which this
   version of the vendor app barely writes to. It has not been adapted.
 - It registers as device type `csl_cs463`, with model `CS203X`, until the

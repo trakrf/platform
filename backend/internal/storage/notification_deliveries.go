@@ -15,7 +15,8 @@ import (
 
 const notificationDeliveryColumns = `id, public_id, org_id, delivery_id, channel, river_job_id, state,
 	attempt_count, last_error_kind, provider_message_id, created_at, last_attempted_at, finalized_at,
-	event_id, recipient_id, asset_id, payload, outcome, outcome_at`
+	event_id, recipient_id, asset_id, payload, outcome, outcome_at,
+	user_id, viewed_at`
 
 // scanNotificationDelivery scans notificationDeliveryColumns, in order.
 func scanNotificationDelivery(row pgx.Row, d *notificationdelivery.NotificationDelivery) error {
@@ -24,7 +25,8 @@ func scanNotificationDelivery(row pgx.Row, d *notificationdelivery.NotificationD
 		&d.ID, &d.PublicID, &d.OrgID, &d.DeliveryID, &channel, &d.RiverJobID, &state,
 		&d.AttemptCount, &d.LastErrorKind, &d.ProviderMessageID,
 		&d.CreatedAt, &d.LastAttemptedAt, &d.FinalizedAt,
-		&d.EventID, &d.RecipientID, &d.AssetID, &d.Payload, &d.Outcome, &d.OutcomeAt)
+		&d.EventID, &d.RecipientID, &d.AssetID, &d.Payload, &d.Outcome, &d.OutcomeAt,
+		&d.UserID, &d.ViewedAt)
 	if err != nil {
 		return err
 	}
@@ -35,8 +37,12 @@ func scanNotificationDelivery(row pgx.Row, d *notificationdelivery.NotificationD
 
 // InsertNotificationDeliveryTx inserts an audit row inside the caller's
 // transaction (TRA-1192). Call this in the same tx as the River job insert
-// (see outbox.Enqueue) so a caller rollback removes both together.
+// (see outbox.Enqueue) so a caller rollback removes both together. It writes
+// no routing context, so it refuses in-app deliveries, which need a member.
 func (s *Storage) InsertNotificationDeliveryTx(ctx context.Context, tx pgx.Tx, orgID int, d notificationdelivery.NotificationDelivery) (int64, error) {
+	if d.Channel == notificationdelivery.ChannelInApp {
+		return 0, errors.New("in-app deliveries need routing context: use InsertNotificationDeliveryIfAbsentTx")
+	}
 	const query = `INSERT INTO trakrf.notification_deliveries
 		(org_id, delivery_id, channel, state)
 		VALUES ($1, $2, $3, $4)
@@ -56,8 +62,8 @@ func (s *Storage) InsertNotificationDeliveryTx(ctx context.Context, tx pgx.Tx, o
 // enqueued earlier: the caller must not insert another job for it.
 func (s *Storage) InsertNotificationDeliveryIfAbsentTx(ctx context.Context, tx pgx.Tx, orgID int, d notificationdelivery.NotificationDelivery) (int64, bool, error) {
 	const query = `INSERT INTO trakrf.notification_deliveries
-		(org_id, delivery_id, channel, state, event_id, recipient_id, asset_id, payload)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+		(org_id, delivery_id, channel, state, event_id, recipient_id, asset_id, payload, user_id)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
 		ON CONFLICT (org_id, delivery_id) DO NOTHING
 		RETURNING id`
 
@@ -68,7 +74,7 @@ func (s *Storage) InsertNotificationDeliveryIfAbsentTx(ctx context.Context, tx p
 
 	var id int64
 	err := tx.QueryRow(ctx, query, orgID, d.DeliveryID, string(d.Channel), string(d.State),
-		d.EventID, d.RecipientID, d.AssetID, payload).Scan(&id)
+		d.EventID, d.RecipientID, d.AssetID, payload, d.UserID).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, false, nil
 	}

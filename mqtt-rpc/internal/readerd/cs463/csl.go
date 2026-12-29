@@ -183,7 +183,11 @@ func (c *Client) LoginServlet(ctx context.Context) error {
 // the /API session_id does; releasing the web session here frees the slot so a
 // subsequent /API login can succeed (verified on hardware). Best-effort: the
 // reader replies 200 or a redirect; both 2xx and 3xx are treated as success.
+//
+// It runs on its own deadline, for the reason Logout does.
 func (c *Client) LogoutServlet(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), defaultTimeout)
+	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/Logout", nil)
 	if err != nil {
 		return fmt.Errorf("cs463: build servlet-logout request: %w", err)
@@ -233,10 +237,21 @@ func (c *Client) Logout(ctx context.Context, session string) error {
 	return nil
 }
 
+var errNoProfile = errors.New("no operation profile found")
+
 // GetActiveProfile returns the operation profile flagged active="true".
 func (c *Client) GetActiveProfile(ctx context.Context, session string) (Profile, error) {
+	return c.findProfile(ctx, session, "active", "true")
+}
+
+// GetProfile returns a profile by name. While no event runs, no profile is active.
+func (c *Client) GetProfile(ctx context.Context, session, id string) (Profile, error) {
+	return c.findProfile(ctx, session, "profile_id", id)
+}
+
+func (c *Client) findProfile(ctx context.Context, session, attr, value string) (Profile, error) {
 	// profile_id is required by the API but the response returns ALL profiles;
-	// we pass a placeholder and select the active one.
+	// we pass a placeholder and select the one wanted.
 	params := url.Values{"session_id": {session}, "command": {"getOperProfile"}, "profile_id": {"_"}}
 	var list xmlProfileList
 	if err := c.do(ctx, params, &list); err != nil {
@@ -247,11 +262,11 @@ func (c *Client) GetActiveProfile(ctx context.Context, session string) (Profile,
 	}
 	for _, p := range list.Profiles {
 		attrs := attrMap(p.Attrs)
-		if attrs["active"] == "true" {
+		if attrs[attr] == value {
 			return Profile{ID: attrs["profile_id"], Attrs: attrs, Powers: extractPowers(attrs)}, nil
 		}
 	}
-	return Profile{}, fmt.Errorf("cs463: no active operation profile found")
+	return Profile{}, fmt.Errorf("cs463: %w with %s %q", errNoProfile, attr, value)
 }
 
 // EnableEvent enables or disables a reader event. It is used to re-arm the event

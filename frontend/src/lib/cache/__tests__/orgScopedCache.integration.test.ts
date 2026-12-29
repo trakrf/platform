@@ -27,13 +27,13 @@ describe('orgScopedCache registry integration', () => {
   });
 
   describe('registry configuration', () => {
-    it('should have 4 stores in registry', () => {
-      expect(_testExports.ORG_SCOPED_STORES.length).toBe(4);
+    it('should have 5 stores in registry', () => {
+      expect(_testExports.ORG_SCOPED_STORES.length).toBe(5);
     });
 
     it('should have correct store names', () => {
       const storeNames = _testExports.ORG_SCOPED_STORES.map((s) => s.name);
-      expect(storeNames).toEqual(['assets', 'locations', 'tags', 'barcodes']);
+      expect(storeNames).toEqual(['assets', 'locations', 'tags', 'barcodes', 'kits']);
     });
 
     it('should have correct clear function names', () => {
@@ -43,6 +43,7 @@ describe('orgScopedCache registry integration', () => {
         'invalidateCache', // locationStore
         'clearTags', // tagStore — strict on an org switch (TRA-318); see authChangeFn for login/logout
         'clearBarcodes', // barcodeStore
+        'clearSession',
       ]);
     });
 
@@ -98,7 +99,9 @@ describe('orgScopedCache registry integration', () => {
         queryClient.cancelQueries({ queryKey: [prefix] });
       }
 
-      expect(cancelSpy).toHaveBeenCalledTimes(5);
+      expect(cancelSpy).toHaveBeenCalledTimes(_testExports.ORG_SCOPED_QUERY_PREFIXES.length);
+      expect(cancelSpy).toHaveBeenCalledWith({ queryKey: ['scanDevices'] });
+      expect(cancelSpy).toHaveBeenCalledWith({ queryKey: ['kit-find'] });
       expect(cancelSpy).toHaveBeenCalledWith({ queryKey: ['assets'] });
       expect(cancelSpy).toHaveBeenCalledWith({ queryKey: ['locations'] });
     });

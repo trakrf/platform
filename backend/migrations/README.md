@@ -76,6 +76,10 @@ So:
       just backend migrate-checksums
 
   The diff should be new lines only.
+- **Adding a table** — also list it in `../database/stage-copy/make_safe.sql`,
+  as safe or as needing cleanup, or CI fails. That script makes a copy of prod
+  safe to run on stage. A column that holds a credential or an outside address
+  needs cleanup too, and nothing checks for that.
 - **Changing something already applied** — you can't. Add a forward migration.
   A changed hash on an existing line in a `checksums.txt` diff is a red flag,
   not a formality: it means either an applied migration was edited, or the

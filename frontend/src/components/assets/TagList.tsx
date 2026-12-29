@@ -4,6 +4,7 @@ import type { Tag } from '@/types/shared';
 import { assetsApi } from '@/lib/api/assets';
 import { locationsApi } from '@/lib/api/locations';
 import toast from 'react-hot-toast';
+import { wasSentBeforeChange } from '@/lib/auth/tokenOrg';
 
 interface TagListProps {
   tags: Tag[];
@@ -123,7 +124,7 @@ export function TagRow({ tag, size = 'sm', entityId, entityType, onDelete }: Tag
       onDelete(tag.id);
     } catch (err) {
       console.error('Failed to remove tag:', err);
-      toast.error('Failed to remove tag');
+      if (!wasSentBeforeChange(err)) toast.error('Failed to remove tag');
     } finally {
       setIsDeleting(false);
     }

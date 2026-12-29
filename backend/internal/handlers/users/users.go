@@ -260,7 +260,8 @@ func (handler *Handler) Delete(w http.ResponseWriter, r *http.Request) {
 // lapsed org.
 func (handler *Handler) RegisterRoutes(r chi.Router, superadmin func(http.Handler) http.Handler) {
 	r.With(superadmin).Get("/api/v1/users", handler.List)
+	fresh := middleware.RequireFreshSession(handler.storage)
 	r.With(superadmin).Get("/api/v1/users/{id}", handler.Get)
-	r.With(superadmin).Put("/api/v1/users/{id}", handler.Update)
-	r.With(superadmin).Delete("/api/v1/users/{id}", handler.Delete)
+	r.With(fresh, superadmin).Put("/api/v1/users/{id}", handler.Update)
+	r.With(fresh, superadmin).Delete("/api/v1/users/{id}", handler.Delete)
 }

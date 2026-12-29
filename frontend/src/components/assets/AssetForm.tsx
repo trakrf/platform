@@ -20,13 +20,14 @@ interface AssetFormProps {
   onCancel: () => void;
   loading?: boolean;
   error?: string | null;
-  initialIdentifier?: string;
+  /** A scanned tag to attach to the new asset. Create mode only. */
+  initialTagValue?: string;
 }
 
-export function AssetForm({ mode, asset, onSubmit, onCancel, loading = false, error, initialIdentifier }: AssetFormProps) {
+export function AssetForm({ mode, asset, onSubmit, onCancel, loading = false, error, initialTagValue }: AssetFormProps) {
   // TRA-799: asset location is fact data, not a writable field on the form.
   const [formData, setFormData] = useState({
-    external_key: asset?.external_key || initialIdentifier || '',
+    external_key: asset?.external_key || '',
     name: asset?.name || '',
     description: asset?.description || '',
     valid_from: asset?.valid_from?.split('T')[0] || new Date().toISOString().split('T')[0],
@@ -92,11 +93,23 @@ export function AssetForm({ mode, asset, onSubmit, onCancel, loading = false, er
       setTagInputs([...existingTags, { type: 'rfid', value: '' }]);
       // Auto-focus removed - only Add Tag button triggers focus
     } else if (mode === 'create') {
-      // Start with one blank tag row for create mode
-      setTagInputs([{ type: 'rfid', value: '' }]);
-      // Auto-focus removed - only Add Tag button triggers focus
+      // One tag row: the scanned tag if there is one, else blank. Asset ID stays
+      // empty so the backend generates one; a tag number isn't an asset ID.
+      setTagInputs([{ type: 'rfid', value: initialTagValue ?? '' }]);
+      // A scanned tag never blurs, so check it here, before the asset is created.
+      // Apply the answer only if row 0 still holds that tag: the user may have
+      // edited or removed it while the lookup ran.
+      if (initialTagValue) {
+        void checkTagConflict(initialTagValue).then((message) =>
+          setTagInputs((prev) =>
+            prev.map((t, i) =>
+              i === 0 && t.value === initialTagValue ? { ...t, conflict: message ?? undefined } : t,
+            ),
+          ),
+        );
+      }
     }
-  }, [asset, mode]);
+  }, [asset, mode, initialTagValue]);
 
   // Handle barcode scan for tags
   const handleBarcodeScan = async (epc: string) => {

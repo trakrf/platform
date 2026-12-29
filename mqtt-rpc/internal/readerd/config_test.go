@@ -340,8 +340,11 @@ func TestModel_DefaultsToCS463(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadConfig: %v", err)
 	}
-	if cfg.DefaultAntenna != 1 {
-		t.Errorf("DefaultAntenna = %d, want 1 for a CS463", cfg.DefaultAntenna)
+	if cfg.ProfileFile != "/opt/EmbeddedGlassFish/config/OperationProfileCS463" {
+		t.Errorf("ProfileFile = %q", cfg.ProfileFile)
+	}
+	if cfg.DefaultAntenna != 1 || cfg.FirstAntenna != 1 {
+		t.Errorf("DefaultAntenna = %d, FirstAntenna = %d, want 1 and 1 for a CS463", cfg.DefaultAntenna, cfg.FirstAntenna)
 	}
 	if got := readerModels["cs463"].eventListFile; got != "/opt/EmbeddedGlassFish/config/EventListCS463" {
 		t.Errorf("cs463 EventList file = %q", got)
@@ -355,8 +358,11 @@ func TestModel_CS203XArmsItsInternalAntenna(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadConfig: %v", err)
 	}
-	if cfg.DefaultAntenna != 4 {
-		t.Errorf("DefaultAntenna = %d, want 4 for a CS203X", cfg.DefaultAntenna)
+	if cfg.ProfileFile != "/opt/EmbeddedGlassFish/config/OperationProfileCS203X" {
+		t.Errorf("ProfileFile = %q", cfg.ProfileFile)
+	}
+	if cfg.DefaultAntenna != 4 || cfg.FirstAntenna != 3 {
+		t.Errorf("DefaultAntenna = %d, FirstAntenna = %d, want 4 and 3 for a CS203X", cfg.DefaultAntenna, cfg.FirstAntenna)
 	}
 	if got := readerModels["cs203x"].eventListFile; got != "/opt/EmbeddedGlassFish/config/EventListCS203X" {
 		t.Errorf("cs203x EventList file = %q", got)
@@ -387,5 +393,16 @@ func TestModel_UnknownIsRefused(t *testing.T) {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("error %q does not name %q", err, want)
 		}
+	}
+}
+
+// The count is the highest port number. A CS203X's two antennas are 3 and 4, so
+// 2 would leave the daemon with no port to write.
+func TestAntennaCount_BelowTheFirstPortErrors(t *testing.T) {
+	brokerEnv(t)
+	t.Setenv("READERD_MODEL", "cs203x")
+	t.Setenv("READERD_ANTENNA_COUNT", "2")
+	if _, err := LoadConfig(); err == nil {
+		t.Error("an antenna count below the model's first port must error")
 	}
 }

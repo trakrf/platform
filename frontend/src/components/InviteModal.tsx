@@ -1,5 +1,6 @@
 /**
- * InviteModal - Modal for sending organization invitations
+ * InviteModal - Modal for sending organization invitations, or with `direct`
+ * (superadmin only) for adding an existing account without one
  * Features:
  * - Email input with basic format validation
  * - Role dropdown (admin, manager, operator, viewer - NO owner)
@@ -15,6 +16,7 @@ interface InviteModalProps {
   orgId: number;
   onClose: () => void;
   onSuccess: () => void;
+  direct?: boolean;
 }
 
 // Exclude 'owner' - must be promoted after joining
@@ -23,7 +25,7 @@ const INVITE_ROLES: OrgRole[] = ['admin', 'manager', 'operator', 'viewer'];
 // Basic email validation
 const isValidEmail = (email: string) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
 
-export function InviteModal({ orgId, onClose, onSuccess }: InviteModalProps) {
+export function InviteModal({ orgId, onClose, onSuccess, direct = false }: InviteModalProps) {
   const [email, setEmail] = useState('');
   const [role, setRole] = useState<OrgRole>('viewer');
   const [isLoading, setIsLoading] = useState(false);
@@ -39,11 +41,11 @@ export function InviteModal({ orgId, onClose, onSuccess }: InviteModalProps) {
     setError(null);
 
     try {
-      await orgsApi.createInvitation(orgId, email.trim(), role);
+      await (direct ? orgsApi.addMember : orgsApi.createInvitation)(orgId, email.trim(), role);
       onSuccess();
       onClose();
     } catch (err: unknown) {
-      const errorMessage = extractErrorMessage(err, 'Failed to send invitation');
+      const errorMessage = extractErrorMessage(err, direct ? 'Failed to add member' : 'Failed to send invitation');
       setError(errorMessage);
     } finally {
       setIsLoading(false);
@@ -62,8 +64,13 @@ export function InviteModal({ orgId, onClose, onSuccess }: InviteModalProps) {
       {/* Modal */}
       <div className="relative bg-gray-800 rounded-lg shadow-xl p-6 max-w-md w-full mx-4">
         <h3 className="text-lg font-semibold text-white mb-4">
-          Invite Member
+          {direct ? 'Add Member' : 'Invite Member'}
         </h3>
+        {direct && (
+          <p className="text-sm text-gray-400 mb-4">
+            They must already have an account. No email is sent.
+          </p>
+        )}
 
         <form onSubmit={handleSubmit}>
           {/* Email Input */}
@@ -123,7 +130,9 @@ export function InviteModal({ orgId, onClose, onSuccess }: InviteModalProps) {
               className="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
               data-testid="invite-send-button"
             >
-              {isLoading ? 'Sending...' : 'Send Invitation'}
+              {direct
+                ? isLoading ? 'Adding...' : 'Add'
+                : isLoading ? 'Sending...' : 'Send Invitation'}
             </button>
           </div>
         </form>

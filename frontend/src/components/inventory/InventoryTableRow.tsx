@@ -1,10 +1,12 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { CheckCircle, XCircle, Target, Pencil, Link2 } from 'lucide-react';
 import { SignalStrengthIndicator } from '@/components/SignalStrengthIndicator';
 import { useTagStore, useAssetStore } from '@/stores';
 import { AssetDetailsModal } from '@/components/assets/AssetDetailsModal';
 import { AssetFormModal } from '@/components/assets/AssetFormModal';
 import type { TagInfo } from '@/stores/tagStore';
+import { useAuthStore } from '@/stores/authStore';
+import { sendToLogin } from '@/utils/authRedirect';
 
 interface InventoryTableRowProps {
   tag: TagInfo;
@@ -15,6 +17,17 @@ interface InventoryTableRowProps {
 export function InventoryTableRow({ tag, hasReconciliation, onAssetUpdated }: InventoryTableRowProps) {
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [isAssetFormOpen, setIsAssetFormOpen] = useState(false);
+  // While a stored session is resuming, whether the user is logged in is not
+  // known yet: asset buttons wait instead of sending them to log in.
+  const isResumingSession = useAuthStore((state) => state.isResumingSession);
+
+  // The form writes org data: it closes when the session ends.
+  useEffect(
+    () => useAuthStore.subscribe((state) => {
+      if (!state.isAuthenticated) setIsAssetFormOpen(false);
+    }),
+    []
+  );
   const [isHovering, setIsHovering] = useState(false);
 
   // Use reactive Zustand selector to re-render when asset is loaded
@@ -100,8 +113,10 @@ export function InventoryTableRow({ tag, hasReconciliation, onAssetUpdated }: In
                   </span>
                 )}
                 <button
+                  disabled={isResumingSession}
                   onClick={(e) => {
                     e.preventDefault();
+                    if (!useAuthStore.getState().isAuthenticated) return sendToLogin();
                     setIsAssetFormOpen(true);
                   }}
                   className="text-blue-500 hover:text-blue-700 dark:text-blue-400 dark:hover:text-blue-300 transition-colors"
@@ -149,8 +164,11 @@ export function InventoryTableRow({ tag, hasReconciliation, onAssetUpdated }: In
 
       <div className="w-32 flex items-center justify-center gap-1">
         <button
+          disabled={isResumingSession}
           onClick={(e) => {
             e.preventDefault();
+            // Creating or editing an asset needs a login.
+            if (!useAuthStore.getState().isAuthenticated) return sendToLogin();
             setIsAssetFormOpen(true);
           }}
           className="inline-flex items-center justify-center p-2 text-gray-700 dark:text-gray-300 bg-gray-100 dark:bg-gray-800 hover:bg-gray-200 dark:hover:bg-gray-700 rounded-lg transition-colors"
@@ -189,7 +207,7 @@ export function InventoryTableRow({ tag, hasReconciliation, onAssetUpdated }: In
       mode={tag.assetId ? 'edit' : 'create'}
       asset={asset ?? undefined}
       onClose={handleAssetFormClose}
-      initialIdentifier={!tag.assetId ? (tag.displayEpc || tag.epc) : undefined}
+      initialTagValue={!tag.assetId ? tag.epc : undefined}
     />
   </>
   );

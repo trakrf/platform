@@ -40,7 +40,7 @@ func setupEitherAuth(t *testing.T) (*storage.Storage, func(), int, int, string, 
 	apiTok, err := jwt.GenerateAccessToken(key.JTI, orgID, []string{"assets:read"}, &exp)
 	require.NoError(t, err)
 
-	sessTok, err := jwt.Generate(userID, "ea@example.com", &orgID)
+	sessTok, err := jwt.Generate(userID, "ea@example.com", &orgID, time.Time{})
 	require.NoError(t, err)
 
 	return store, cleanup, orgID, userID, apiTok, sessTok

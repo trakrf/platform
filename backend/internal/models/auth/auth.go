@@ -80,6 +80,15 @@ type ChangePasswordRequest struct {
 	NewPassword     string `json:"new_password" validate:"required,min=8"`
 }
 
+// ChangePasswordResponse carries a fresh token pair: the change revokes every
+// refresh token the user holds, the caller's included.
+type ChangePasswordResponse struct {
+	Message      string `json:"message"`
+	AccessToken  string `json:"access_token"`
+	RefreshToken string `json:"refresh_token"`
+	ExpiresIn    int    `json:"expires_in"`
+}
+
 // MessageResponse for simple success/error messages
 type MessageResponse struct {
 	Message string `json:"message"`

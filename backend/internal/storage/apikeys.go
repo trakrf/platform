@@ -122,7 +122,7 @@ func (s *Storage) CountActiveAPIKeys(ctx context.Context, orgID int) (int, error
 
 // GetAPIKeyByJTI fetches a key by its jti. The middleware uses this BEFORE
 // org context exists (it must discover the org from the returned row).
-// Returns ErrAPIKeyNotFound on no match.
+// Returns ErrAPIKeyNotFound on no match, or if the key's org is deleted.
 func (s *Storage) GetAPIKeyByJTI(ctx context.Context, jti string) (*apikey.APIKey, error) {
 	var k apikey.APIKey
 	err := s.pool.QueryRow(ctx, `
@@ -130,6 +130,7 @@ func (s *Storage) GetAPIKeyByJTI(ctx context.Context, jti string) (*apikey.APIKe
                created_at, expires_at, last_used_at, revoked_at
         FROM trakrf.api_keys
         WHERE jti = $1
+          AND EXISTS (SELECT 1 FROM trakrf.organizations o WHERE o.id = org_id AND o.deleted_at IS NULL)
     `, jti).Scan(
 		&k.ID, &k.JTI, &k.SecretHash, &k.OrgID, &k.Name, &k.Scopes,
 		&k.CreatedBy, &k.CreatedByKeyID,
@@ -146,7 +147,8 @@ func (s *Storage) GetAPIKeyByJTI(ctx context.Context, jti string) (*apikey.APIKe
 
 // GetAPIKeyByID fetches a key by its obfuscated id. Used by the refresh-token
 // grant: api refresh rows reference api_keys.id, and re-mint reads the current
-// scopes/jti/active-state from the row (TRA-846).
+// scopes/jti/active-state from the row (TRA-846). A key of a deleted org is not
+// found.
 func (s *Storage) GetAPIKeyByID(ctx context.Context, id int64) (*apikey.APIKey, error) {
 	var k apikey.APIKey
 	err := s.pool.QueryRow(ctx, `
@@ -154,6 +156,7 @@ func (s *Storage) GetAPIKeyByID(ctx context.Context, id int64) (*apikey.APIKey, 
                created_at, expires_at, last_used_at, revoked_at
         FROM trakrf.api_keys
         WHERE id = $1
+          AND EXISTS (SELECT 1 FROM trakrf.organizations o WHERE o.id = org_id AND o.deleted_at IS NULL)
     `, id).Scan(
 		&k.ID, &k.JTI, &k.SecretHash, &k.OrgID, &k.Name, &k.Scopes,
 		&k.CreatedBy, &k.CreatedByKeyID,

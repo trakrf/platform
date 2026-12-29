@@ -7,13 +7,15 @@ import { AssetForm } from './AssetForm';
 import { assetsApi } from '@/lib/api/assets';
 import { normalizeAsset } from '@/lib/asset/normalize';
 import { useAssetStore } from '@/stores';
+import { tellSentBeforeChange } from '@/lib/auth/sentBeforeChange';
+import { isSessionChange, SENT_BEFORE_CHANGE } from '@/lib/auth/tokenOrg';
 
 interface AssetFormModalProps {
   isOpen: boolean;
   mode: 'create' | 'edit';
   asset?: Asset;
   onClose: (assetCreatedOrUpdated?: boolean) => void;
-  initialIdentifier?: string;
+  initialTagValue?: string;
 }
 
 // TRA-817: The outer component is a thin gate that returns null when closed,
@@ -29,7 +31,7 @@ export function AssetFormModal(props: AssetFormModalProps) {
   return <AssetFormModalBody {...props} />;
 }
 
-function AssetFormModalBody({ isOpen, mode, asset, onClose, initialIdentifier }: AssetFormModalProps) {
+function AssetFormModalBody({ isOpen, mode, asset, onClose, initialTagValue }: AssetFormModalProps) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [freshAsset, setFreshAsset] = useState<Asset | undefined>(asset);
@@ -66,6 +68,7 @@ function AssetFormModalBody({ isOpen, mode, asset, onClose, initialIdentifier }:
   const handleSubmit = async (data: CreateAssetRequest | UpdateAssetRequest) => {
     setLoading(true);
     setError(null);
+    let written = false;
 
     try {
       if (mode === 'create') {
@@ -74,6 +77,7 @@ function AssetFormModalBody({ isOpen, mode, asset, onClose, initialIdentifier }:
         const { tags: _, ...createData } = data as CreateAssetRequest & { tags?: TagInput[] };
 
         const response = await assetsApi.create(createData as CreateAssetRequest);
+        written = true;
 
         const raw = response.data?.data;
         if (!raw || typeof raw !== 'object') {
@@ -94,6 +98,7 @@ function AssetFormModalBody({ isOpen, mode, asset, onClose, initialIdentifier }:
               value: tag.value,
             });
           } catch (tagErr: any) {
+            if (isSessionChange(tagErr)) throw tagErr;
             console.error('Failed to add tag:', tagErr);
             toast.error(`Failed to add tag "${tag.value}": ${tagErr.message || 'Unknown error'}`);
           }
@@ -130,6 +135,7 @@ function AssetFormModalBody({ isOpen, mode, asset, onClose, initialIdentifier }:
         const { tags: _, ...updateData } = data as UpdateAssetRequest & { tags?: TagInput[] };
 
         const response = await assetsApi.update(asset.id, updateData);
+        written = true;
 
         const raw = response.data?.data;
         if (!raw || typeof raw !== 'object') {
@@ -144,6 +150,7 @@ function AssetFormModalBody({ isOpen, mode, asset, onClose, initialIdentifier }:
           try {
             await assetsApi.removeTag(asset.id, tagId);
           } catch (tagErr: any) {
+            if (isSessionChange(tagErr)) throw tagErr;
             console.error('Failed to remove tag:', tagErr);
             toast.error(`Failed to remove tag: ${tagErr.message || 'Unknown error'}`);
           }
@@ -156,6 +163,7 @@ function AssetFormModalBody({ isOpen, mode, asset, onClose, initialIdentifier }:
               value: tag.value,
             });
           } catch (tagErr: any) {
+            if (isSessionChange(tagErr)) throw tagErr;
             console.error('Failed to add tag:', tagErr);
             toast.error(`Failed to add tag "${tag.value}": ${tagErr.message || 'Unknown error'}`);
           }
@@ -182,7 +190,11 @@ function AssetFormModalBody({ isOpen, mode, asset, onClose, initialIdentifier }:
       // Extract error detail from API response if available
       const apiError = err.response?.data?.error?.detail;
 
-      if (err.code === 'ERR_NETWORK' || err.message?.includes('Network Error')) {
+      if (written && isSessionChange(err)) {
+        // What was saved is saved: "try again" would do it twice.
+        tellSentBeforeChange();
+        setError(SENT_BEFORE_CHANGE);
+      } else if (err.code === 'ERR_NETWORK' || err.message?.includes('Network Error')) {
         setError('Cannot connect to server. Please check your connection and try again.');
       } else if (err.response?.status === 404) {
         setError('Asset API endpoint not found. The backend may not be running.');
@@ -241,7 +253,7 @@ function AssetFormModalBody({ isOpen, mode, asset, onClose, initialIdentifier }:
               onCancel={() => onClose()}
               loading={loading}
               error={error}
-              initialIdentifier={initialIdentifier}
+              initialTagValue={initialTagValue}
             />
           )}
         </div>

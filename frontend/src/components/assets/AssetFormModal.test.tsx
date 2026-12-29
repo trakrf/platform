@@ -14,8 +14,11 @@ import { AssetFormModal } from './AssetFormModal';
 import { useAssetStore } from '@/stores';
 import * as useScanToInputModule from '@/hooks/useScanToInput';
 import { assetsApi } from '@/lib/api/assets';
+import toast from 'react-hot-toast';
+import { SENT_BEFORE_CHANGE, SESSION_CHANGED } from '@/lib/auth/tokenOrg';
 import type { Asset } from '@/types/assets';
 
+vi.mock('react-hot-toast', () => ({ default: { success: vi.fn(), error: vi.fn() } }));
 vi.mock('@/lib/api/assets');
 vi.mock('@/lib/tags/conflictCheck', () => ({
   checkTagConflict: vi.fn().mockResolvedValue(null),
@@ -138,6 +141,32 @@ describe('AssetFormModal', () => {
     expect(screen.getByLabelText(/Name/)).toBeInTheDocument();
   });
 
+  it('creating from a scanned tag attaches that tag to the new asset and sends no Asset ID', async () => {
+    const scannedEpc = '000000000000000000010018';
+    const created = { ...mockAsset, id: 7, external_key: 'ASSET-0007' } as Asset;
+    vi.mocked(assetsApi.create).mockResolvedValue({ data: { data: created } } as never);
+    vi.mocked(assetsApi.addTag).mockResolvedValue({ data: { data: {} } } as never);
+    vi.mocked(assetsApi.get).mockResolvedValue({ data: { data: created } } as never);
+
+    render(
+      <AssetFormModal
+        isOpen={true}
+        mode="create"
+        initialTagValue={scannedEpc}
+        onClose={mockOnClose}
+      />
+    );
+
+    fireEvent.change(screen.getByLabelText(/Name/), { target: { value: 'Pallet jack' } });
+    fireEvent.click(screen.getByRole('button', { name: /Create Asset/ }));
+
+    await waitFor(() => {
+      expect(assetsApi.addTag).toHaveBeenCalledWith(7, { tag_type: 'rfid', value: scannedEpc });
+    });
+    expect(assetsApi.create).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(assetsApi.create).mock.calls[0]![0]).not.toHaveProperty('external_key');
+  });
+
   it('fires DELETE for tags removed during edit (TRA-813)', async () => {
     const assetWithTags: Asset = {
       ...mockAsset,
@@ -172,6 +201,29 @@ describe('AssetFormModal', () => {
       expect(assetsApi.removeTag).toHaveBeenCalledWith(assetWithTags.id, 42);
     });
     expect(assetsApi.removeTag).not.toHaveBeenCalledWith(assetWithTags.id, 43);
+  });
+
+  it.each([SESSION_CHANGED, SENT_BEFORE_CHANGE])('stops when the account or organization changed halfway: %s', async (message) => {
+    const tags = [
+      { id: 101, tag_type: 'rfid', value: 'TAG-A' },
+      { id: 102, tag_type: 'rfid', value: 'TAG-B' },
+    ];
+    const saved = { ...mockAsset, tags } as Asset;
+    vi.mocked(assetsApi.get).mockResolvedValue({ data: { data: saved } } as never);
+    vi.mocked(assetsApi.update).mockResolvedValue({ data: { data: saved } } as never);
+    vi.mocked(assetsApi.removeTag).mockRejectedValue(new Error(message));
+    render(<AssetFormModal isOpen={true} mode="edit" asset={saved} onClose={mockOnClose} />);
+
+    await screen.findAllByLabelText('Remove tag');
+    fireEvent.click(screen.getAllByLabelText('Remove tag')[0]);
+    fireEvent.click(screen.getAllByLabelText('Remove tag')[0]);
+    fireEvent.click(screen.getByText('Update Asset'));
+
+    // The update itself was saved, so not "try again". A toast, as the page may be gone.
+    await screen.findByText(SENT_BEFORE_CHANGE);
+    expect(toast.error).toHaveBeenCalledWith(SENT_BEFORE_CHANGE, expect.anything());
+    expect(assetsApi.removeTag).toHaveBeenCalledTimes(1);
+    expect(mockOnClose).not.toHaveBeenCalled();
   });
 
   it('has proper modal styling (shadow-xl)', () => {

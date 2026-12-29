@@ -75,6 +75,13 @@ type Health struct {
 	// nothing else shows them; a missing bundle makes the vendor app go silent,
 	// with no log line at all.
 	CloudServerFault string `json:"cloudserver_fault,omitempty"`
+	// AntennaFaults are the enabled antennas the reader has shut off, and
+	// PowerReduced the ones the daemon lowered to get them running again.
+	AntennaFaults []AntennaFault   `json:"antenna_faults,omitempty"`
+	PowerReduced  []PowerReduction `json:"power_reduced,omitempty"`
+	// AntennaCheckError says why the antennas could not be checked. While it is
+	// set, the two lists above are the last known ones.
+	AntennaCheckError string `json:"antenna_check_error,omitempty"`
 }
 
 // StatusDoc is the retained document on <base>/status. The daemon's MQTT Last

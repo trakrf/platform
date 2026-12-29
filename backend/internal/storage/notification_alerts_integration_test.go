@@ -338,3 +338,49 @@ func TestListNotificationAlerts_PublicIDsAreNotTheSequence(t *testing.T) {
 		require.NotContains(t, internal, alertIDs(t, []notificationalert.Alert{a})[0])
 	}
 }
+
+// An in-app alert goes to an org member, not a contact, so the org's list of
+// sent alerts leaves it out, filtered or not.
+func TestListNotificationAlerts_ExcludesInApp(t *testing.T) {
+	db := testutil.SetupTestDBFull(t)
+	ctx := context.Background()
+	f := newAlertFixture(t, db)
+
+	byAsset := notificationalert.ListFilter{AssetID: &f.assetA}
+	allBefore, totalBefore := listAlerts(t, db, f.orgID, notificationalert.ListFilter{})
+	assetBefore, assetTotalBefore := listAlerts(t, db, f.orgID, byAsset)
+
+	var eventID int
+	require.NoError(t, db.AdminPool.QueryRow(ctx,
+		`SELECT event_id FROM trakrf.notification_deliveries WHERE public_id = $1`, f.alarmEmail).Scan(&eventID))
+	userID := createDeliveryMember(t, db, f.orgID, "alerts-inapp-member@acme.test")
+
+	var id int64
+	err := db.Store.WithOrgTx(ctx, f.orgID, func(tx pgx.Tx) error {
+		var err error
+		id, _, err = db.Store.InsertNotificationDeliveryIfAbsentTx(ctx, tx, f.orgID, notificationdelivery.NotificationDelivery{
+			DeliveryID: fmt.Sprintf("%d|member-%d|in_app", eventID, userID),
+			Channel:    notificationdelivery.ChannelInApp,
+			State:      notificationdelivery.StatePending,
+			EventID:    &eventID,
+			AssetID:    &f.assetA,
+			UserID:     &userID,
+			Payload:    []byte(`{"subject":"Alert: Test Asset left the yard","body":"left through Gate A"}`),
+		})
+		return err
+	})
+	require.NoError(t, err)
+	require.NoError(t, db.Store.UpdateNotificationDeliveryState(ctx, f.orgID, id, notificationdelivery.StateDelivered, nil, nil))
+	// Newest of all, so it would head the list if it were listed.
+	_, err = db.AdminPool.Exec(ctx, `UPDATE trakrf.notification_deliveries SET finalized_at = $1 WHERE id = $2`, f.baseNow, id)
+	require.NoError(t, err)
+
+	allAfter, totalAfter := listAlerts(t, db, f.orgID, notificationalert.ListFilter{})
+	require.Equal(t, totalBefore, totalAfter)
+	require.Equal(t, alertIDs(t, allBefore), alertIDs(t, allAfter))
+
+	assetAfter, assetTotalAfter := listAlerts(t, db, f.orgID, byAsset)
+	require.Equal(t, assetTotalBefore, assetTotalAfter)
+	require.Equal(t, alertIDs(t, assetBefore), alertIDs(t, assetAfter))
+	require.Equal(t, []int64{f.alarmEmail, f.alarmSMS}, alertIDs(t, assetAfter))
+}

@@ -11,9 +11,11 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/trakrf/platform/backend/internal/arbitration"
 	"github.com/trakrf/platform/backend/internal/detection"
+	"github.com/trakrf/platform/backend/internal/errtrack/errtracktest"
 	"github.com/trakrf/platform/backend/internal/models/scandevice"
 	"github.com/trakrf/platform/backend/internal/models/scanread"
 	"github.com/trakrf/platform/backend/internal/services/topicroute"
@@ -191,4 +193,17 @@ func TestHandleMessage_NoDetector_UsesPersistReads(t *testing.T) {
 	assert.Equal(t, []string{"evaluate"}, events.events)
 	assert.Equal(t, 1, store.plain)
 	assert.Zero(t, store.withHook)
+}
+
+func TestHandleMessage_PanicIsReportedToSentry(t *testing.T) {
+	sent := errtracktest.Record(t)
+	store, events := &fakeScanStore{persistPanic: true}, &eventLog{}
+	log := zerolog.Nop()
+	s := newDetectSubscriber(store, events)
+	setStages(s, detection.NewPipeline(&log, events), nil)
+
+	handleNow(s, fakeMessage{})
+
+	require.Len(t, sent.Events(), 1)
+	assert.Equal(t, "ingest.message", sent.Events()[0].Tags["site"])
 }

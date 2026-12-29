@@ -6,6 +6,7 @@ import {
   type SaveInventoryResponse,
 } from '@/lib/api/inventory';
 import { ensureOrgContext } from '@/lib/auth/orgContext';
+import { SESSION_CHANGED, wasSentBeforeChange } from '@/lib/auth/tokenOrg';
 
 type RFC7807 = { detail?: string; title?: string };
 type AxiosLikeError = {
@@ -73,7 +74,8 @@ export function useInventorySave() {
       toast.success(`${result.count} assets saved to ${result.location_name}`);
     },
     onError: (error: Error) => {
-      if (error.message.includes('No organization context')) {
+      if (wasSentBeforeChange(error)) return;
+      if (error.message.includes('No organization context') || error.message === SESSION_CHANGED) {
         toast.error(error.message);
         return;
       }

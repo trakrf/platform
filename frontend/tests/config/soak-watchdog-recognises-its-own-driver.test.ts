@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { afterEach, describe, it, expect, vi } from 'vitest';
 import os from 'node:os';
 import { fieldIsClear, expectedSessionId } from '../../scripts/watch-soak-abort-criteria.mjs';
 import { getBleBridgeConfig } from './ble-bridge.config';
@@ -103,6 +103,10 @@ describe('a reply that does not carry the fields is not evidence', () => {
 });
 
 describe('the expected session is DERIVED, not declared', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
   /**
    * This is the TRA-1206 lesson applied to the fix rather than to the bug: a
    * check whose subject is chosen by configuration the check does not read is
@@ -152,12 +156,9 @@ describe('the expected session is DERIVED, not declared', () => {
   });
 
   it('falls back to the hostname-derived form', () => {
-    const prev = process.env.BLE_SESSION_ID;
-    delete process.env.BLE_SESSION_ID;
-    try {
-      expect(expectedSessionId()).toBe(`trakrf-platform-dev-${os.hostname()}`);
-    } finally {
-      if (prev !== undefined) process.env.BLE_SESSION_ID = prev;
-    }
+    // '' and not `delete`: expectedSessionId() reads .env.local again, and dotenv
+    // writes a key that is absent. It does not overwrite a key that is set to ''.
+    vi.stubEnv('BLE_SESSION_ID', '');
+    expect(expectedSessionId()).toBe(`trakrf-platform-dev-${os.hostname()}`);
   });
 });

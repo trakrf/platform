@@ -13,21 +13,39 @@ type Claims struct {
 	UserID       int    `json:"user_id"`
 	Email        string `json:"email"`
 	CurrentOrgID *int   `json:"current_org_id,omitempty"`
+	// IssuedAtMicros is iat in microseconds, and never earlier than the user's
+	// last password change. iat has whole seconds, too coarse to tell a token
+	// issued just before a password change from one just after.
+	IssuedAtMicros int64 `json:"iat_us,omitempty"`
 	jwt.RegisteredClaims
 }
 
-// Generate creates a signed JWT token for an authenticated user.
-func Generate(userID int, email string, orgID *int) (string, error) {
+// IssuedAtTime is when the token was issued. A token from before iat_us existed
+// reads as 1970, so it counts as older than any password change.
+func (c *Claims) IssuedAtTime() time.Time {
+	return time.UnixMicro(c.IssuedAtMicros)
+}
+
+// Generate creates a signed JWT token for an authenticated user. passwordChangedAt
+// is when their password last changed, or zero. It is later than now if the clock
+// ran ahead then, and the token must still count as issued after it.
+func Generate(userID int, email string, orgID *int, passwordChangedAt time.Time) (string, error) {
 	expiration := getExpiration()
-	expirationTime := time.Now().Add(time.Duration(expiration) * time.Second)
+	now := time.Now()
+	issuedAt := now
+	if passwordChangedAt.After(now) {
+		issuedAt = passwordChangedAt
+	}
+	expirationTime := now.Add(time.Duration(expiration) * time.Second)
 
 	claims := &Claims{
-		UserID:       userID,
-		Email:        email,
-		CurrentOrgID: orgID,
+		UserID:         userID,
+		Email:          email,
+		CurrentOrgID:   orgID,
+		IssuedAtMicros: issuedAt.UnixMicro(),
 		RegisteredClaims: jwt.RegisteredClaims{
 			ExpiresAt: jwt.NewNumericDate(expirationTime),
-			IssuedAt:  jwt.NewNumericDate(time.Now()),
+			IssuedAt:  jwt.NewNumericDate(now),
 		},
 	}
 

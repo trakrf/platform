@@ -41,9 +41,11 @@ import (
 	usershandler "github.com/trakrf/platform/backend/internal/handlers/users"
 	webhookshandler "github.com/trakrf/platform/backend/internal/handlers/webhooks"
 	"github.com/trakrf/platform/backend/internal/ingest"
+	"github.com/trakrf/platform/backend/internal/liveness"
 	"github.com/trakrf/platform/backend/internal/logger"
 	"github.com/trakrf/platform/backend/internal/mustering"
 	"github.com/trakrf/platform/backend/internal/notification"
+	"github.com/trakrf/platform/backend/internal/notification/inbox"
 	"github.com/trakrf/platform/backend/internal/notification/outbox"
 	"github.com/trakrf/platform/backend/internal/notification/resend"
 	"github.com/trakrf/platform/backend/internal/notification/routing"
@@ -96,19 +98,7 @@ func Run(ctx context.Context, info buildinfo.Info, frontendFS fs.FS) error {
 		return err
 	}
 
-	if dsn := os.Getenv("SENTRY_DSN"); dsn != "" {
-		err := sentry.Init(sentry.ClientOptions{
-			Dsn:           dsn,
-			Environment:   os.Getenv("APP_ENV"),
-			Release:       info.Version,
-			EnableTracing: false,
-		})
-		if err != nil {
-			log.Warn().Err(err).Msg("Sentry initialization failed")
-		} else {
-			log.Info().Msg("Sentry initialized")
-		}
-	}
+	initSentry(log, os.Getenv("SENTRY_DSN"), os.Getenv("APP_ENV"), info.Version)
 	defer sentry.Flush(2 * time.Second)
 
 	port := os.Getenv("BACKEND_PORT")
@@ -275,6 +265,8 @@ func Run(ctx context.Context, info buildinfo.Info, frontendFS fs.FS) error {
 	// TRA-993: cloud reader-control RPC client. Only constructed when the broker
 	// is configured; nil otherwise so the reader-config endpoints report 503.
 	var readerClient *readercontrol.Client
+	// Device liveness for the scan devices API; nil when ingestion is off.
+	var deviceLiveness *liveness.Tracker
 	if mqttCfg.Enabled() {
 		// TRA-993: dedicated RPC client (own clientID/reply namespace) on the same
 		// broker; drives the on-reader daemon for live get/set config, and the
@@ -324,7 +316,7 @@ func Run(ctx context.Context, info buildinfo.Info, frontendFS fs.FS) error {
 		subscriber.SetPresence(presenceEngine)
 		// Device liveness: paused until the broker connects, and synced once
 		// because the first reconcile ran before its hook existed.
-		subscriber.TrackLiveness(log.With().Str("component", "liveness").Logger())
+		deviceLiveness = subscriber.TrackLiveness(log.With().Str("component", "liveness").Logger())
 		if err := subscriber.Start(); err != nil {
 			log.Error().Err(err).Msg("Failed to start MQTT subscriber")
 			return err
@@ -368,10 +360,12 @@ func Run(ctx context.Context, info buildinfo.Info, frontendFS fs.FS) error {
 	orgsSvc := orgsservice.NewService(store.Pool().(*pgxpool.Pool), store, emailClient)
 	log.Info().Msg("Services initialized")
 
-	authHandler := authhandler.NewHandler(authSvc, store)
+	limits := newAbuseLimits(os.Getenv("APP_ENV"))
+	authHandler := authhandler.NewHandler(authSvc, store).WithAbuseLimits(limits.auth)
 	// The delivery runtime's client cancels the jobs of alerts a superadmin stops.
 	orgsHandler := orgshandler.NewHandler(store, orgsSvc, authSvc).
-		WithWaitingAlerts(outbox.NewWaitingDeliveries(store, deliveryRuntime.Client))
+		WithWaitingAlerts(outbox.NewWaitingDeliveries(store, deliveryRuntime.Client)).
+		WithCreateLimit(limits.orgCreate)
 	usersHandler := usershandler.NewHandler(store)
 	assetsHandler := assetshandler.NewHandler(store)
 	locationsHandler := locationshandler.NewHandler(store)
@@ -379,12 +373,16 @@ func Run(ctx context.Context, info buildinfo.Info, frontendFS fs.FS) error {
 	// owners' alerts are recorded inside the save transaction.
 	inventoryHandler := inventoryhandler.NewHandler(store, assetEventEvaluator, assetevent.NewManualSave(store, recorder).Record)
 	reportsHandler := reportshandler.NewHandler(store)
-	scanDevicesHandler := scandeviceshandler.NewHandler(store, topicRegistry)
+	scanDevicesHandler := scandeviceshandler.NewHandler(store, topicRegistry).WithLiveness(deviceLiveness)
 	scanPointsHandler := scanpointshandler.NewHandler(store)
 	// 2s test-fire pulse: long enough for an operator to see the strobe, short
 	// enough not to leave the relay latched after a confidence check.
 	outputDevicesHandler := outputdeviceshandler.NewHandler(store, alarmDispatcher, 2*time.Second)
-	notificationRecipientsHandler := notificationrecipientshandler.NewHandler(store, routingConfig.PhoneRegion)
+	// One broker per process: the in-app adapter and the view endpoints will
+	// publish to it, and each member's open inbox streams subscribe.
+	inboxBroker := inbox.NewBroker()
+	notificationRecipientsHandler := notificationrecipientshandler.NewHandler(store, routingConfig.PhoneRegion).
+		WithInboxStream(inboxBroker, store)
 	// TRA-993: pass a true-nil RPCClient interface when reader control is disabled
 	// so the handler's nil check (→503) fires rather than a non-nil interface
 	// wrapping a nil *Client.
@@ -403,7 +401,13 @@ func Run(ctx context.Context, info buildinfo.Info, frontendFS fs.FS) error {
 	// TRA-924: Live Reads is now served by the org-enforced SSE endpoint, so the
 	// browser no longer receives broker URL/creds — the readerFeed runtime config
 	// is gone.
-	frontendHandler := frontendhandler.NewHandler(frontendFS, "frontend/dist", os.Getenv("ENVIRONMENT_LABEL"))
+	frontendSentryDSN := os.Getenv("FRONTEND_SENTRY_DSN")
+	warnIfFrontendSentryOff(log, frontendSentryDSN)
+	frontendHandler := frontendhandler.NewHandler(frontendFS, "frontend/dist", frontendhandler.AppConfig{
+		EnvironmentLabel:  os.Getenv("ENVIRONMENT_LABEL"),
+		SentryDSN:         frontendSentryDSN,
+		SentryEnvironment: os.Getenv("APP_ENV"),
+	})
 	readstreamHandler := readstreamhandler.NewHandler(readBroadcaster)
 	// TRA-978: mustering handler shares the engine, broadcaster, evaluator fan-out
 	// (for simulate), and the Live Reads feed (so simulate's RSSI reaches Locate).
@@ -427,6 +431,9 @@ func Run(ctx context.Context, info buildinfo.Info, frontendFS fs.FS) error {
 		WriteTimeout: 10 * time.Second,
 		IdleTimeout:  120 * time.Second,
 	}
+	// Shutdown does not cancel request contexts: closing the broker ends the
+	// open inbox streams, which would otherwise hold Shutdown to its timeout.
+	server.RegisterOnShutdown(inboxBroker.Close)
 
 	serverErr := make(chan error, 1)
 	go func() {

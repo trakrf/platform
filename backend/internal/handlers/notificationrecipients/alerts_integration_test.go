@@ -33,3 +33,12 @@ func TestNotificationAlerts_RejectsBadQuery(t *testing.T) {
 	require.Len(t, body.Error.Fields, 1, "unknown params are reported before values are checked: %s", rec.Body.String())
 	require.Equal(t, "limit", body.Error.Fields[0].Field)
 }
+
+// In-app alerts are not part of this list, so in_app is refused like any
+// other unknown channel.
+func TestNotificationAlerts_RejectsInAppChannel(t *testing.T) {
+	r, _, orgID := newRouter(t)
+	rec := do(t, r, orgID, http.MethodGet, "/api/v1/notification-alerts?channel=in_app", nil)
+	require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+	require.Contains(t, rec.Body.String(), `"channel"`)
+}

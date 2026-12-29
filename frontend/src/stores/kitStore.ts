@@ -28,6 +28,8 @@ interface KitState {
   setPairSlot: (slot: PairSlot, epc: string | null) => void;
   clearPairSlots: () => void;
   setVerifyResult: (result: VerifyResponse | null) => void;
+  /** Drop everything that came from the current org. */
+  clearSession: () => void;
 }
 
 export const useKitStore = create<KitState>((set) => ({
@@ -50,6 +52,7 @@ export const useKitStore = create<KitState>((set) => ({
     }),
   clearPairSlots: () => set({ pairSlots: { router: null, coupon: null } }),
   setVerifyResult: (result) => set({ verifyResult: result }),
+  clearSession: () => set({ pairSlots: { router: null, coupon: null }, verifyResult: null, searchQuery: '' }),
 }));
 
 /** Effective RFID|Barcode mode for the Kits tab. */

@@ -62,11 +62,12 @@ func NewHandler(storage *storage.Storage, client *webhook.Client) *Handler {
 // these routes carry no :orgId path param, so the param-based variant would 400
 // (TRA-1033).
 func (h *Handler) RegisterRoutes(r chi.Router, paidGate, adminGate func(http.Handler) http.Handler) {
+	fresh := middleware.RequireFreshSession(h.storage) // a webhook keeps sending org data out
 	r.With(adminGate).Get("/api/v1/webhooks", h.List)
-	r.With(adminGate, paidGate).Post("/api/v1/webhooks", h.Create)
+	r.With(adminGate, fresh, paidGate).Post("/api/v1/webhooks", h.Create)
 	r.With(adminGate).Get("/api/v1/webhooks/{webhook_id}", h.Get)
-	r.With(adminGate, paidGate).Patch("/api/v1/webhooks/{webhook_id}", h.Update)
-	r.With(adminGate, paidGate).Delete("/api/v1/webhooks/{webhook_id}", h.Delete)
+	r.With(adminGate, fresh, paidGate).Patch("/api/v1/webhooks/{webhook_id}", h.Update)
+	r.With(adminGate, fresh, paidGate).Delete("/api/v1/webhooks/{webhook_id}", h.Delete)
 	r.With(adminGate, paidGate).Post("/api/v1/webhooks/{webhook_id}/test", h.Test)
 }
 

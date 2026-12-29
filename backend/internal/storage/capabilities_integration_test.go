@@ -16,6 +16,7 @@ package storage_test
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -192,7 +193,7 @@ func TestSignup_CreatesOrgWithNoCapabilityGrants(t *testing.T) {
 		Website:  "https://example.com",
 	}, "", "",
 		func(pw string) (string, error) { return "hashed-" + pw, nil },
-		func(int, string, *int) (string, error) { return "stub-token", nil },
+		func(int, string, *int, time.Time) (string, error) { return "stub-token", nil },
 	)
 	require.NoError(t, err)
 

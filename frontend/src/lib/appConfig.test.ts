@@ -22,6 +22,23 @@ describe('getAppConfig', () => {
   });
 });
 
+describe('getAppConfig Sentry fields', () => {
+  it('returns the injected DSN and environment', () => {
+    window.__APP_CONFIG__ = {
+      sentryDsn: 'https://public@o1.ingest.sentry.io/2',
+      sentryEnvironment: 'preview',
+    };
+    expect(getAppConfig().sentryDsn).toBe('https://public@o1.ingest.sentry.io/2');
+    expect(getAppConfig().sentryEnvironment).toBe('preview');
+  });
+
+  it('defaults both to empty when absent', () => {
+    window.__APP_CONFIG__ = { environmentLabel: 'preview' };
+    expect(getAppConfig().sentryDsn).toBe('');
+    expect(getAppConfig().sentryEnvironment).toBe('');
+  });
+});
+
 describe('isNonProd', () => {
   it.each(['preview', 'GKE pre-prod', 'staging', 'dev'])(
     'is true for non-prod label %j',

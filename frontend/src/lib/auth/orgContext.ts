@@ -5,14 +5,9 @@
  * Used by any code that needs to ensure the token has valid
  * org context before making org-scoped API calls.
  */
-import { jwtDecode } from 'jwt-decode';
-import { useAuthStore } from '@/stores/authStore';
-import { orgsApi } from '@/lib/api/orgs';
-
-interface JwtClaims {
-  current_org_id?: number;
-  user_id?: number;
-}
+import { switchOrgTokens, syncSession, useAuthStore } from '@/stores/authStore';
+import { orgIdOf, SESSION_CHANGED } from '@/lib/auth/tokenOrg';
+import { queryClient } from '@/lib/queryClient';
 
 /**
  * Extract current_org_id from the JWT in localStorage.
@@ -26,8 +21,7 @@ export function getTokenOrgId(): number | null {
     const { state } = JSON.parse(authStorage);
     if (!state?.token) return null;
 
-    const decoded = jwtDecode<JwtClaims>(state.token);
-    return decoded.current_org_id || null; // treats 0 and undefined as null
+    return orgIdOf(state.token);
   } catch {
     return null;
   }
@@ -39,11 +33,9 @@ export function getTokenOrgId(): number | null {
  * Zustand persist middleware wraps setState, so the tokens persist to localStorage.
  */
 export async function setOrgToken(orgId: number): Promise<void> {
-  const response = await orgsApi.setCurrentOrg({ org_id: orgId });
-  useAuthStore.setState({
-    token: response.data.access_token,
-    refreshToken: response.data.refresh_token,
-  });
+  if (!(await switchOrgTokens(orgId))) {
+    throw new Error('The session ended before the organization switch completed.');
+  }
 }
 
 /**
@@ -77,7 +69,7 @@ export async function refreshOrgToken(): Promise<boolean> {
  *   - the claim disagrees with the profile (TRA-812 — JWT/profile drift).
  *
  * Drift can arise when the persisted token survives a backend change to the
- * caller's last_org_id (cross-tab switch, server-side current-org rotation,
+ * caller's last_org_id (server-side current-org rotation,
  * cache eviction order, etc.). Without realigning here the scan/lookup path
  * and the save path silently key off different orgs and the backend rejects
  * the save with "not found or access denied".
@@ -85,6 +77,10 @@ export async function refreshOrgToken(): Promise<boolean> {
  * Throws if org context cannot be established.
  */
 export async function ensureOrgContext(): Promise<number> {
+  // Taking the other tab's org here would save this tab's form to the wrong org.
+  if (syncSession()) {
+    throw new Error(SESSION_CHANGED);
+  }
   const tokenOrgId = getTokenOrgId();
   const profileOrgId = useAuthStore.getState().profile?.current_org?.id ?? null;
 
@@ -111,5 +107,8 @@ export async function ensureOrgContext(): Promise<number> {
   if (!newOrgId) {
     throw new Error('No organization context. Please select an organization and try again.');
   }
+  // Lists already asked for came, or will be refused, under the old token. Reset,
+  // because invalidating does not restart a request that has no data yet.
+  void queryClient.resetQueries();
   return newOrgId;
 }
