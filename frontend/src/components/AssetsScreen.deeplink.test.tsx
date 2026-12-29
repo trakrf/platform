@@ -20,7 +20,13 @@ vi.mock('@/components/assets/AssetCard', () => ({ AssetCard: () => null }));
 vi.mock('@/components/assets/AssetFormModal', () => ({ AssetFormModal: () => null }));
 vi.mock('@/components/assets/BulkUploadModal', () => ({ BulkUploadModal: () => null }));
 vi.mock('@/components/shared/GlobalUploadAlert', () => ({ GlobalUploadAlert: () => null }));
-vi.mock('@/components/ShareButton', () => ({ ShareButton: () => null }));
+vi.mock('@/components/ShareButton', () => ({
+  ShareButton: ({ disabled }: { disabled?: boolean }) => (
+    <button type="button" disabled={disabled}>
+      Share
+    </button>
+  ),
+}));
 vi.mock('@/components/export', () => ({ ExportModal: () => null }));
 vi.mock('@/components/assets/AssetTable', () => ({
   AssetTable: ({ assets, onAssetClick }: { assets: Asset[]; onAssetClick: (a: Asset) => void }) => (
@@ -66,6 +72,8 @@ const makeAsset = (id: number, external_key: string): Asset => ({
 const listed = makeAsset(1, 'LAP-001');
 const linked = makeAsset(5, 'LAP-005');
 const known = [listed, linked];
+// An id whose request is still in flight: no asset and no error yet.
+const LOADING_ID = 7;
 
 describe('AssetsScreen asset deep link', () => {
   beforeEach(() => {
@@ -76,9 +84,9 @@ describe('AssetsScreen asset deep link', () => {
       const asset = id === null ? null : known.find((a) => a.id === id) ?? null;
       return {
         asset,
-        isLoading: false,
+        isLoading: id === LOADING_ID,
         error:
-          id !== null && !asset
+          id !== null && id !== LOADING_ID && !asset
             ? id === 500
               ? new Error('Network Error')
               : Object.assign(new Error('Request failed with status code 404'), { response: { status: 404 } })
@@ -111,7 +119,7 @@ describe('AssetsScreen asset deep link', () => {
     window.history.replaceState(null, '', '#assets?id=5');
     render(<AssetsScreen />);
 
-    expect(useAsset).toHaveBeenLastCalledWith(5);
+    expect(useAsset).toHaveBeenLastCalledWith(5, { addToStore: false });
     expect(screen.getByRole('dialog', { name: 'Asset Details' })).toHaveTextContent('details LAP-005');
   });
 
@@ -136,7 +144,7 @@ describe('AssetsScreen asset deep link', () => {
 
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     expect(window.location.hash).toBe('#assets');
-    expect(useAsset).toHaveBeenLastCalledWith(null);
+    expect(useAsset).toHaveBeenLastCalledWith(null, { addToStore: false });
   });
 
   it('shows one "Asset not found" toast and no dialog for an unknown id', () => {
@@ -196,5 +204,72 @@ describe('AssetsScreen asset deep link', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Close' }));
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     expect(window.location.hash).toBe('#assets');
+  });
+
+  function goTo(hash: string) {
+    act(() => {
+      window.history.replaceState(null, '', hash);
+      window.dispatchEvent(new HashChangeEvent('hashchange'));
+    });
+  }
+
+  it('closes the previous linked dialog when the link moves to a missing asset', () => {
+    const toastError = vi.spyOn(toast, 'error');
+    window.history.replaceState(null, '', '#assets?id=5');
+    render(<AssetsScreen />);
+    expect(screen.getByRole('dialog')).toHaveTextContent('details LAP-005');
+
+    goTo('#assets?id=999');
+
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(toastError).toHaveBeenCalledWith('Asset not found', expect.anything());
+  });
+
+  it('closes the previous linked dialog while the next linked asset loads', () => {
+    window.history.replaceState(null, '', '#assets?id=5');
+    render(<AssetsScreen />);
+    expect(screen.getByRole('dialog')).toHaveTextContent('details LAP-005');
+
+    goTo(`#assets?id=${LOADING_ID}`);
+
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+
+  it('closes the previous linked dialog when the next linked asset fails to load', () => {
+    window.history.replaceState(null, '', '#assets?id=5');
+    render(<AssetsScreen />);
+
+    goTo('#assets?id=500');
+
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(window.location.hash).toBe('#assets?id=500');
+  });
+
+  it('drops a still-loading link when an asset is opened from the list', () => {
+    window.history.replaceState(null, '', `#assets?id=${LOADING_ID}`);
+    render(<AssetsScreen />);
+    expect(useAsset).toHaveBeenLastCalledWith(LOADING_ID, { addToStore: false });
+
+    fireEvent.click(screen.getByRole('button', { name: 'row LAP-001' }));
+
+    // The link is gone, so its request finishing later cannot replace the dialog.
+    expect(useAsset).toHaveBeenLastCalledWith(null, { addToStore: false });
+    expect(window.location.hash).toBe('#assets');
+    expect(screen.getByRole('dialog')).toHaveTextContent('details LAP-001');
+  });
+
+  it('keeps Share disabled until the asset list has loaded', () => {
+    vi.mocked(useAssets).mockReturnValue({ isLoading: true } as unknown as ReturnType<typeof useAssets>);
+    window.history.replaceState(null, '', '#assets');
+    render(<AssetsScreen />);
+
+    expect(screen.getByRole('button', { name: 'Share' })).toBeDisabled();
+  });
+
+  it('enables Share once the list has loaded with assets', () => {
+    window.history.replaceState(null, '', '#assets');
+    render(<AssetsScreen />);
+
+    expect(screen.getByRole('button', { name: 'Share' })).toBeEnabled();
   });
 });

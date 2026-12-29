@@ -33,11 +33,16 @@ export default function AssetsScreen() {
   const [pageSize, setPageSize] = useState(10);
   // An `#assets?id=<id>` deep link, read on mount and on every hashchange.
   const [linkedAssetId, setLinkedAssetId] = useState<number | null>(() => assetIdFromHash());
-  // Whether the open dialog came from the link, so leaving the link closes it.
-  const openedFromLink = useRef(false);
+  // The id of the link the open dialog came from, or null when it was opened
+  // from the list: leaving that link, or moving it to another id, closes it.
+  const openedFromLink = useRef<number | null>(null);
 
   const { isLoading } = useAssets();
-  const { asset: linkedAsset, error: linkedAssetError } = useAsset(linkedAssetId);
+  // Kept out of the list store: on a cold load the one linked asset must not
+  // stand in for the whole list in the table, the stat tiles and the export.
+  const { asset: linkedAsset, error: linkedAssetError } = useAsset(linkedAssetId, {
+    addToStore: false,
+  });
   const { delete: deleteAsset } = useAssetMutations();
   const { isModalOpen: isExportModalOpen, selectedFormat, openExport, closeExport } = useExport();
   // TRA-799: current location is fact data sourced from the reports endpoint.
@@ -66,8 +71,8 @@ export default function AssetsScreen() {
     const onHashChange = () => {
       const id = assetIdFromHash();
       setLinkedAssetId(id);
-      if (id === null && openedFromLink.current) {
-        openedFromLink.current = false;
+      if (openedFromLink.current !== null && openedFromLink.current !== id) {
+        openedFromLink.current = null;
         setViewingAsset(null);
       }
     };
@@ -77,7 +82,7 @@ export default function AssetsScreen() {
 
   useEffect(() => {
     if (linkedAssetId === null || !linkedAsset) return;
-    openedFromLink.current = true;
+    openedFromLink.current = linkedAssetId;
     setViewingAsset(linkedAsset);
   }, [linkedAssetId, linkedAsset]);
 
@@ -92,12 +97,16 @@ export default function AssetsScreen() {
       return;
     }
     toast.error('Asset not found', { id: 'asset-link-not-found' });
+    if (openedFromLink.current !== null) {
+      openedFromLink.current = null;
+      setViewingAsset(null);
+    }
     setLinkedAssetId(null);
     clearAssetIdFromHash();
   }, [linkedAssetId, linkedAsset, linkedAssetError]);
 
   const closeAssetDetails = () => {
-    openedFromLink.current = false;
+    openedFromLink.current = null;
     setViewingAsset(null);
     setLinkedAssetId(null);
     clearAssetIdFromHash();
@@ -108,6 +117,10 @@ export default function AssetsScreen() {
     (filters.search && filters.search.trim() !== '');
 
   const handleViewAsset = (asset: Asset) => {
+    // A link still loading must not replace the row's asset when it arrives.
+    openedFromLink.current = null;
+    setLinkedAssetId(null);
+    clearAssetIdFromHash();
     setViewingAsset(asset);
   };
 
@@ -187,7 +200,7 @@ export default function AssetsScreen() {
             </PaidGate>
             <ShareButton
               onFormatSelect={openExport}
-              disabled={filteredAssets.length === 0}
+              disabled={isLoading || filteredAssets.length === 0}
             />
           </div>
 

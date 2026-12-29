@@ -53,7 +53,9 @@ export function useAssetMutations() {
     onSuccess: (id) => {
       useAssetStore.getState().removeAsset(id);
       queryClient.invalidateQueries({ queryKey: ['assets', currentOrg?.id] });
-      queryClient.invalidateQueries({ queryKey: ['asset', currentOrg?.id, id] });
+      // Removed, not invalidated: useAsset falls back to the query's data, so a
+      // link to the deleted asset would otherwise still show its old details.
+      queryClient.removeQueries({ queryKey: ['asset', currentOrg?.id, id] });
     },
   });
 
