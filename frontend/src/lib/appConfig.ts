@@ -11,8 +11,6 @@ export interface AppConfig {
   // Sentry environment tag: the backend's APP_ENV, so the frontend and backend
   // events of one deploy share a name.
   sentryEnvironment: string;
-  // No mail key here, so invitations can't be emailed.
-  emailOff: boolean;
 }
 
 declare global {
@@ -21,7 +19,6 @@ declare global {
       environmentLabel?: string;
       sentryDsn?: string;
       sentryEnvironment?: string;
-      emailOff?: boolean;
     };
   }
 }
@@ -34,7 +31,6 @@ export function getAppConfig(): AppConfig {
     environmentLabel: raw?.environmentLabel ?? '',
     sentryDsn: raw?.sentryDsn ?? '',
     sentryEnvironment: raw?.sentryEnvironment ?? '',
-    emailOff: raw?.emailOff ?? false,
   };
 }
 

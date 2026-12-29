@@ -5,7 +5,7 @@
  * - "You" badge on current user's row
  * - Role dropdown to change roles (admin only)
  * - Remove member button (admin only)
- * - Add member button (superadmin only, where email is off) for existing accounts
+ * - Add member button (superadmin only) for existing accounts, no invitation
  * - Backend enforces last-admin protection
  */
 
@@ -13,7 +13,6 @@ import { useState, useEffect, useCallback } from 'react';
 import { ArrowLeft, Trash2, UserPlus } from 'lucide-react';
 import { useOrgStore, useAuthStore } from '@/stores';
 import { orgsApi } from '@/lib/api/orgs';
-import { getAppConfig } from '@/lib/appConfig';
 import type { OrgMember, OrgRole } from '@/types/org';
 import InvitationsSection from './InvitationsSection';
 import { InviteModal } from './InviteModal';
@@ -165,7 +164,7 @@ export default function MembersScreen() {
           <span className="text-gray-500">
             {currentOrg.name}
           </span>
-          {profile?.is_superadmin && getAppConfig().emailOff && (
+          {profile?.is_superadmin && (
             <button
               onClick={() => setShowAddModal(true)}
               className="ml-auto flex items-center gap-2 px-3 py-1.5 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors text-sm"

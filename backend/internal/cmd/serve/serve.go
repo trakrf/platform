@@ -402,7 +402,6 @@ func Run(ctx context.Context, info buildinfo.Info, frontendFS fs.FS) error {
 		EnvironmentLabel:  os.Getenv("ENVIRONMENT_LABEL"),
 		SentryDSN:         frontendSentryDSN,
 		SentryEnvironment: os.Getenv("APP_ENV"),
-		EmailOff:          !email.Configured(),
 	})
 	readstreamHandler := readstreamhandler.NewHandler(readBroadcaster)
 	// TRA-978: mustering handler shares the engine, broadcaster, evaluator fan-out

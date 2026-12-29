@@ -34,7 +34,7 @@ func serveSPA(t *testing.T, h *Handler) string {
 func TestServeSPA_InjectsLabel(t *testing.T) {
 	body := serveSPA(t, newTestHandler("GKE pre-prod", testIndexHTML))
 
-	want := `<script>window.__APP_CONFIG__ = {"environmentLabel":"GKE pre-prod","sentryDsn":"","sentryEnvironment":"","emailOff":false};</script>`
+	want := `<script>window.__APP_CONFIG__ = {"environmentLabel":"GKE pre-prod","sentryDsn":"","sentryEnvironment":""};</script>`
 	if !strings.Contains(body, want) {
 		t.Errorf("body missing injected config script.\nwant substring: %s\ngot:\n%s", want, body)
 	}
@@ -116,7 +116,7 @@ func TestServeSPA_InjectsSentryConfig(t *testing.T) {
 
 	body := serveSPA(t, h)
 
-	want := `{"environmentLabel":"","sentryDsn":"https://public@o1.ingest.sentry.io/2","sentryEnvironment":"production","emailOff":false}`
+	want := `{"environmentLabel":"","sentryDsn":"https://public@o1.ingest.sentry.io/2","sentryEnvironment":"production"}`
 	if !strings.Contains(body, want) {
 		t.Errorf("body missing Sentry config.\nwant substring: %s\ngot:\n%s", want, body)
 	}

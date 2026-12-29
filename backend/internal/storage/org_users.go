@@ -82,7 +82,7 @@ func (s *Storage) AddUserToOrg(ctx context.Context, orgID, userID int, role mode
 		UPDATE trakrf.org_invitations
 		SET cancelled_at = NOW()
 		WHERE org_id = $1
-		  AND email = (SELECT email FROM trakrf.users WHERE id = $2)
+		  AND email = (SELECT lower(email) FROM trakrf.users WHERE id = $2)
 		  AND cancelled_at IS NULL
 		  AND accepted_at IS NULL
 	`, orgID, userID)

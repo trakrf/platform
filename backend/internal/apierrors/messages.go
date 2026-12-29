@@ -135,7 +135,6 @@ const (
 	MemberListFailed           = "Failed to list members"
 	MemberAddFailed            = "Failed to add member"
 	MemberAddNoAccount         = "No account found for %s. They need to sign up first."
-	MemberAddInviteInstead     = "Email is set up here. Send an invitation instead."
 	MemberUpdateInvalidID      = "Invalid user ID"
 	MemberUpdateInvalidJSON    = "Invalid JSON"
 	MemberUpdateValidationFail = "Validation failed"
