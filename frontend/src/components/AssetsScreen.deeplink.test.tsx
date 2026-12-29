@@ -77,7 +77,12 @@ describe('AssetsScreen asset deep link', () => {
       return {
         asset,
         isLoading: false,
-        error: id !== null && !asset ? new Error('Request failed with status code 404') : null,
+        error:
+          id !== null && !asset
+            ? id === 500
+              ? new Error('Network Error')
+              : Object.assign(new Error('Request failed with status code 404'), { response: { status: 404 } })
+            : null,
         refetch: vi.fn(),
       } as unknown as ReturnType<typeof useAsset>;
     });
@@ -143,6 +148,42 @@ describe('AssetsScreen asset deep link', () => {
     expect(toastError).toHaveBeenCalledTimes(1);
     expect(toastError).toHaveBeenCalledWith('Asset not found', expect.anything());
     expect(window.location.hash).toBe('#assets');
+  });
+
+  it('keeps the link and shows the error when loading fails for another reason', () => {
+    const toastError = vi.spyOn(toast, 'error');
+    window.history.replaceState(null, '', '#assets?id=500');
+    render(<AssetsScreen />);
+
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(toastError).toHaveBeenCalledTimes(1);
+    expect(toastError).toHaveBeenCalledWith('Network Error', expect.anything());
+    expect(window.location.hash).toBe('#assets?id=500');
+  });
+
+  it('closes a linked dialog when the link is left, as with Back', () => {
+    window.history.replaceState(null, '', '#assets?id=5');
+    render(<AssetsScreen />);
+    expect(screen.getByRole('dialog')).toHaveTextContent('details LAP-005');
+
+    act(() => {
+      window.history.replaceState(null, '', '#assets');
+      window.dispatchEvent(new HashChangeEvent('hashchange'));
+    });
+
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+
+  it('keeps a dialog opened from the list when an unrelated hashchange fires', () => {
+    window.history.replaceState(null, '', '#assets');
+    render(<AssetsScreen />);
+    fireEvent.click(screen.getByRole('button', { name: 'row LAP-001' }));
+
+    act(() => {
+      window.dispatchEvent(new HashChangeEvent('hashchange'));
+    });
+
+    expect(screen.getByRole('dialog')).toHaveTextContent('details LAP-001');
   });
 
   it('opens the dialog for an asset clicked in the list, as before', () => {

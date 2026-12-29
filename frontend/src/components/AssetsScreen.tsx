@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useCallback, useEffect } from 'react';
+import React, { useState, useMemo, useCallback, useEffect, useRef } from 'react';
 import { Plus, Package, Upload } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { useAssets, useAsset, useAssetMutations } from '@/hooks/assets';
@@ -33,6 +33,8 @@ export default function AssetsScreen() {
   const [pageSize, setPageSize] = useState(10);
   // An `#assets?id=<id>` deep link, read on mount and on every hashchange.
   const [linkedAssetId, setLinkedAssetId] = useState<number | null>(() => assetIdFromHash());
+  // Whether the open dialog came from the link, so leaving the link closes it.
+  const openedFromLink = useRef(false);
 
   const { isLoading } = useAssets();
   const { asset: linkedAsset, error: linkedAssetError } = useAsset(linkedAssetId);
@@ -61,23 +63,41 @@ export default function AssetsScreen() {
   }, [filters, sort]);
 
   useEffect(() => {
-    const onHashChange = () => setLinkedAssetId(assetIdFromHash());
+    const onHashChange = () => {
+      const id = assetIdFromHash();
+      setLinkedAssetId(id);
+      if (id === null && openedFromLink.current) {
+        openedFromLink.current = false;
+        setViewingAsset(null);
+      }
+    };
     window.addEventListener('hashchange', onHashChange);
     return () => window.removeEventListener('hashchange', onHashChange);
   }, []);
 
   useEffect(() => {
-    if (linkedAssetId !== null && linkedAsset) setViewingAsset(linkedAsset);
+    if (linkedAssetId === null || !linkedAsset) return;
+    openedFromLink.current = true;
+    setViewingAsset(linkedAsset);
   }, [linkedAssetId, linkedAsset]);
 
   useEffect(() => {
     if (linkedAssetId === null || linkedAsset || !linkedAssetError) return;
+    const status = (linkedAssetError as { response?: { status?: number } }).response?.status;
+    if (status !== 404 && status !== 400) {
+      // Offline, a server error or an org switch: keep the link so a reload retries.
+      toast.error(getApiErrorMessage(linkedAssetError, 'Failed to load asset'), {
+        id: 'asset-link-load-failed',
+      });
+      return;
+    }
     toast.error('Asset not found', { id: 'asset-link-not-found' });
     setLinkedAssetId(null);
     clearAssetIdFromHash();
   }, [linkedAssetId, linkedAsset, linkedAssetError]);
 
   const closeAssetDetails = () => {
+    openedFromLink.current = false;
     setViewingAsset(null);
     setLinkedAssetId(null);
     clearAssetIdFromHash();
