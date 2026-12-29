@@ -67,7 +67,9 @@ last one is unconfirmed, the reader is going down, or a daemon update has not
 settled. It checks the last two again after the test, and from then until its
 restart it holds the reader's going-down claim: a reboot, shutdown or
 `Daemon.Update` asked for in that time is refused, as is a `Daemon.Update`
-while the test runs.
+while the test runs. After the restart a `Daemon.Update` stays refused until
+the new login is confirmed or the old one is back: a rollback restarts the
+daemon, and that would stop the download.
 
 Refusals are error `-33004` and leave the reader on its old login. The message
 says why, e.g. `credential rotation refused: test connection failed: …`. A
@@ -81,15 +83,20 @@ the new login and delete `previous`:
 
 - the daemon answers an rpc: it sends itself a `Reader.GetCapabilities` through
   the broker;
-- the reader's own app publishes on it: the daemon subscribes to `<base>/reads`
-  for the length of the probation and waits for one message that is not
-  retained. A tag read counts. So does the app's MQTT heartbeat, which
+- the reader's own app publishes on it: the daemon subscribes to the entry's
+  own topic for the length of the probation and waits for one message that is
+  not retained. That topic is `<base>` or `<base>/reads`: the `/reads` suffix
+  is optional, and commissioning sets `<org>/<place>` without it. A tag read counts. So does the app's MQTT heartbeat, which
   commissioning turns on, every 30 s on the same topic.
 
 If either is missing after 60 s (`READERD_CRED_SWITCH_TIMEOUT`, a Go duration),
 the daemon saves the old login back and restarts onto it; the status
 document's `error` says which. If the new login never landed (the daemon came
-back on the old one), the rotation is recorded as rolled back at once.
+back on the old one), the rotation is recorded as rolled back at once. If the
+daemon came back on neither login, because the entry was changed in the web UI
+meanwhile, it runs no probation and leaves that login in place: the rotation is
+recorded as rolled back, and `error` says the login was changed outside the
+rotation.
 
 If the old login cannot be saved, because the reader's app is down, the daemon
 stays up and tries again every 60 s (the same setting) until it is saved. The
@@ -105,7 +112,7 @@ still missing. It puts the timeout off at most five times, so a reader whose
 API never settles is judged all the same.
 
 The second proof is the only one that sees a login without write on
-`<base>/reads`: the broker drops each read without an error, and the reader
+the reads topic: the broker drops each read without an error, and the reader
 logs every publish as sent. A reader with no heartbeat and no tag in range has
 nothing to publish, so its rotation is rolled back.
 
@@ -121,10 +128,22 @@ file decides both times, not the reader's reply: a write whose reply was lost
 still counts once the file shows it, and a put-back that was acknowledged does
 not count until the file shows the old login.
 
-If the file does not show the old login after the put-back, the reader's login
-is in doubt: the rotation is refused, the old login stays kept aside, and the
-daemon restarts. Back on the old login it records the rotation as rolled back;
-on the new one the probation above proves it or puts the old one back.
+A save that got no answer is not a refused one: the reader's app may still
+apply it later. With the file unchanged, it counts as refused only once the app
+has answered the put-back.
+
+If the file does not show the old login after the put-back, or neither the
+save nor the put-back got an answer, the reader's login is in doubt: the
+rotation is refused and the old login stays kept aside. The daemon does not
+restart, because a restart needs an entry it can read. It stays connected on
+the old login and puts it back as a rollback does, every 60 s until the file
+shows it, and only then restarts.
+
+A rollback puts the old login back by a path of its own. It never writes the
+failed login again, another changed field does not undo it, and it sends the
+save even when the file cannot be read: the reader's app saves the entry from
+its own copy. The login kept aside is the one saved in the entry when the
+rotation started, which is not always the one the daemon connected with.
 
 If the old login is back but another field of the entry is not as it was, the
 rotation is refused and the error in the reader's log says what differs. The
@@ -143,7 +162,7 @@ in range:
 | Reader's app: old connection closed to connected on the new login | 0.4 to 0.5 s; reads in between are queued and sent |
 | Daemon: off the broker for its restart | about 6 s |
 | Request to `confirmed` | about 12 s |
-| A login without write on `<base>/reads`: reads lost until the rollback | about 68 s (the 60 s probation, then the switch back) |
+| A login without write on the reads topic: reads lost until the rollback | about 68 s (the 60 s probation, then the switch back) |
 
 The form's reply does not wait for the reconnect. A TLS broker adds its
 handshake to the first row: 0.65 s on the same network, about 8 s to a remote
@@ -162,7 +181,8 @@ never logged, replied or put on the status document.
 ### What the broker must allow a reader's login
 
 The test and the probation prove only what the reader can check alone: read
-`<base>/rpc`, and write and read under `<base>/`, `<base>/reads` included. The daemon's update self-test
+`<base>/rpc`, and write and read under `<base>/`, the reads topic included
+(`<base>` itself when the entry's topic has no `/reads`). The daemon's update self-test
 already assumes a login may publish to its own `rpc` topic.
 
 Today the daemon publishes each reply to the caller's topic (`trakrf-cloud/…`,
@@ -218,7 +238,7 @@ loaded with `internal/readerd/testdata/mosquitto` (test-only logins `it-a`,
 ```sh
 docker network create mqttrpc-it
 docker run -d --name mqttrpc-it-broker --network mqttrpc-it \
-  -v "$PWD/internal/readerd/testdata/mosquitto:/mosquitto/config:ro" eclipse-mosquitto:2
+  -v "$PWD/internal/readerd/testdata/mosquitto:/mosquitto/config:ro" eclipse-mosquitto:2.1.2-alpine
 docker run --rm --network mqttrpc-it -e MQTTRPC_IT_BROKER=mqtt://mqttrpc-it-broker:1883 \
   -v "$PWD:/src" -w /src golang:1.26 go test -run Integration ./internal/readerd/ ./cmd/mqtt-rpcctl/
 ```

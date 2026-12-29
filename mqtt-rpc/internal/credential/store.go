@@ -51,6 +51,10 @@ func (s Store) Pending() (*Pending, error) {
 // SetPending saves a rotation before the new login is written.
 func (s Store) SetPending(p Pending) error { return s.write(pendingFile, p) }
 
+// ErrUnanswered marks a save that was sent to the reader's app and got no usable
+// answer: the app may still apply it later.
+var ErrUnanswered = errors.New("the reader's app did not answer the save")
+
 // ClearPending forgets the old login, once the new one is confirmed or the
 // old one is back.
 func (s Store) ClearPending() error {

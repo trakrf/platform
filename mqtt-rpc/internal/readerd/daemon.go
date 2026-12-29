@@ -150,7 +150,7 @@ func (d *Daemon) Start() error {
 			if d.credentialOnProbation() {
 				// Evidence only: the daemon never acts on a read. A retained
 				// message is not a fresh publish, and proves nothing.
-				reads := ReadsTopic(d.cfg.Broker.BaseTopic)
+				reads := d.cfg.Broker.ReadsTopic
 				if tok := c.Subscribe(reads, 0, func(_ mqtt.Client, m mqtt.Message) {
 					if !m.Retained() {
 						go d.vendorPublished()

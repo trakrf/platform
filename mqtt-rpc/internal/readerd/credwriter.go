@@ -83,7 +83,9 @@ func (w CloudServerWriter) WriteCredential(l credential.Login) error {
 		// that just failed.
 		return nil
 	}
-	if setErr != nil && err == nil && got == old {
+	// Without an answer the app may still save the new login, after this window.
+	unanswered := errors.Is(setErr, credential.ErrUnanswered)
+	if setErr != nil && !unanswered && err == nil && got == old {
 		return setErr // refused, and the file shows it changed nothing
 	}
 
@@ -109,6 +111,9 @@ func (w CloudServerWriter) WriteCredential(l credential.Login) error {
 	if unread == nil && back != old {
 		unread = errors.New("the CloudServer config does not show the old login")
 	}
+	if unread == nil && unanswered && rerr != nil {
+		unread = errors.New("the reader's app may still save the new login")
+	}
 	if unread != nil {
 		return fmt.Errorf("%w: %w; and the old login could not be put back: %w", ErrLoginInDoubt, err, errors.Join(rerr, unread))
 	}
@@ -118,6 +123,48 @@ func (w CloudServerWriter) WriteCredential(l credential.Login) error {
 		return fmt.Errorf("%w; the old login was put back, but the entry is not as it was: %w", err, differs)
 	}
 	return fmt.Errorf("%w; the old login was put back", err)
+}
+
+// CurrentCredential implements CredentialWriter.
+func (w CloudServerWriter) CurrentCredential() (credential.Login, error) {
+	data, err := os.ReadFile(w.Source.File)
+	if err != nil {
+		return credential.Login{}, fmt.Errorf("read the CloudServer config: %w", err)
+	}
+	l, _, err := loginChange(data, data, w.Source.ServerID)
+	return l, err
+}
+
+// RestoreCredential implements CredentialWriter. Unlike WriteCredential it never
+// writes back what it replaced, which is the login that failed, and another
+// changed field does not undo the good login. It works on an unreadable file
+// too: the reader's app saves the entry from its own copy.
+func (w CloudServerWriter) RestoreCredential(l credential.Login) error {
+	ctx, cancel := context.WithTimeout(context.Background(), credentialWriteTimeout)
+	defer cancel()
+
+	was, err := w.CurrentCredential()
+	replaced := err == nil && was != l
+
+	setErr := w.Set(ctx, w.Source.ServerID, l.Username, l.Password)
+	settle := w.settle
+	if settle == 0 {
+		settle = credentialSettle
+	}
+	for end := time.Now().Add(settle); ; time.Sleep(100 * time.Millisecond) {
+		got, err := w.CurrentCredential()
+		// A file that showed l all along proves nothing unless the app
+		// answered: it may still hold an unsaved write of the failed login.
+		if err == nil && got == l && (setErr == nil || replaced) {
+			return nil
+		}
+		if time.Now().After(end) {
+			if err == nil && got != l {
+				err = errors.New("the CloudServer config does not show the old login")
+			}
+			return fmt.Errorf("the old login is not confirmed in place: %w", errors.Join(setErr, err))
+		}
+	}
 }
 
 // loginChange returns the login of entry serverID in after. differs says what

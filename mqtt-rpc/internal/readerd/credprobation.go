@@ -19,10 +19,6 @@ import (
 // A tag read counts, and so does the app's MQTT heartbeat, which makes a
 // message when no tag is in range. A reader with neither cannot rotate.
 
-// ReadsTopic is where the reader's own app publishes: the CloudServer entry's
-// topic, which commissioning sets to <base>/reads.
-func ReadsTopic(base string) string { return base + "/reads" }
-
 // DefaultCredentialSwitchTimeout is how long a new login has to answer an rpc.
 const DefaultCredentialSwitchTimeout = 60 * time.Second
 
@@ -66,6 +62,18 @@ func (d *Daemon) startCredentialProbation() {
 		log.Warn().Msg("credential rotation did not complete; still on the old login")
 		d.setCredentialInfo(readerrpc.CredentialInfo{Username: p.To, State: readerrpc.CredentialStateRolledBack,
 			At: d.now().UTC().Format(time.RFC3339), Error: "the new login was not saved before the daemon stopped"})
+		return
+	}
+
+	if u := d.currentLogin().Username; u != p.To {
+		// Someone changed the entry since: proving this login says nothing
+		// about p.To, and putting p.From back would undo their change.
+		if err := d.rot.store.ClearPending(); err != nil {
+			log.Error().Err(err).Msg("clear pending rotation failed")
+		}
+		log.Warn().Str("on", u).Msg("the reader is on neither login of the pending rotation; leaving it there")
+		d.setCredentialInfo(readerrpc.CredentialInfo{Username: p.To, State: readerrpc.CredentialStateRolledBack,
+			At: d.now().UTC().Format(time.RFC3339), Error: "the reader's login was changed outside the rotation"})
 		return
 	}
 
@@ -134,7 +142,7 @@ func (d *Daemon) confirmCredential() {
 // credentialConfirmed records a proven login. p is the probation its caller took.
 func (d *Daemon) credentialConfirmed(p *credential.Pending) {
 	if d.client != nil {
-		d.client.Unsubscribe(ReadsTopic(d.cfg.Broker.BaseTopic)) // the reads were only evidence
+		d.client.Unsubscribe(d.cfg.Broker.ReadsTopic) // the reads were only evidence
 	}
 	to := p.To
 	if err := d.rot.store.ClearPending(); err != nil {
@@ -193,7 +201,7 @@ func (d *Daemon) credentialTimedOut() {
 	}
 	if d.client != nil {
 		// Judged: a later read proves nothing, and rollBack can go on for long.
-		d.client.Unsubscribe(ReadsTopic(d.cfg.Broker.BaseTopic))
+		d.client.Unsubscribe(d.cfg.Broker.ReadsTopic)
 	}
 	d.rollBack(p, missing)
 }
@@ -210,7 +218,7 @@ func (d *Daemon) credentialTimedOut() {
 func (d *Daemon) rollBack(p *credential.Pending, missing string) {
 	to := p.To
 	log := d.log.With().Str("from", p.From.Username).Str("to", to).Logger()
-	if err := d.rot.writer.WriteCredential(p.From); err != nil {
+	if err := d.rot.writer.RestoreCredential(p.From); err != nil {
 		wait := d.credentialSwitchTimeout()
 		log.Error().Err(err).Dur("retry_in", wait).Msg("could not put the old broker login back; will try again")
 		stuck := missing + "; the old login could not be put back yet, the reader keeps trying"
@@ -224,6 +232,8 @@ func (d *Daemon) rollBack(p *credential.Pending, missing string) {
 		d.after(wait, func() { d.rollBack(p, missing) })
 		return
 	}
+	// Before the pending record goes: from here to the restart no update may start.
+	d.claimGoingDown(rotationClaim)
 	if err := d.rot.store.ClearPending(); err != nil {
 		log.Error().Err(err).Msg("clear pending rotation failed")
 	}

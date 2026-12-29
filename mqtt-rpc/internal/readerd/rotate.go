@@ -32,7 +32,12 @@ const rotateTestTimeout = 15 * time.Second
 // ErrLoginInDoubt. Its errors must never contain the password; they are
 // logged, never replied.
 type CredentialWriter interface {
+	// CurrentCredential is the saved login, which the daemon may not be on yet.
+	CurrentCredential() (credential.Login, error)
 	WriteCredential(credential.Login) error
+	// RestoreCredential puts the kept-aside login back after the new one failed.
+	// It never leaves the failed login behind on purpose; an error means try again.
+	RestoreCredential(credential.Login) error
 }
 
 // ErrLoginInDoubt marks a failed write that may have left the new login in
@@ -140,8 +145,14 @@ func (d *Daemon) rotateCredential(ctx context.Context, req readerrpc.Request) re
 		return refuseRotation(req, reason)
 	}
 
+	from, err := d.rot.writer.CurrentCredential()
+	if err != nil {
+		d.AbortGoingDown(rotationClaim)
+		log.Error().Err(err).Msg("credential rotation refused: could not read the saved login")
+		return refuseRotation(req, "could not read the reader's saved login; see the reader's log")
+	}
 	at := d.now().UTC()
-	pending := credential.Pending{From: d.currentLogin(), To: next.Username, At: at}
+	pending := credential.Pending{From: from, To: next.Username, At: at}
 	err = d.rot.store.SetPending(pending)
 	if errors.Is(err, credential.ErrNotDurable) {
 		// Saved; only a power cut in the next moments could lose it.
@@ -155,12 +166,13 @@ func (d *Daemon) rotateCredential(ctx context.Context, req readerrpc.Request) re
 	}
 	err = d.rot.writer.WriteCredential(next)
 	if errors.Is(err, ErrLoginInDoubt) {
-		// The old login stays kept aside and the rotation keeps its claim.
-		// The restart settles it: back on the old login there is nothing to
-		// do; on the new one the probation proves it or puts the old one back.
-		log.Error().Err(err).Dur("restart_in", d.powerDelay).Msg("credential rotation failed with the reader's login in doubt; restarting to settle it")
-		d.after(d.powerDelay, d.rot.restart)
-		return refuseRotation(req, "the new login could not be saved cleanly; the reader is restarting to settle on one login, see its status")
+		// Stay connected on the old login: a restart needs a readable entry.
+		// rollBack retries and restarts only once the old login is confirmed.
+		// The kept-aside login refuses other rotations and updates meanwhile.
+		d.AbortGoingDown(rotationClaim)
+		log.Error().Err(err).Msg("credential rotation failed with the reader's login in doubt; putting the old one back")
+		d.after(d.powerDelay, func() { d.rollBack(&pending, "the new login could not be saved cleanly") })
+		return refuseRotation(req, "the new login could not be saved cleanly; the reader is putting the old one back, see its status")
 	}
 	if err != nil {
 		if cerr := d.rot.store.ClearPending(); cerr != nil {
@@ -213,10 +225,14 @@ func (d *Daemon) commitRotation() string {
 	return ""
 }
 
-// rotationRunning reports a rotation testing a login, or committed and
-// waiting for its restart.
+// rotationRunning reports a rotation testing a login, waiting for its restart,
+// on probation or rolling back.
 func (d *Daemon) rotationRunning() bool {
-	return d.rot != nil && d.rot.busy.Load()
+	if d.rot == nil {
+		return false
+	}
+	p, _ := d.rot.store.Pending() // unreadable: no rollback runs, so no restart to fear
+	return p != nil || d.rot.busy.Load()
 }
 
 // currentLogin is the login the daemon connected with.

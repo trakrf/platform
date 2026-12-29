@@ -9,6 +9,8 @@ import (
 	"strings"
 
 	"golang.org/x/net/html"
+
+	"github.com/trakrf/platform/mqtt-rpc/internal/credential"
 )
 
 // SetCloudServerLogin changes the username and password of one CloudServer
@@ -52,7 +54,7 @@ func (c *Client) SetCloudServerLogin(ctx context.Context, serverID, username, pa
 
 	body, err = c.servletPage(ctx, http.MethodPost, page, form)
 	if err != nil {
-		return err
+		return fmt.Errorf("%w: %w", credential.ErrUnanswered, err)
 	}
 	if !strings.Contains(body, successMarker) {
 		return fmt.Errorf("cs463: CloudServer write not confirmed (no %q marker in the reply; a web user with the CloudServer right below 3 gets this)", successMarker)

@@ -79,6 +79,9 @@ type Adapter struct {
 	cfg AdapterConfig
 	log zerolog.Logger
 
+	// sessionMu is held from login to logout: the reader has one session slot.
+	sessionMu sync.Mutex
+
 	// gpoPortsMu guards ONLY the gpoPorts map's lookup/lazy-create step — it is
 	// never held across a reader HTTP call. Each port gets its OWN portGPO
 	// (and its own mutex), so a slow or hung reader call driving one GPO port
@@ -204,6 +207,10 @@ func (a *Adapter) GetCapabilities(ctx context.Context) (readerrpc.Capabilities, 
 // mapping per-antenna enablement + power and the read-only golden knobs into the
 // neutral config. force force-logs-out a held single session first.
 func (a *Adapter) GetOperProfile(ctx context.Context, force bool) (readerrpc.ReaderConfig, error) {
+	if err := a.trySession(); err != nil {
+		return readerrpc.ReaderConfig{}, err
+	}
+	defer a.sessionMu.Unlock()
 	session, err := a.login(ctx, force)
 	if err != nil {
 		return readerrpc.ReaderConfig{}, err
@@ -251,6 +258,10 @@ func (a *Adapter) GetOperProfile(ctx context.Context, force bool) (readerrpc.Rea
 // and each releases its session before the next opens one. Do NOT hold the /API
 // session across the Phase B form login.
 func (a *Adapter) SetOperProfile(ctx context.Context, cfg readerrpc.ReaderConfig, force bool) (readerrpc.SetConfigResult, error) {
+	if err := a.trySession(); err != nil {
+		return readerrpc.SetConfigResult{}, err
+	}
+	defer a.sessionMu.Unlock()
 	for _, ac := range cfg.Antennas {
 		if ac.Enabled && (ac.PowerDBm < MinPowerDBm || ac.PowerDBm > MaxPowerDBm) {
 			return readerrpc.SetConfigResult{}, fmt.Errorf(
@@ -392,6 +403,10 @@ func (a *Adapter) SetOperProfile(ctx context.Context, cfg readerrpc.ReaderConfig
 // GetStatus reports liveness and whether the active profile has any enabled
 // antenna (a proxy for "reading").
 func (a *Adapter) GetStatus(ctx context.Context) (readerrpc.Status, error) {
+	if err := a.trySession(); err != nil {
+		return readerrpc.Status{}, err
+	}
+	defer a.sessionMu.Unlock()
 	session, holderIP, err := a.ops.Login(ctx)
 	if err != nil {
 		return readerrpc.Status{}, err
@@ -413,6 +428,22 @@ func (a *Adapter) GetStatus(ctx context.Context) (readerrpc.Status, error) {
 }
 
 // --- helpers --------------------------------------------------------------
+
+// trySession takes the session slot, or reports busy. It never waits: rpcs run
+// in arrival order, so waiting would hold a Gpo.Set OFF behind a rotation.
+func (a *Adapter) trySession() error {
+	if !a.sessionMu.TryLock() {
+		return busyErr("this daemon")
+	}
+	return nil
+}
+
+// WithSession runs f with the session slot held, waiting for it.
+func (a *Adapter) WithSession(f func() error) error {
+	a.sessionMu.Lock()
+	defer a.sessionMu.Unlock()
+	return f()
+}
 
 func busyErr(holderIP string) error {
 	return &readerrpc.BusyError{HeldBy: holderIP}

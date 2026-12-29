@@ -122,7 +122,9 @@ func main() {
 	// the login is in the environment: the method stays off and unadvertised.
 	if cfg.CloudServer != nil {
 		d.SetCredentialRotation(
-			readerd.CloudServerWriter{Source: *cfg.CloudServer, Set: client.SetCloudServerLogin},
+			readerd.CloudServerWriter{Source: *cfg.CloudServer, Set: func(ctx context.Context, id, user, pass string) error {
+				return adapter.WithSession(func() error { return client.SetCloudServerLogin(ctx, id, user, pass) })
+			}},
 			readerd.NewBrokerTester(cfg.Broker, &logger),
 			credential.Store{Dir: credential.DefaultDir},
 			func() {

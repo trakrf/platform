@@ -23,6 +23,8 @@ import (
 // flowing. (A future on-demand Reader.Reconcile RPC run against an already-reading
 // reader should gate the re-arm on whether config changed, to avoid that blip.)
 func (a *Adapter) Reconcile(ctx context.Context) error {
+	a.sessionMu.Lock() // the monitor's own goroutine, so it may wait
+	defer a.sessionMu.Unlock()
 	if a.rec == nil {
 		return fmt.Errorf("cs463: reconcile not supported by these reader ops")
 	}
@@ -71,6 +73,8 @@ func (a *Adapter) Reconcile(ctx context.Context) error {
 // retries this step alone. (One request timing out with the deadline still ahead
 // is logged.)
 func (a *Adapter) ReconcileHeartbeat(ctx context.Context) error {
+	a.sessionMu.Lock() // the monitor's own goroutine, so it may wait
+	defer a.sessionMu.Unlock()
 	if a.rec == nil {
 		return fmt.Errorf("cs463: reconcile not supported by these reader ops")
 	}
