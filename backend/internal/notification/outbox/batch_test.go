@@ -218,5 +218,25 @@ func TestEnqueueBatchTx_MapsRoutingContextAndLeavesTxToCaller(t *testing.T) {
 	require.Nil(t, zero.EventID, "a zero routing value is stored as NULL")
 	require.Nil(t, zero.RecipientID)
 	require.Nil(t, zero.AssetID)
+	require.Nil(t, zero.UserID)
 	require.Empty(t, zero.Payload)
+}
+
+func TestEnqueueBatchTx_MapsMemberOfAnInAppDelivery(t *testing.T) {
+	store := newFakeBatchStore()
+	cmd := outbox.Command{
+		DeliveryID: "evt-9:member-31:in_app", OrgID: 42, Channel: notificationdelivery.ChannelInApp,
+		EventID: 9, UserID: 31, AssetID: 77, Payload: []byte(`{"title":"t","body":"b"}`),
+	}
+
+	_, err := outbox.EnqueueBatchTx(context.Background(), nil, store, &fakeInserter{}, []outbox.Command{cmd})
+	require.NoError(t, err)
+	require.Len(t, store.inserted, 1)
+	got := store.inserted[0]
+	require.Equal(t, notificationdelivery.ChannelInApp, got.Channel)
+	require.NotNil(t, got.UserID)
+	require.Equal(t, 31, *got.UserID)
+	require.Nil(t, got.RecipientID, "an in-app delivery targets a member, not a contact")
+	require.Equal(t, 9, *got.EventID)
+	require.Equal(t, 77, *got.AssetID)
 }

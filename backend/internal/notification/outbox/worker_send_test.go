@@ -88,6 +88,34 @@ func TestDeliveryWorker_CommandCarriesPublicID(t *testing.T) {
 		"the send step needs the public id, never the internal row id")
 }
 
+func TestDeliveryWorker_CommandCarriesUserID(t *testing.T) {
+	adapter := &recordingAdapter{}
+	worker, store := newSendWorker(t, notificationdelivery.StatePending, []byte(`{}`), adapter)
+	member := 31
+	store.delivery.Channel = notificationdelivery.ChannelInApp
+	store.delivery.UserID = &member
+
+	require.NoError(t, worker.Work(context.Background(), newTestJob(1, 6)))
+	require.Equal(t, 31, adapter.got.UserID, "an in-app send needs the member it is for")
+}
+
+func TestDeliveryWorker_CommandWithoutMemberHasZeroUserID(t *testing.T) {
+	adapter := &recordingAdapter{}
+	worker, _ := newSendWorker(t, notificationdelivery.StatePending, []byte(`{}`), adapter)
+
+	require.NoError(t, worker.Work(context.Background(), newTestJob(1, 6)))
+	require.Zero(t, adapter.got.UserID)
+}
+
+func TestDeliveryWorker_EmptyProviderIDIsStoredAsNull(t *testing.T) {
+	adapter := &recordingAdapter{result: outbox.Result{}}
+	worker, store := newSendWorker(t, notificationdelivery.StatePending, []byte(`{}`), adapter)
+
+	require.NoError(t, worker.Work(context.Background(), newTestJob(1, 6)))
+	require.Equal(t, notificationdelivery.StateDelivered, store.gotState)
+	require.Nil(t, store.gotProviderMessageID, "an adapter with no provider has no message id to store")
+}
+
 func TestDeliveryWorker_SkipsFinishedRows(t *testing.T) {
 	for _, state := range []notificationdelivery.State{notificationdelivery.StateDelivered, notificationdelivery.StatePermanentlyFailed} {
 		t.Run(string(state), func(t *testing.T) {

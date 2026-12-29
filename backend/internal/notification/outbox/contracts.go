@@ -12,8 +12,8 @@ import (
 )
 
 // Command is a provider-neutral request to deliver one notification.
-// DeliveryID must be the stable event x recipient x channel identity from
-// TRA-1271, unique within OrgID.
+// DeliveryID must be the stable event x target x channel identity, unique
+// within OrgID; the target is a contact for email and SMS, a member for in-app.
 type Command struct {
 	DeliveryID string
 	// PublicID is the delivery row's public id, the only row identifier
@@ -27,6 +27,9 @@ type Command struct {
 	EventID     int
 	RecipientID int
 	AssetID     int
+	// UserID is the org member an in-app delivery is for; zero for email
+	// and SMS.
+	UserID int
 	// Payload is the rendered message (raw JSON). The batch enqueue path
 	// persists it to notification_deliveries.payload; it contains PII, so it
 	// must never be put in River job args or logs.
