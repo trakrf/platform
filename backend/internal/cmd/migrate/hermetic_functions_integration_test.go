@@ -262,6 +262,7 @@ func TestFunctionsWorkUnderHostileSearchPath(t *testing.T) {
 	for _, q := range []string{
 		`SELECT count(*) FROM trakrf.list_active_scan_topics()`,
 		`SELECT count(*) FROM trakrf.resolve_scan_topic('tra-1076/no/such/topic')`,
+		`SELECT count(*) FROM trakrf.mqtt_broker_logins()`,
 	} {
 		var n int64
 		if err := conn.QueryRow(ctx, q).Scan(&n); err != nil {
