@@ -175,7 +175,8 @@ func (d *Daemon) readerStillStarting() time.Duration {
 	return wait
 }
 
-// credentialTimedOut puts the old login back and restarts onto it.
+// credentialTimedOut judges the probation: the old login goes back unless both
+// proofs are in.
 func (d *Daemon) credentialTimedOut() {
 	if wait := d.readerStillStarting(); wait > 0 {
 		d.log.Warn().Dur("wait", wait).Msg("new broker login not proven yet, but the reader's app has not been up for a full timeout; waiting")
@@ -190,13 +191,37 @@ func (d *Daemon) credentialTimedOut() {
 		d.credentialConfirmed(p) // the last proof landed as the timer fired
 		return
 	}
+	if d.client != nil {
+		// Judged: a later read proves nothing, and rollBack can go on for long.
+		d.client.Unsubscribe(ReadsTopic(d.cfg.Broker.BaseTopic))
+	}
+	d.rollBack(p, missing)
+}
+
+// rollBack puts the old login back and restarts onto it. p is the probation
+// its caller took, and missing the proof that did not come.
+//
+// If the old login cannot be saved, it tries again from this process, one
+// switch timeout later, for as long as it takes. It does not restart to try
+// again: the write fails while the reader's app is down, and a restart then
+// would start the health monitor's wedge timer from zero each time, or leave
+// the app stopped halfway through the monitor's restart of it. The old login
+// stays kept aside meanwhile, which also refuses another rotation.
+func (d *Daemon) rollBack(p *credential.Pending, missing string) {
 	to := p.To
 	log := d.log.With().Str("from", p.From.Username).Str("to", to).Logger()
 	if err := d.rot.writer.WriteCredential(p.From); err != nil {
-		// Keep the old login aside: the next start is on probation again and
-		// retries the rollback.
-		log.Error().Err(err).Msg("could not put the old broker login back; restarting to try again")
-		d.after(d.powerDelay, d.rot.restart)
+		wait := d.credentialSwitchTimeout()
+		log.Error().Err(err).Dur("retry_in", wait).Msg("could not put the old broker login back; will try again")
+		stuck := missing + "; the old login could not be put back yet, the reader keeps trying"
+		d.statusMu.Lock()
+		told := d.credInfo != nil && d.credInfo.Error == stuck
+		d.statusMu.Unlock()
+		if !told { // once: each call saves the state and publishes the status
+			d.setCredentialInfo(readerrpc.CredentialInfo{Username: to, State: readerrpc.CredentialStatePending,
+				At: p.At.UTC().Format(time.RFC3339), Error: stuck})
+		}
+		d.after(wait, func() { d.rollBack(p, missing) })
 		return
 	}
 	if err := d.rot.store.ClearPending(); err != nil {

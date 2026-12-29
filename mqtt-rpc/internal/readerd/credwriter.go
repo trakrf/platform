@@ -35,8 +35,10 @@ type CloudServerWriter struct {
 	settle time.Duration // zero means credentialSettle
 }
 
-// WriteCredential implements CredentialWriter. After an error the old login
-// is in place, unless it could not be put back: that error wraps ErrLoginInDoubt.
+// WriteCredential implements CredentialWriter. The file decides what happened,
+// for the write and for the put-back, never the reply to Set. After an error
+// the old login is in place, unless the file does not show it: that error
+// wraps ErrLoginInDoubt.
 func (w CloudServerWriter) WriteCredential(l credential.Login) error {
 	ctx, cancel := context.WithTimeout(context.Background(), credentialWriteTimeout)
 	defer cancel()
@@ -45,7 +47,7 @@ func (w CloudServerWriter) WriteCredential(l credential.Login) error {
 	if err != nil {
 		return fmt.Errorf("read the CloudServer config: %w", err)
 	}
-	old, err := loginChange(before, before, w.Source.ServerID)
+	old, _, err := loginChange(before, before, w.Source.ServerID)
 	if err != nil {
 		return err
 	}
@@ -59,20 +61,26 @@ func (w CloudServerWriter) WriteCredential(l credential.Login) error {
 	for end := time.Now().Add(settle); ; time.Sleep(100 * time.Millisecond) {
 		var after []byte
 		if after, err = os.ReadFile(w.Source.File); err == nil {
-			got, err = loginChange(before, after, w.Source.ServerID)
+			var differs error
+			if got, differs, err = loginChange(before, after, w.Source.ServerID); err == nil {
+				err = differs
+			}
 		}
 		if err == nil && got != l && setErr == nil {
 			err = errors.New("the CloudServer config does not show the new login")
 		}
 		// A failed Set is watched for the whole window as well: its request
 		// may have reached the reader, and the file can lag the reader's app.
-		landed := setErr == nil && err == nil
+		landed := err == nil && got == l
 		changed := setErr != nil && err == nil && got != old
 		if landed || changed || time.Now().After(end) {
 			break
 		}
 	}
-	if setErr == nil && err == nil {
+	if err == nil && got == l {
+		// The file is the proof, whatever the reply said. Writing old over a
+		// login that landed would undo a rollback: there old is the login
+		// that just failed.
 		return nil
 	}
 	if setErr != nil && err == nil && got == old {
@@ -85,27 +93,48 @@ func (w CloudServerWriter) WriteCredential(l credential.Login) error {
 	err = errors.Join(setErr, err)
 	ctx, cancel = context.WithTimeout(context.Background(), credentialWriteTimeout)
 	defer cancel()
-	if rerr := w.Set(ctx, w.Source.ServerID, old.Username, old.Password); rerr != nil {
-		return fmt.Errorf("%w: %w; and the old login could not be put back: %w", ErrLoginInDoubt, err, rerr)
+	rerr := w.Set(ctx, w.Source.ServerID, old.Username, old.Password)
+	// The reply proves no more here than it did for the write: read the file.
+	var back credential.Login
+	var differs, unread error
+	for end := time.Now().Add(settle); ; time.Sleep(100 * time.Millisecond) {
+		var after []byte
+		if after, unread = os.ReadFile(w.Source.File); unread == nil {
+			back, differs, unread = loginChange(before, after, w.Source.ServerID)
+		}
+		if (unread == nil && differs == nil && back == old) || time.Now().After(end) {
+			break
+		}
+	}
+	if unread == nil && back != old {
+		unread = errors.New("the CloudServer config does not show the old login")
+	}
+	if unread != nil {
+		return fmt.Errorf("%w: %w; and the old login could not be put back: %w", ErrLoginInDoubt, err, errors.Join(rerr, unread))
+	}
+	if differs != nil {
+		// Set sends every other field as the reader's form serves it now, so
+		// it cannot repair one that the failed write damaged.
+		return fmt.Errorf("%w; the old login was put back, but the entry is not as it was: %w", err, differs)
 	}
 	return fmt.Errorf("%w; the old login was put back", err)
 }
 
-// loginChange returns the login of entry serverID in after, and an error if
-// anything but that login differs from before. It names what differs, never
-// a value.
-func loginChange(before, after []byte, serverID string) (credential.Login, error) {
+// loginChange returns the login of entry serverID in after. differs says what
+// else is not as it is in before; it names the place, never a value. err means
+// the two could not be compared entry by entry, and then there is no login:
+// an empty one must not pass for a login that the file shows.
+func loginChange(before, after []byte, serverID string) (l credential.Login, differs, err error) {
 	var was, now []map[string]json.RawMessage
 	if err := json.Unmarshal(before, &was); err != nil {
-		return credential.Login{}, fmt.Errorf("parse the CloudServer config: %w", err)
+		return credential.Login{}, nil, fmt.Errorf("parse the CloudServer config: %w", err)
 	}
 	if err := json.Unmarshal(after, &now); err != nil {
-		return credential.Login{}, fmt.Errorf("parse the CloudServer config after the write: %w", err)
+		return credential.Login{}, nil, fmt.Errorf("parse the CloudServer config after the write: %w", err)
 	}
 	if len(was) != len(now) {
-		return credential.Login{}, fmt.Errorf("the CloudServer config went from %d entries to %d", len(was), len(now))
+		return credential.Login{}, nil, fmt.Errorf("the CloudServer config went from %d entries to %d", len(was), len(now))
 	}
-	var l credential.Login
 	found := false
 	for i := range now {
 		var id string
@@ -116,20 +145,25 @@ func loginChange(before, after []byte, serverID string) (credential.Login, error
 			_ = json.Unmarshal(now[i]["username"], &l.Username)
 			_ = json.Unmarshal(now[i]["password"], &l.Password)
 		}
+		if differs != nil {
+			continue
+		}
 		if len(was[i]) != len(now[i]) {
-			return credential.Login{}, fmt.Errorf("CloudServer entry %d gained or lost a field", i)
+			differs = fmt.Errorf("CloudServer entry %d gained or lost a field", i)
+			continue
 		}
 		for k, v := range now[i] {
 			if target && (k == "username" || k == "password") {
 				continue
 			}
 			if old, ok := was[i][k]; !ok || !bytes.Equal(old, v) {
-				return credential.Login{}, fmt.Errorf("CloudServer entry %d: %q changed", i, k)
+				differs = fmt.Errorf("CloudServer entry %d: %q changed", i, k)
+				break
 			}
 		}
 	}
 	if !found {
-		return credential.Login{}, fmt.Errorf("no CloudServer entry %q", serverID)
+		return credential.Login{}, nil, fmt.Errorf("no CloudServer entry %q", serverID)
 	}
-	return l, nil
+	return l, differs, nil
 }

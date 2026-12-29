@@ -2,6 +2,7 @@ package readerd
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"sync"
@@ -133,6 +134,52 @@ func TestCredentialProbation_NoAnswerInTimeRollsBack(t *testing.T) {
 
 	r.d.answered()
 	assert.Equal(t, readerrpc.CredentialStateRolledBack, r.status(t).State, "a late answer does not undo the rollback")
+}
+
+// The old login cannot be saved while the reader's app is down. The daemon
+// must stay up and try again: a restart would start the health monitor's
+// wedge timer from zero each time, and the app would never be recovered.
+func TestCredentialProbation_ARollbackThatCannotBeSavedIsTriedAgainWithoutARestart(t *testing.T) {
+	r := newProbationRig(t, newLogin, savedRotation())
+	fireOnce := func() {
+		r.mu.Lock()
+		timers := r.timers
+		r.timers, r.waits = nil, nil
+		r.mu.Unlock()
+		for _, f := range timers {
+			f()
+		}
+	}
+	r.writer.err = errors.New("the reader's api is down")
+	r.d.startCredentialProbation()
+
+	fireOnce() // the probation's timeout
+	first, err := r.store.Last()
+	require.NoError(t, err)
+	require.NotNil(t, first)
+	marked := *first
+	marked.At = "saved once"
+	require.NoError(t, r.store.SetLast(marked))
+	fireOnce() // the second try
+	again, err := r.store.Last()
+	require.NoError(t, err)
+	assert.Equal(t, &marked, again, "the state is saved at the first failed try only, not every minute")
+	assert.Zero(t, r.restarts, "no restart while the old login is not back")
+	assert.Equal(t, []time.Duration{DefaultCredentialSwitchTimeout}, r.waits, "the next try is on a timer")
+	assert.NotNil(t, r.pending(t), "the old login stays kept aside")
+	require.NotNil(t, r.status(t))
+	assert.Equal(t, readerrpc.CredentialStatePending, r.status(t).State)
+	assert.Contains(t, r.status(t).Error, "the old login could not be put back yet")
+
+	r.writer.mu.Lock()
+	r.writer.err = nil
+	r.writer.mu.Unlock()
+	fireOnce()
+	assert.Equal(t, []credential.Login{oldLogin}, r.writer.written(), "the old login is put back")
+	assert.Nil(t, r.pending(t))
+	assert.Equal(t, readerrpc.CredentialStateRolledBack, r.status(t).State)
+	fireOnce()
+	assert.Equal(t, 1, r.restarts, "one restart, onto the old login")
 }
 
 // The login can do all the daemon needs, but may not write reads: the broker

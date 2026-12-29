@@ -91,6 +91,12 @@ the daemon saves the old login back and restarts onto it; the status
 document's `error` says which. If the new login never landed (the daemon came
 back on the old one), the rotation is recorded as rolled back at once.
 
+If the old login cannot be saved, because the reader's app is down, the daemon
+stays up and tries again every 60 s (the same setting) until it is saved. The
+status document stays `pending`, and its `error` says that the old login is not
+back yet. The daemon does not restart to try again: that would start the health
+monitor's wedge timer from zero each time, so the app would never be recovered.
+
 The 60 s are not judged while the reader's own app is still starting. After a
 power cut the daemon is up about a minute before the app, which until then can
 neither publish nor take the old login back. The daemon waits until the
@@ -110,11 +116,20 @@ Server` entry through the web UI's own Modify form (`/CloudServerDetail`), as
 its web user, which needs the `CloudServer=3` right. It sends every other field
 back as it was served. Then it reads `/opt/EmbeddedGlassFish/config/CloudServer`
 and counts the write only if the entry carries the new login and nothing else
-in the file changed; otherwise it puts the old login back the same way. If
-that fails too, the reader's login is in doubt: the rotation is refused, the
-old login stays kept aside, and the daemon restarts. Back on the old login it
-records the rotation as rolled back; on the new one the probation above proves
-it or puts the old one back.
+in the file changed; otherwise it puts the old login back the same way. The
+file decides both times, not the reader's reply: a write whose reply was lost
+still counts once the file shows it, and a put-back that was acknowledged does
+not count until the file shows the old login.
+
+If the file does not show the old login after the put-back, the reader's login
+is in doubt: the rotation is refused, the old login stays kept aside, and the
+daemon restarts. Back on the old login it records the rotation as rolled back;
+on the new one the probation above proves it or puts the old one back.
+
+If the old login is back but another field of the entry is not as it was, the
+rotation is refused and the error in the reader's log says what differs. The
+daemon cannot repair it, because the form sends that field back as the reader
+serves it: correct the entry in the reader's web UI.
 
 The reader's app acts on a Modify by itself: it closes its MQTT client and
 connects with the new login. No restart of the app, event toggle or reboot is
@@ -140,8 +155,8 @@ The retained status document carries the most recent rotation:
 "credential": {"username": "cs463-212-b", "state": "confirmed", "at": "2026-12-15T18:02:11Z"}
 ```
 
-`state` is `pending`, `confirmed` or `rolled_back`; a rollback adds `error`. It
-is kept in `/opt/trakrf/credential/last.json` across restarts. Passwords are
+`state` is `pending`, `confirmed` or `rolled_back`. A rollback adds `error`,
+and so does a `pending` whose old login could not be put back yet. It is kept in `/opt/trakrf/credential/last.json` across restarts. Passwords are
 never logged, replied or put on the status document.
 
 ### What the broker must allow a reader's login
