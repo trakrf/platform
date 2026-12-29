@@ -99,19 +99,20 @@ export function useInboxMutations() {
       await ensureOrgContext();
       await notificationsApi.viewInboxItem(id);
     },
-    onMutate: (id: number) =>
-      optimistic((page, viewedAt) => {
-        const wasUnread = page.data.some((item) => item.id === id && item.viewed_at === null);
-        return {
-          ...page,
-          data: page.data.map((item) =>
-            item.id === id && item.viewed_at === null ? { ...item, viewed_at: viewedAt } : item,
-          ),
-          // A page that does not hold the entry cannot tell whether it was
-          // unread; the refetch on settle puts its count right.
-          unread_count: wasUnread ? Math.max(0, page.unread_count - 1) : page.unread_count,
-        };
-      }),
+    onMutate: (id: number) => {
+      // unread_count is the member's total, the same on every page, so it
+      // drops everywhere when any cached page shows the entry unread.
+      const wasUnread = queryClient
+        .getQueriesData<ListInboxResponse>({ queryKey: prefix })
+        .some(([, page]) => page?.data.some((item) => item.id === id && item.viewed_at === null));
+      return optimistic((page, viewedAt) => ({
+        ...page,
+        data: page.data.map((item) =>
+          item.id === id && item.viewed_at === null ? { ...item, viewed_at: viewedAt } : item,
+        ),
+        unread_count: wasUnread ? Math.max(0, page.unread_count - 1) : page.unread_count,
+      }));
+    },
     onError: (_err, _id, context) => restore(context),
     onSettled: settle,
   });

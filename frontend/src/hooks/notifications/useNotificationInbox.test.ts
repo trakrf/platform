@@ -165,6 +165,19 @@ describe('useInboxMutations', () => {
     expect(notificationsApi.viewInboxItem).toHaveBeenCalledWith(1);
   });
 
+  it('lowers the unread count on pages that do not hold the entry', async () => {
+    vi.mocked(notificationsApi.viewInboxItem).mockReturnValue(deferred().promise as never);
+    const result = renderMutations();
+
+    act(() => {
+      void result.current.markViewed(3);
+    });
+
+    await waitFor(() => expect(cached(SCREEN_KEY).unread_count).toBe(2));
+    expect(cached(BELL_KEY).unread_count).toBe(2);
+    expect(cached(BELL_KEY).data.map((i) => i.id)).toEqual([1, 2]);
+  });
+
   it('does not decrement for an entry already viewed', async () => {
     vi.mocked(notificationsApi.viewInboxItem).mockResolvedValue(undefined as never);
     const result = renderMutations();
