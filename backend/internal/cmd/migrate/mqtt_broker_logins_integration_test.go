@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os/exec"
 	"strings"
 	"testing"
 
@@ -141,6 +142,9 @@ func TestMQTTLogins_Checks(t *testing.T) {
 		}
 	}
 }
+
+// grantsSQL is the app role's blanket grant, re-run after migrations.
+const grantsSQL = "../../../../database/sql/03-grants.sql"
 
 const (
 	// Hyphenated like the real roles, so the grants block's quoting is exercised.
@@ -282,6 +286,15 @@ func TestMQTTBrokerLogins_Grants(t *testing.T) {
 	dbURL, pool := grantsDB(ctx, t)
 	acme := orgID(ctx, t, pool, "acme")
 	mustLogin(ctx, t, pool, acme, "acme", "org")
+
+	// Local, CI and edge databases re-run the blanket grants after migrating.
+	if _, err := exec.LookPath("psql"); err != nil {
+		t.Fatal("psql not found; install the PostgreSQL client")
+	}
+	if out, err := exec.Command("psql", "-X", "-q", "-d", dbURL, "-v", "app_role="+testAppRole,
+		"-f", grantsSQL).CombinedOutput(); err != nil {
+		t.Fatalf("03-grants.sql failed: %v\n%s", err, out)
+	}
 
 	const denied = "42501"
 	app := poolAs(ctx, t, dbURL, fileHistoryTestDB, testAppRole, testRolePassword)
