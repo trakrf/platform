@@ -79,6 +79,16 @@ func provisionStageCopy(ctx context.Context, t *testing.T, maxVersion uint) (str
 		SELECT id, 'Owner', 'owner@example.com', '+15551234567' FROM trakrf.organizations`)
 	mustExec(ctx, t, pool, `INSERT INTO trakrf.asset_notification_recipients (org_id, asset_id, recipient_id)
 		SELECT a.org_id, a.id, r.id FROM trakrf.assets a JOIN trakrf.notification_recipients r USING (org_id)`)
+	// Rows whose rewritten value could collide or not fit: the .invalid address is
+	// taken by a deleted user, one email has no room for it, and two recipients
+	// have the same number in different formats.
+	mustExec(ctx, t, pool, `INSERT INTO trakrf.users (email, name, deleted_at) VALUES
+		('taken@example.com', 'Taken', NULL),
+		('taken@example.com.invalid', 'Deleted', now()),
+		(repeat('x', 243) || '@example.com', 'Long', NULL)`)
+	mustExec(ctx, t, pool, `INSERT INTO trakrf.notification_recipients (org_id, name, phone)
+		SELECT o.id, v.name, v.phone FROM trakrf.organizations o,
+			(VALUES ('Same 1', '(555) 123-4567'), ('Same 2', '555-123-4567')) v(name, phone)`)
 	return dbURL, pool
 }
 
@@ -165,17 +175,28 @@ func TestStageCopy_NothingUsableIsLeft(t *testing.T) {
 
 			var hash, userPhone, email, sms string
 			var devices int
+			var idsMatch bool
 			if err := pool.QueryRow(ctx, `SELECT u.password_hash, u.phone, r.email, r.phone,
-				(SELECT count(*) FROM trakrf.output_devices)
+				(SELECT count(*) FROM trakrf.output_devices),
+				u.phone = '+999' || u.id AND r.email = r.id || '@redacted.invalid' AND r.phone = '+999' || r.id
 				FROM trakrf.users u, trakrf.notification_recipients r
-				WHERE u.email = 'a@example.com.invalid'`).Scan(&hash, &userPhone, &email, &sms, &devices); err != nil {
+				WHERE u.email = 'a@example.com.invalid' AND r.name = 'Owner'`).Scan(
+				&hash, &userPhone, &email, &sms, &devices, &idsMatch); err != nil {
 				t.Fatal(err)
 			}
 			if hash != "keep-me" || devices != 2 {
 				t.Errorf("password hash %q and %d devices, want both kept", hash, devices)
 			}
-			if userPhone != "+9995551234567" || email != "owner@example.com.invalid" || sms != "+99915551234567" {
-				t.Errorf("got user phone %q, recipient %q %q", userPhone, email, sms)
+			if !idsMatch {
+				t.Errorf("got user phone %q, recipient %q %q, want them built from the ids", userPhone, email, sms)
+			}
+			var fallbacks int
+			if err := pool.QueryRow(ctx, `SELECT count(*) FROM trakrf.users
+				WHERE name IN ('Taken', 'Long') AND email = id || '@redacted.invalid'`).Scan(&fallbacks); err != nil {
+				t.Fatal(err)
+			}
+			if fallbacks != 2 {
+				t.Errorf("%d users got an address built from their id, want 2", fallbacks)
 			}
 			// What alert routing does with a number before it sends an SMS.
 			for _, number := range []string{userPhone, sms} {

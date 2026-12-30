@@ -2,10 +2,11 @@
 -- customers' alerts, webhooks and equipment, removes their API keys, sessions,
 -- invitations and reset links, and makes their email addresses and phone
 -- numbers undeliverable. It does not anonymize: names and password hashes stay,
--- and the original address or number can still be read from the changed one.
+-- and a user's original email can still be read from the changed one.
 --
 -- To sign in on stage, add .invalid to your email: you@example.com.invalid.
--- The password is the one from prod.
+-- The password is the one from prod. In the rare case that the new address is
+-- taken or too long, the user gets <user id>@redacted.invalid instead.
 --
 -- Stage must still never get email or SMS keys. An address or number entered
 -- after this runs is not changed.
@@ -94,15 +95,23 @@ TRUNCATE trakrf.api_keys, trakrf.refresh_tokens, trakrf.org_invitations,
 UPDATE trakrf.asset_notification_recipients SET is_active = false;
 
 -- .invalid never resolves (RFC 2606) and no country has the code 999, so nothing
--- can be delivered even if stage is given keys. Both keep the values unique.
--- The CASEs keep a second run from changing them again.
+-- can be delivered even if stage is given keys. Values built from the row's id
+-- always fit and never collide, whatever format the original was in.
 UPDATE trakrf.notification_recipients SET
     is_active = false,
-    email = CASE WHEN email LIKE '%.invalid' THEN email ELSE email || '.invalid' END,
-    phone = CASE WHEN phone LIKE '+999%' THEN phone ELSE '+999' || regexp_replace(phone, '\D', '', 'g') END;
-UPDATE trakrf.users SET
-    email = CASE WHEN email LIKE '%.invalid' THEN email ELSE email || '.invalid' END,
-    phone = CASE WHEN phone LIKE '+999%' THEN phone ELSE '+999' || regexp_replace(phone, '\D', '', 'g') END;
+    email = CASE WHEN email IS NOT NULL THEN id || '@redacted.invalid' END,
+    phone = CASE WHEN phone IS NOT NULL THEN '+999' || id END;
+-- Users sign in with their email, so it stays readable where it can. The first
+-- CASE branch keeps a second run from changing it again; 247 leaves room for
+-- .invalid in varchar(255).
+UPDATE trakrf.users u SET
+    email = CASE
+        WHEN email LIKE '%.invalid' THEN email
+        WHEN length(email) > 247
+          OR EXISTS (SELECT 1 FROM trakrf.users o WHERE o.email = u.email || '.invalid')
+        THEN id || '@redacted.invalid'
+        ELSE email || '.invalid' END,
+    phone = CASE WHEN phone IS NOT NULL THEN '+999' || id END;
 
 -- The address goes too: the "test" action drives a device even when it is inactive.
 UPDATE trakrf.output_devices SET is_active = false, base_url = '';
