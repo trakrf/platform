@@ -37,6 +37,20 @@ type BatchJobInserter interface {
 
 var _ BatchJobInserter = (*river.Client[pgx.Tx])(nil)
 
+// InAppQueue is the River queue in-app deliveries run on. One alert can add a
+// job per org member, so they get their own workers and never delay an email
+// or SMS, which stay on river.QueueDefault.
+const InAppQueue = "in_app"
+
+// deliveryInsertOpts places a delivery job on its channel's queue.
+func deliveryInsertOpts(ch notificationdelivery.Channel) *river.InsertOpts {
+	opts := &river.InsertOpts{MaxAttempts: deliveryMaxAttempts}
+	if ch == notificationdelivery.ChannelInApp {
+		opts.Queue = InAppQueue
+	}
+	return opts
+}
+
 // batchTxStore is the storage surface EnqueueBatchTx needs inside the
 // caller's transaction. *storage.Storage satisfies it structurally.
 type batchTxStore interface {
@@ -90,7 +104,7 @@ func EnqueueBatchTx(ctx context.Context, tx pgx.Tx, store batchTxStore, jobs Bat
 		inserted = append(inserted, i)
 		params = append(params, river.InsertManyParams{
 			Args:       DeliveryJobArgs{OrgID: orgID, NotificationDeliveryID: ids[i]},
-			InsertOpts: &river.InsertOpts{MaxAttempts: deliveryMaxAttempts},
+			InsertOpts: deliveryInsertOpts(cmd.Channel),
 		})
 	}
 	if len(params) == 0 {
