@@ -127,7 +127,7 @@ Upload a list and three more appear:
 • Missing (red) = on your list but not read
 • Extra (gray) = read but not on your list
 
-Click any tile to show only those items. Click "All reads" to clear the filter, or on a phone tap the chosen tile again.`
+Click any tile to show only those items. To clear the filter, click "All reads" or "Show all", or click the chosen tile again.`
         },
         {
           question: 'How do I check what\'s missing?',
