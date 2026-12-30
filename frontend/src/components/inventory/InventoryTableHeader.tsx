@@ -63,7 +63,7 @@ export function InventoryTableHeader({ sortColumn, sortDirection, onSort, hasRec
             />
           </React.Suspense>
         </div>
-        <div className="w-40">
+        <div className="w-32 lg:w-40">
           <React.Suspense fallback={<SkeletonBase className="w-20 h-4 mx-auto" />}>
             <SortableHeader
               column="timestamp"

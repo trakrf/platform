@@ -38,9 +38,12 @@ describe('InventoryScreen mute button in Camera mode', () => {
     );
     const panel = screen.getByTestId('camera-panel');
     expect(panel).toHaveAttribute('data-muted', 'false');
-    fireEvent.click(screen.getAllByTitle('Mute audio')[0]);
+    // Sound lives in the toolbar's More actions menu.
+    fireEvent.click(screen.getByTestId('scan-more-menu'));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Mute sound' }));
     expect(panel).toHaveAttribute('data-muted', 'true');
-    fireEvent.click(screen.getAllByTitle('Enable audio')[0]);
+    fireEvent.click(screen.getByTestId('scan-more-menu'));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Turn sound on' }));
     expect(panel).toHaveAttribute('data-muted', 'false');
   });
 });

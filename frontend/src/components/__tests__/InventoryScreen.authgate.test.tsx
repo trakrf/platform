@@ -8,6 +8,7 @@ import InventoryScreen from '@/components/InventoryScreen';
 import { useTagStore, useAuthStore } from '@/stores';
 import { assetsApi } from '@/lib/api/assets';
 import { locationsApi } from '@/lib/api/locations';
+import { stubViewportWidth } from '@test-utils/viewport';
 
 vi.mock('react-hot-toast', () => ({
   default: vi.fn(),
@@ -33,12 +34,15 @@ const renderWithQueryClient = () => {
 describe('InventoryScreen Reconcile auth gate', () => {
   afterEach(() => {
     cleanup();
+    vi.unstubAllGlobals();
     vi.mocked(toast).mockClear();
     sessionStorage.clear();
     window.location.hash = '';
   });
 
   beforeEach(() => {
+    // Desktop width, where Reconcile is a toolbar button rather than a menu item.
+    stubViewportWidth(1280);
     useTagStore.getState().clearTags();
     useAuthStore.setState({ isAuthenticated: false, token: null, user: null });
     sessionStorage.clear();

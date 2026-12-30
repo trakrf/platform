@@ -7,6 +7,7 @@ import InventoryScreen from '@/components/InventoryScreen';
 import { useTagStore, useAuthStore } from '@/stores';
 import { useOrgStore } from '@/stores/orgStore';
 import type { TagInfo } from '@/stores/tagStore';
+import { stubViewportWidth } from '@test-utils/viewport';
 
 const save = vi.fn().mockResolvedValue({ count: 0, location_name: 'Dock A' });
 
@@ -85,6 +86,8 @@ const assetsTile = () => screen.getByRole('button', { name: /^Assets/ });
 
 describe('InventoryScreen WYSIWYG save (TRA-1038)', () => {
   beforeEach(() => {
+    // Desktop width: the search box and Save sit in the toolbar.
+    stubViewportWidth(1280);
     save.mockClear();
     localStorage.removeItem('inventory-status-filters');
     useTagStore.getState().clearTags();
@@ -99,7 +102,10 @@ describe('InventoryScreen WYSIWYG save (TRA-1038)', () => {
     useOrgStore.setState({ currentOrg: null } as never);
   });
 
-  afterEach(() => cleanup());
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+  });
 
   it('saves every recognized asset when no filter is active', async () => {
     useTagStore.getState().setTags([locationTag(), assetTag(1), assetTag(2), assetTag(3)]);
@@ -118,7 +124,7 @@ describe('InventoryScreen WYSIWYG save (TRA-1038)', () => {
     useTagStore.getState().setTags([locationTag(), assetTag(1), assetTag(2), assetTag(3)]);
     renderScreen();
 
-    const search = screen.getAllByPlaceholderText(/Search for an item/i)[0];
+    const search = screen.getAllByPlaceholderText(/Search by ID/i)[0];
     fireEvent.change(search, { target: { value: '00002' } });
 
     await waitFor(() => expect(screen.getAllByTitle(/^Save 1 assets$/).length).toBeGreaterThan(0));
@@ -175,7 +181,7 @@ describe('InventoryScreen WYSIWYG save (TRA-1038)', () => {
 
     await waitFor(() => expect(within(assetsTile()).getByText('3')).toBeInTheDocument());
 
-    const search = screen.getAllByPlaceholderText(/Search for an item/i)[0];
+    const search = screen.getAllByPlaceholderText(/Search by ID/i)[0];
     fireEvent.change(search, { target: { value: '00002' } });
 
     await waitFor(() => expect(within(assetsTile()).getByText('1')).toBeInTheDocument());
@@ -199,7 +205,7 @@ describe('InventoryScreen WYSIWYG save (TRA-1038)', () => {
     ]);
     renderScreen();
 
-    const search = screen.getAllByPlaceholderText(/Search for an item/i)[0];
+    const search = screen.getAllByPlaceholderText(/Search by ID/i)[0];
     fireEvent.change(search, { target: { value: '1002' } });
 
     await waitFor(() => expect(within(assetsTile()).getByText('3')).toBeInTheDocument());

@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { CheckCircle, XCircle, Target, Pencil, Link2 } from 'lucide-react';
+import { NewTagBadge } from './NewTagBadge';
 import { SignalStrengthIndicator } from '@/components/SignalStrengthIndicator';
 import { useTagStore, useAssetStore } from '@/stores';
 import { AssetDetailsModal } from '@/components/assets/AssetDetailsModal';
@@ -112,6 +113,7 @@ export function InventoryTableRow({ tag, hasReconciliation, onAssetUpdated }: In
                     Barcode
                   </span>
                 )}
+                <NewTagBadge firstSeenTime={tag.firstSeenTime} />
                 <button
                   disabled={isResumingSession}
                   onClick={(e) => {
@@ -134,6 +136,7 @@ export function InventoryTableRow({ tag, hasReconciliation, onAssetUpdated }: In
                   Barcode
                 </span>
               )}
+              <NewTagBadge firstSeenTime={tag.firstSeenTime} />
             </div>
           )}
         </div>
@@ -155,7 +158,7 @@ export function InventoryTableRow({ tag, hasReconciliation, onAssetUpdated }: In
         </span>
       </div>
 
-      <div className="w-40 text-center text-sm text-gray-500 dark:text-gray-400">
+      <div className="w-32 lg:w-40 text-center text-sm text-gray-500 dark:text-gray-400">
         {tag.timestamp ?
           new Date(tag.timestamp).toLocaleTimeString() :
           'Not scanned'
