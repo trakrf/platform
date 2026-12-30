@@ -2,6 +2,7 @@ package outbox
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
@@ -28,11 +29,19 @@ type JobInserter interface {
 
 var _ JobInserter = (*river.Client[pgx.Tx])(nil)
 
+// BatchJobInserter adds the one-statement insert EnqueueBatchTx uses.
+type BatchJobInserter interface {
+	JobInserter
+	InsertManyTx(ctx context.Context, tx pgx.Tx, params []river.InsertManyParams) ([]*rivertype.JobInsertResult, error)
+}
+
+var _ BatchJobInserter = (*river.Client[pgx.Tx])(nil)
+
 // batchTxStore is the storage surface EnqueueBatchTx needs inside the
 // caller's transaction. *storage.Storage satisfies it structurally.
 type batchTxStore interface {
-	InsertNotificationDeliveryIfAbsentTx(ctx context.Context, tx pgx.Tx, orgID int, d notificationdelivery.NotificationDelivery) (int64, bool, error)
-	SetNotificationDeliveryRiverJobIDTx(ctx context.Context, tx pgx.Tx, orgID int, id, riverJobID int64) error
+	InsertNotificationDeliveriesIfAbsentTx(ctx context.Context, tx pgx.Tx, orgID int, ds []notificationdelivery.NotificationDelivery) ([]int64, error)
+	SetNotificationDeliveryRiverJobIDsTx(ctx context.Context, tx pgx.Tx, orgID int, ids, riverJobIDs []int64) error
 }
 
 // batchStore adds the transaction boundary BatchEnqueuer opens itself.
@@ -42,49 +51,90 @@ type batchStore interface {
 }
 
 // EnqueueBatchTx records each command as a pending delivery and inserts its
-// River job, inside the caller's transaction. It never commits or rolls
-// back: any error means the caller must roll back, so the batch lands whole
-// or not at all. A command whose DeliveryID is already in the outbox
-// (including earlier in the same batch) is reported as Duplicate and gets
-// no job. Records no metrics — the caller knows when the tx commits.
-func EnqueueBatchTx(ctx context.Context, tx pgx.Tx, store batchTxStore, jobs JobInserter, cmds []Command) ([]BatchResult, error) {
-	results := make([]BatchResult, 0, len(cmds))
-	for _, cmd := range cmds {
-		result, err := enqueueOneTx(ctx, tx, store, jobs, cmd)
-		if err != nil {
-			// DeliveryID only: the payload carries PII and stays out of errors.
-			return nil, fmt.Errorf("failed to enqueue delivery %s: %w", cmd.DeliveryID, err)
+// River job, inside the caller's transaction. Every command must belong to
+// one org. The rows, the jobs and the links between them are each written in
+// one statement, so locks the caller holds are held briefly. It never
+// commits or rolls back: any error means the caller must roll back, so the
+// batch lands whole or not at all. A command whose DeliveryID is already in
+// the outbox (including earlier in the same batch) is reported as Duplicate
+// and gets no job. Records no metrics — the caller knows when the tx commits.
+func EnqueueBatchTx(ctx context.Context, tx pgx.Tx, store batchTxStore, jobs BatchJobInserter, cmds []Command) ([]BatchResult, error) {
+	if len(cmds) == 0 {
+		return nil, nil
+	}
+	orgID := cmds[0].OrgID
+	deliveries := make([]notificationdelivery.NotificationDelivery, len(cmds))
+	for i, cmd := range cmds {
+		if cmd.OrgID != orgID {
+			return nil, fmt.Errorf("delivery %s belongs to org %d, not batch org %d", cmd.DeliveryID, cmd.OrgID, orgID)
 		}
-		results = append(results, result)
+		deliveries[i] = toDelivery(cmd)
+	}
+
+	ids, err := store.InsertNotificationDeliveriesIfAbsentTx(ctx, tx, orgID, deliveries)
+	if err != nil {
+		return nil, err
+	}
+	if len(ids) != len(cmds) {
+		return nil, fmt.Errorf("failed to enqueue batch: %d ids for %d deliveries", len(ids), len(cmds))
+	}
+
+	results := make([]BatchResult, len(cmds))
+	var params []river.InsertManyParams
+	var inserted []int // indexes of cmds that got a row
+	for i, cmd := range cmds {
+		results[i] = BatchResult{DeliveryID: cmd.DeliveryID, NotificationDeliveryID: ids[i], Duplicate: ids[i] == 0}
+		if ids[i] == 0 {
+			continue
+		}
+		inserted = append(inserted, i)
+		params = append(params, river.InsertManyParams{
+			Args:       DeliveryJobArgs{OrgID: orgID, NotificationDeliveryID: ids[i]},
+			InsertOpts: &river.InsertOpts{MaxAttempts: deliveryMaxAttempts},
+		})
+	}
+	if len(params) == 0 {
+		return results, nil
+	}
+
+	jobIDs, err := insertJobs(ctx, tx, jobs, params)
+	if err != nil {
+		// DeliveryIDs only: the payload carries PII and stays out of errors.
+		return nil, fmt.Errorf("failed to enqueue deliveries %s..%s: %w",
+			cmds[inserted[0]].DeliveryID, cmds[inserted[len(inserted)-1]].DeliveryID, err)
+	}
+	deliveryIDs := make([]int64, len(inserted))
+	riverJobIDs := make([]int64, len(inserted))
+	for n, i := range inserted {
+		jobID, ok := jobIDs[ids[i]]
+		if !ok {
+			return nil, fmt.Errorf("failed to enqueue delivery %s: no river job returned", cmds[i].DeliveryID)
+		}
+		deliveryIDs[n], riverJobIDs[n] = ids[i], jobID
+		results[i].RiverJobID = jobID
+	}
+	if err := store.SetNotificationDeliveryRiverJobIDsTx(ctx, tx, orgID, deliveryIDs, riverJobIDs); err != nil {
+		return nil, err
 	}
 	return results, nil
 }
 
-func enqueueOneTx(ctx context.Context, tx pgx.Tx, store batchTxStore, jobs JobInserter, cmd Command) (BatchResult, error) {
-	result := BatchResult{DeliveryID: cmd.DeliveryID}
-
-	deliveryDBID, inserted, err := store.InsertNotificationDeliveryIfAbsentTx(ctx, tx, cmd.OrgID, toDelivery(cmd))
+// insertJobs inserts the delivery jobs in one call and maps each delivery
+// row id to its job id. It goes by the job's args, not by position.
+func insertJobs(ctx context.Context, tx pgx.Tx, jobs BatchJobInserter, params []river.InsertManyParams) (map[int64]int64, error) {
+	res, err := jobs.InsertManyTx(ctx, tx, params)
 	if err != nil {
-		return result, err
+		return nil, fmt.Errorf("failed to enqueue river jobs: %w", err)
 	}
-	if !inserted {
-		result.Duplicate = true
-		return result, nil
+	byDelivery := make(map[int64]int64, len(res))
+	for _, r := range res {
+		var args DeliveryJobArgs
+		if err := json.Unmarshal(r.Job.EncodedArgs, &args); err != nil {
+			return nil, fmt.Errorf("failed to read river job %d args: %w", r.Job.ID, err)
+		}
+		byDelivery[args.NotificationDeliveryID] = r.Job.ID
 	}
-
-	args := DeliveryJobArgs{OrgID: cmd.OrgID, NotificationDeliveryID: deliveryDBID}
-	job, err := jobs.InsertTx(ctx, tx, args, &river.InsertOpts{MaxAttempts: deliveryMaxAttempts})
-	if err != nil {
-		return result, fmt.Errorf("failed to enqueue river job: %w", err)
-	}
-
-	if err := store.SetNotificationDeliveryRiverJobIDTx(ctx, tx, cmd.OrgID, deliveryDBID, job.Job.ID); err != nil {
-		return result, err
-	}
-
-	result.NotificationDeliveryID = deliveryDBID
-	result.RiverJobID = job.Job.ID
-	return result, nil
+	return byDelivery, nil
 }
 
 // toDelivery maps a command onto a pending audit row; zero routing values
@@ -115,11 +165,11 @@ func toDelivery(cmd Command) notificationdelivery.NotificationDelivery {
 // records metrics only once that transaction has committed.
 type BatchEnqueuer struct {
 	store   batchStore
-	jobs    JobInserter
+	jobs    BatchJobInserter
 	metrics *Metrics
 }
 
-func NewBatchEnqueuer(store batchStore, jobs JobInserter, metrics *Metrics) *BatchEnqueuer {
+func NewBatchEnqueuer(store batchStore, jobs BatchJobInserter, metrics *Metrics) *BatchEnqueuer {
 	return &BatchEnqueuer{store: store, jobs: jobs, metrics: metrics}
 }
 

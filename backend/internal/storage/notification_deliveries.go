@@ -96,6 +96,97 @@ func (s *Storage) SetNotificationDeliveryRiverJobIDTx(ctx context.Context, tx pg
 	return nil
 }
 
+// InsertNotificationDeliveriesIfAbsentTx is InsertNotificationDeliveryIfAbsentTx
+// for many rows in one statement, so a caller holding locks holds them
+// briefly. ids follows ds: ids[i] is the new row's id, or 0 when ds[i] was
+// already in the outbox, including earlier in ds (the first one is inserted).
+// All rows belong to orgID.
+func (s *Storage) InsertNotificationDeliveriesIfAbsentTx(ctx context.Context, tx pgx.Tx, orgID int, ds []notificationdelivery.NotificationDelivery) ([]int64, error) {
+	ids := make([]int64, len(ds))
+	first := make(map[string]int, len(ds)) // delivery_id -> index sent
+	var deliveryIDs, channels, states []string
+	var eventIDs, recipientIDs, assetIDs, userIDs []*int64
+	var payloads []*string
+	for i, d := range ds {
+		if _, seen := first[d.DeliveryID]; seen {
+			continue
+		}
+		first[d.DeliveryID] = i
+		deliveryIDs = append(deliveryIDs, d.DeliveryID)
+		channels = append(channels, string(d.Channel))
+		states = append(states, string(d.State))
+		eventIDs = append(eventIDs, optionalID(d.EventID))
+		recipientIDs = append(recipientIDs, optionalID(d.RecipientID))
+		assetIDs = append(assetIDs, optionalID(d.AssetID))
+		userIDs = append(userIDs, optionalID(d.UserID))
+		var payload *string
+		if len(d.Payload) > 0 {
+			p := string(d.Payload)
+			payload = &p
+		}
+		payloads = append(payloads, payload)
+	}
+	if len(deliveryIDs) == 0 {
+		return ids, nil
+	}
+
+	const query = `INSERT INTO trakrf.notification_deliveries
+		(org_id, delivery_id, channel, state, event_id, recipient_id, asset_id, payload, user_id)
+		SELECT $1, u.delivery_id, u.channel, u.state, u.event_id, u.recipient_id, u.asset_id, u.payload::jsonb, u.user_id
+		FROM unnest($2::text[], $3::text[], $4::text[], $5::bigint[], $6::bigint[], $7::bigint[], $8::text[], $9::bigint[])
+			WITH ORDINALITY AS u(delivery_id, channel, state, event_id, recipient_id, asset_id, payload, user_id, ord)
+		ORDER BY u.ord
+		ON CONFLICT (org_id, delivery_id) DO NOTHING
+		RETURNING id, delivery_id`
+
+	rows, err := tx.Query(ctx, query, orgID, deliveryIDs, channels, states,
+		eventIDs, recipientIDs, assetIDs, payloads, userIDs)
+	if err != nil {
+		return nil, fmt.Errorf("failed to insert notification deliveries: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id int64
+		var deliveryID string
+		if err := rows.Scan(&id, &deliveryID); err != nil {
+			return nil, fmt.Errorf("failed to scan inserted notification delivery: %w", err)
+		}
+		ids[first[deliveryID]] = id
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("failed to insert notification deliveries: %w", err)
+	}
+	return ids, nil
+}
+
+// SetNotificationDeliveryRiverJobIDsTx is SetNotificationDeliveryRiverJobIDTx
+// for many rows in one statement: ids[i] gets riverJobIDs[i].
+func (s *Storage) SetNotificationDeliveryRiverJobIDsTx(ctx context.Context, tx pgx.Tx, orgID int, ids, riverJobIDs []int64) error {
+	if len(ids) != len(riverJobIDs) {
+		return fmt.Errorf("failed to link river jobs: %d deliveries but %d jobs", len(ids), len(riverJobIDs))
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	const query = `UPDATE trakrf.notification_deliveries d
+		SET river_job_id = u.river_job_id
+		FROM unnest($2::bigint[], $3::bigint[]) AS u(id, river_job_id)
+		WHERE d.id = u.id AND d.org_id = $1`
+	if _, err := tx.Exec(ctx, query, orgID, ids, riverJobIDs); err != nil {
+		return fmt.Errorf("failed to link river jobs to notification deliveries: %w", err)
+	}
+	return nil
+}
+
+// optionalID widens a nullable id for a bigint[] parameter.
+func optionalID(id *int) *int64 {
+	if id == nil {
+		return nil
+	}
+	v := int64(*id)
+	return &v
+}
+
 // GetNotificationDeliveryByDeliveryID resolves one audit row by its
 // event x recipient x channel identity, scoped to orgID by RLS.
 func (s *Storage) GetNotificationDeliveryByDeliveryID(ctx context.Context, orgID int, deliveryID string) (*notificationdelivery.NotificationDelivery, error) {
