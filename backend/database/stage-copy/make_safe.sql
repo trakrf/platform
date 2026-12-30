@@ -1,11 +1,15 @@
 -- Makes a restored copy of prod's database safe to run on stage: it turns off
--- customers' alerts, webhooks and equipment, and removes their API keys,
--- sessions, invitations, reset links and broker logins. It does not anonymize;
--- names, emails, phone numbers and password hashes stay.
+-- customers' alerts, webhooks and equipment, removes their API keys, sessions,
+-- invitations, reset links and broker logins, and makes their email addresses
+-- and phone numbers undeliverable. It does not anonymize: names and password
+-- hashes stay, and a user's original email can still be read from the changed one.
 --
--- Stage must never get email or SMS keys. The backend still emails real people
--- from this copy, such as subscription expiry notices to org admins. Only the
--- missing keys stop those.
+-- To sign in on stage, add .invalid to your email: you@example.com.invalid.
+-- The password is the one from prod. In the rare case that the new address is
+-- taken or too long, the user gets <user id>@redacted.invalid instead.
+--
+-- Stage must still never get email or SMS keys. An address or number entered
+-- after this runs is not changed.
 --
 -- Run it with psql as the role that owns the tables (trakrf-migrate), after the
 -- restore and before the backend or the broker's login sync can read it:
@@ -63,7 +67,7 @@ BEGIN
            -- needs cleanup
            'api_keys', 'asset_notification_recipients', 'mqtt_login_rules', 'mqtt_logins',
            'notification_recipients', 'org_invitations', 'output_devices',
-           'password_reset_tokens', 'refresh_tokens', 'river_job', 'webhooks',
+           'password_reset_tokens', 'refresh_tokens', 'river_job', 'users', 'webhooks',
            -- safe
            'alarm_events', 'asset_scans', 'assets',
            'bulk_import_jobs', 'capabilities', 'email_callback_events', 'kit_members',
@@ -74,7 +78,7 @@ BEGIN
            'output_drives', 'partners', 'river_leader', 'river_notification', 'river_queue',
            'scan_devices', 'scan_points', 'schema_migration_files', 'schema_migrations',
            'sms_callback_events', 'subscription_notices', 'subscription_plans',
-           'subscriptions', 'tag_scans', 'tags', 'users'
+           'subscriptions', 'tag_scans', 'tags'
        ]));
     IF unknown IS NOT NULL THEN
         RAISE EXCEPTION 'refusing: unknown table(s) %', unknown
@@ -99,7 +103,25 @@ END
 $$;
 
 UPDATE trakrf.asset_notification_recipients SET is_active = false;
-UPDATE trakrf.notification_recipients SET is_active = false;
+
+-- .invalid never resolves (RFC 2606) and no country has the code 999, so nothing
+-- can be delivered even if stage is given keys. Values built from the row's id
+-- always fit and never collide, whatever format the original was in.
+UPDATE trakrf.notification_recipients SET
+    is_active = false,
+    email = CASE WHEN email IS NOT NULL THEN id || '@redacted.invalid' END,
+    phone = CASE WHEN phone IS NOT NULL THEN '+999' || id END;
+-- Users sign in with their email, so it stays readable where it can. The first
+-- CASE branch keeps a second run from changing it again; 247 leaves room for
+-- .invalid in varchar(255).
+UPDATE trakrf.users u SET
+    email = CASE
+        WHEN email LIKE '%.invalid' THEN email
+        WHEN length(email) > 247
+          OR EXISTS (SELECT 1 FROM trakrf.users o WHERE o.email = u.email || '.invalid')
+        THEN id || '@redacted.invalid'
+        ELSE email || '.invalid' END,
+    phone = CASE WHEN phone IS NOT NULL THEN '+999' || id END;
 
 -- The address goes too: the "test" action drives a device even when it is inactive.
 UPDATE trakrf.output_devices SET is_active = false, base_url = '';
