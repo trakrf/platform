@@ -246,7 +246,6 @@ export function createCacheActions(
         const cache: LocationCache = {
           byId: new Map(),
           byExternalKey: new Map(),
-          byTagEpc: new Map(),
           byParentId: new Map(),
           rootIds: new Set(),
           activeIds: new Set(),
@@ -262,15 +261,6 @@ export function createCacheActions(
           updateParentChildMapping(cache, location.id, parentId);
           updateRootSet(cache, location.id, parentId);
           updateActiveSet(cache, location);
-
-          // Build EPC index from location's tags
-          if (location.tags) {
-            for (const tag of location.tags) {
-              if (tag.tag_type === 'rfid') {
-                cache.byTagEpc.set(tag.value, location);
-              }
-            }
-          }
         }
 
         rebuildOrderedLists(cache);
@@ -299,7 +289,6 @@ export function createCacheActions(
         cache: {
           byId: new Map(),
           byExternalKey: new Map(),
-          byTagEpc: new Map(),
           byParentId: new Map(),
           rootIds: new Set(),
           activeIds: new Set(),
@@ -344,10 +333,6 @@ export function createHierarchyQueries(
 
     getLocationByIdentifier: (identifier: string) => {
       return (get() as any).cache.byExternalKey.get(identifier);
-    },
-
-    getLocationByTagEpc: (epc: string) => {
-      return (get() as any).cache.byTagEpc.get(epc);
     },
 
     getChildren: (id: number) => {

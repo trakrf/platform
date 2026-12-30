@@ -37,7 +37,7 @@ function resolveParentIds(locations: Location[]): Location[] {
 
 /**
  * Fetch all locations by paginating through results.
- * Required for building complete byTagEpc cache for location tag detection.
+ * Required for building the complete location tree.
  */
 async function fetchAllLocations(): Promise<{ data: Location[]; total_count: number }> {
   const allLocations: Location[] = [];
