@@ -100,3 +100,34 @@ func TestLookupByTag_KeepsDistinctValuesApart(t *testing.T) {
 		})
 	}
 }
+
+// Two spellings of one tag can both be stored. The Scan screen uses the batch
+// lookup and the forms' conflict check the single one, so they must agree.
+func TestLookupByTag_BatchAndSingleAgreeOnDuplicateSpellings(t *testing.T) {
+	ctx := context.Background()
+
+	for _, spellings := range [][]string{
+		{"ab:c1", "AB-C1", "a b c 1"}, // none is the scanned spelling
+		{"ABC1", "0ABC1", "ab:c1"},    // two differ from it by leading zeros only
+	} {
+		t.Run(spellings[0], func(t *testing.T) {
+			store, cleanup := testutil.SetupTestDB(t)
+			defer cleanup()
+			pool := store.Pool().(*pgxpool.Pool)
+			orgID := testutil.CreateTestAccount(t, pool)
+			for _, value := range spellings {
+				locID := seedLocation(t, pool, orgID, "LOC-"+value, "Location "+value)
+				_, err := store.AddTagToLocation(ctx, orgID, locID, rfidReq(value))
+				require.NoError(t, err)
+			}
+
+			batch, err := store.LookupByTagValues(ctx, orgID, "rfid", []string{"ABC1"})
+			require.NoError(t, err)
+			require.Contains(t, batch, "ABC1")
+			single, err := store.LookupByTagValue(ctx, orgID, "rfid", "ABC1")
+			require.NoError(t, err)
+			require.NotNil(t, single)
+			assert.Equal(t, single.EntityID, batch["ABC1"].EntityID)
+		})
+	}
+}

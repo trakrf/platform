@@ -563,6 +563,7 @@ func (s *Storage) LookupByTagValues(ctx context.Context, orgID int, tagType stri
 
 	// Build result map keyed by ORIGINAL input values
 	result := make(map[string]*LookupResult)
+	hasClosest := make(map[string]bool)
 	for _, row := range tagRows {
 		var lookupResult *LookupResult
 
@@ -587,13 +588,15 @@ func (s *Storage) LookupByTagValues(ctx context.Context, orgID int, tagType stri
 		if lookupResult != nil {
 			// Map result to ALL original input values that normalize to this match
 			for _, originalValue := range normalizedToOriginals[row.normalized] {
-				// Two stored spellings can share a key. Prefer the one that differs
-				// from the scanned value by leading zeros at most.
-				_, taken := result[originalValue]
-				if taken && trimLeadingZeros(row.value) != trimLeadingZeros(originalValue) {
+				// Two stored spellings can share a key. Prefer one that differs from
+				// the scanned value by leading zeros at most, then the lowest id.
+				// LookupByTagValue's ORDER BY makes the same choice.
+				closest := trimLeadingZeros(row.value) == trimLeadingZeros(originalValue)
+				if _, taken := result[originalValue]; taken && (!closest || hasClosest[originalValue]) {
 					continue
 				}
 				result[originalValue] = lookupResult
+				hasClosest[originalValue] = closest
 			}
 		}
 	}
@@ -609,7 +612,7 @@ func (s *Storage) LookupByTagValue(ctx context.Context, orgID int, tagType, valu
 		FROM trakrf.tags
 		WHERE org_id = $1 AND type = $2 AND deleted_at IS NULL
 		  AND ` + tagMatchKeySQL + ` = $3
-		ORDER BY LTRIM(value, '0') = $4 DESC, id DESC
+		ORDER BY LTRIM(value, '0') = $4 DESC, id
 		LIMIT 1
 	`
 
