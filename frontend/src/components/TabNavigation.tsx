@@ -146,8 +146,12 @@ export default function TabNavigation() {
     window.addEventListener('popstate', handlePopState);
     
     // Set initial state
-    const initialTab = window.location.hash.slice(1) || activeTab;
-    window.history.replaceState({ tab: initialTab }, '', `#${initialTab}`);
+    // The state holds the tab alone; the URL keeps the hash's query (e.g.
+    // `#assets?id=5`). A query in the state would reach setActiveTab on Back,
+    // and App's store subscriber would append the query a second time.
+    const hash = window.location.hash.slice(1);
+    const initialTab = hash.split('?')[0] || activeTab;
+    window.history.replaceState({ tab: initialTab }, '', `#${hash || initialTab}`);
     
     return () => {
       window.removeEventListener('popstate', handlePopState);

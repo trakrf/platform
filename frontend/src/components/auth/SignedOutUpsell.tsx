@@ -50,8 +50,11 @@ export default function SignedOutUpsell({ route }: SignedOutUpsellProps) {
   const onLogin = () => {
     trackEvent('signed_out_cta_click', { surface: route, cta: 'login' });
     // Same key `handleAuthRedirect()` reads after a successful login, so the
-    // visitor lands back where they were headed.
-    sessionStorage.setItem('redirectAfterLogin', route);
+    // visitor lands back where they were headed. The hash keeps its query when
+    // it belongs to this route, so a link such as `#assets?id=5` survives login.
+    const hash = window.location.hash.slice(1);
+    const target = hash.split('?')[0] === route ? hash : route;
+    sessionStorage.setItem('redirectAfterLogin', target);
     window.location.hash = '#login';
   };
 
