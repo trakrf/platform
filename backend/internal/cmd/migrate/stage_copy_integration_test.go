@@ -23,6 +23,9 @@ const (
 
 	// prodSchemaVersion is what prod runs (v1.6.0). Raise it after a release.
 	prodSchemaVersion = 54
+
+	// mqttLoginsVersion is the migration that adds the broker login tables.
+	mqttLoginsVersion = 75
 )
 
 // provisionStageCopy migrates a new database up to maxVersion and fills every
@@ -30,25 +33,8 @@ const (
 func provisionStageCopy(ctx context.Context, t *testing.T, maxVersion uint) (string, *pgxpool.Pool) {
 	t.Helper()
 	dbURL, pool := provisionFileHistoryDB(ctx, t)
-	mustExec(ctx, t, pool, "ALTER DATABASE "+fileHistoryTestDB+
-		" SET app.obfuscation_key = '6f626675736361746f72746573746b657920303132333435363738396162636465'")
-
-	files, err := migrations.UpFiles(migrations.FS)
-	if err != nil {
-		t.Fatal(err)
-	}
-	image := fstest.MapFS{}
-	for _, f := range files {
-		if f.Version > maxVersion {
-			continue
-		}
-		body, err := migrations.FS.ReadFile(f.Filename)
-		if err != nil {
-			t.Fatal(err)
-		}
-		image[f.Filename] = &fstest.MapFile{Data: body}
-	}
-	if err := migrateWith(ctx, dbURL, image); err != nil {
+	mustExec(ctx, t, pool, "ALTER DATABASE "+fileHistoryTestDB+" SET app.obfuscation_key = '"+stageCopyObfuscationKey+"'")
+	if err := migrateWith(ctx, dbURL, imageUpTo(t, maxVersion)); err != nil {
 		t.Fatalf("migrate to %d: %v", maxVersion, err)
 	}
 
@@ -89,7 +75,39 @@ func provisionStageCopy(ctx context.Context, t *testing.T, maxVersion uint) (str
 	mustExec(ctx, t, pool, `INSERT INTO trakrf.notification_recipients (org_id, name, phone)
 		SELECT o.id, v.name, v.phone FROM trakrf.organizations o,
 			(VALUES ('Same 1', '(555) 123-4567'), ('Same 2', '555-123-4567')) v(name, phone)`)
+	if maxVersion >= mqttLoginsVersion {
+		mustExec(ctx, t, pool, `
+			WITH l AS (INSERT INTO trakrf.mqtt_logins (org_id, username, scope, password_hash)
+				SELECT id, v.username, v.scope, '`+testHash+`'
+				FROM trakrf.organizations, (VALUES ('acme', 'org'), ('acme.dock1', 'part')) v(username, scope)
+				RETURNING id, org_id, username)
+			INSERT INTO trakrf.mqtt_login_rules (org_id, login_id, access, topic)
+				SELECT org_id, id, 'read', 'acme/dock1/#' FROM l WHERE username = 'acme.dock1'`)
+	}
 	return dbURL, pool
+}
+
+const stageCopyObfuscationKey = "6f626675736361746f72746573746b657920303132333435363738396162636465"
+
+// imageUpTo returns the embedded migrations up to and including maxVersion.
+func imageUpTo(t *testing.T, maxVersion uint) fstest.MapFS {
+	t.Helper()
+	files, err := migrations.UpFiles(migrations.FS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	image := fstest.MapFS{}
+	for _, f := range files {
+		if f.Version > maxVersion {
+			continue
+		}
+		body, err := migrations.FS.ReadFile(f.Filename)
+		if err != nil {
+			t.Fatal(err)
+		}
+		image[f.Filename] = &fstest.MapFile{Data: body}
+	}
+	return image
 }
 
 func mustExec(ctx context.Context, t *testing.T, pool *pgxpool.Pool, sql string) {
@@ -108,6 +126,9 @@ func runMakeSafe(t *testing.T, dbURL string, args ...string) (string, error) {
 	return string(out), err
 }
 
+// optionalTables are cleaned when present; prod's older schema lacks them.
+var optionalTables = map[string]bool{"mqtt_logins": true, "mqtt_login_rules": true}
+
 // usable counts, per table, the rows that could still act on the outside world.
 func usable(ctx context.Context, t *testing.T, pool *pgxpool.Pool) map[string]int {
 	t.Helper()
@@ -120,7 +141,17 @@ func usable(ctx context.Context, t *testing.T, pool *pgxpool.Pool) map[string]in
 		"asset_notification_recipients": "is_active",
 		"notification_recipients":       "is_active OR email NOT LIKE '%.invalid' OR phone NOT LIKE '+999%'",
 		"users":                         "email NOT LIKE '%.invalid' OR phone NOT LIKE '+999%'",
+		"mqtt_logins":                   "true", "mqtt_login_rules": "true",
 	} {
+		if optionalTables[table] {
+			var exists bool
+			if err := pool.QueryRow(ctx, "SELECT to_regclass('trakrf."+table+"') IS NOT NULL").Scan(&exists); err != nil {
+				t.Fatal(err)
+			}
+			if !exists {
+				continue
+			}
+		}
 		var n int
 		if err := pool.QueryRow(ctx, "SELECT count(*) FROM trakrf."+table+" WHERE "+where).Scan(&n); err != nil {
 			t.Fatal(err)

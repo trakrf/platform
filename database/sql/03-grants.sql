@@ -68,3 +68,11 @@ SELECT format('GRANT SELECT ON trakrf.schema_migration_files TO %I', :'app_role'
 FROM pg_tables WHERE schemaname = 'trakrf' AND tablename = 'schema_migration_files'\gexec
 SELECT format('REVOKE INSERT, UPDATE, DELETE ON trakrf.schema_migration_files FROM %I', :'app_role')
 FROM pg_tables WHERE schemaname = 'trakrf' AND tablename = 'schema_migration_files'\gexec
+
+-- The broker's login export, for the same reason. It returns every org's
+-- broker logins, password hashes included, so only the broker role may run it.
+-- The migration that creates it revokes the app role's EXECUTE, and the blanket
+-- function grant at the top of this file would hand it straight back. Guarded on
+-- existence like the ledger: it exists only from migration 75.
+SELECT format('REVOKE EXECUTE ON FUNCTION trakrf.mqtt_broker_logins() FROM %I', :'app_role')
+WHERE to_regprocedure('trakrf.mqtt_broker_logins()') IS NOT NULL\gexec

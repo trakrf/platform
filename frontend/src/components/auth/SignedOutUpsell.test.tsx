@@ -63,6 +63,25 @@ describe('SignedOutUpsell', () => {
     ]);
   });
 
+  it('keeps the link query of the current route for after login', () => {
+    window.location.hash = '#assets?id=5';
+    render(<SignedOutUpsell route="assets" />);
+
+    fireEvent.click(screen.getByTestId('signed-out-login'));
+
+    expect(sessionStorage.getItem('redirectAfterLogin')).toBe('assets?id=5');
+    expect(window.location.hash).toBe('#login');
+  });
+
+  it('saves only the route when the hash belongs to another route', () => {
+    window.location.hash = '#reports?id=5';
+    render(<SignedOutUpsell route="assets" />);
+
+    fireEvent.click(screen.getByTestId('signed-out-login'));
+
+    expect(sessionStorage.getItem('redirectAfterLogin')).toBe('assets');
+  });
+
   it('fires one impression event per mount', () => {
     render(<SignedOutUpsell route="reports" />);
 

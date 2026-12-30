@@ -21,6 +21,9 @@ generic:
     body: "gb {{.AssetKey}}"
   sms:
     body: "gs {{.AssetKey}}"
+  in_app:
+    subject: "GI {{.AssetName}}"
+    body: "gib {{.AssetKey}}"
 `
 
 func TestRender_PerSource(t *testing.T) {
@@ -52,6 +55,38 @@ func TestRender_GenericFallback(t *testing.T) {
 	assert.Equal(t, "G Forklift 7", got.Subject)
 }
 
+func TestRender_InAppPerSource(t *testing.T) {
+	r, err := NewTemplateRenderer()
+	require.NoError(t, err)
+
+	got, err := r.Render(notificationevent.SourceAlarm, notificationdelivery.ChannelInApp, sampleData)
+	require.NoError(t, err)
+	assert.Equal(t, "Forklift 7 triggered an alarm", got.Subject)
+	assert.Equal(t, "At Dock 4 on 20 Oct 2026, 14:05 UTC.", got.Body)
+
+	got, err = r.Render(notificationevent.SourceLocationChange, notificationdelivery.ChannelInApp, sampleData)
+	require.NoError(t, err)
+	assert.Equal(t, "Forklift 7 moved to Dock 4", got.Subject)
+	assert.Equal(t, "From Dock 3, on 20 Oct 2026, 14:05 UTC.", got.Body)
+
+	first := sampleData
+	first.FromLocationName = ""
+	got, err = r.Render(notificationevent.SourceLocationChange, notificationdelivery.ChannelInApp, first)
+	require.NoError(t, err)
+	assert.Equal(t, "Forklift 7 is now at Dock 4", got.Subject)
+	assert.Equal(t, "On 20 Oct 2026, 14:05 UTC.", got.Body)
+}
+
+func TestRender_InAppGenericFallback(t *testing.T) {
+	r, err := parseTemplates([]byte(genericOnly))
+	require.NoError(t, err)
+
+	got, err := r.Render(notificationevent.SourceLocationChange, notificationdelivery.ChannelInApp, sampleData)
+	require.NoError(t, err)
+	assert.Equal(t, "GI Forklift 7", got.Subject)
+	assert.Equal(t, "gib ASSET-0007", got.Body)
+}
+
 func TestNewTemplateData(t *testing.T) {
 	asset := storage.AssetIdentity{ID: 1, ExternalKey: "K1", Name: "N1"}
 
@@ -81,6 +116,37 @@ generic:
   email:
     subject: "s"
     body: "b"
+  in_app:
+    subject: "s"
+    body: "b"
+`,
+		"missing generic.in_app": `
+generic:
+  email:
+    subject: "s"
+    body: "b"
+  sms:
+    body: "b"
+`,
+		"in_app without subject": `
+generic:
+  email:
+    subject: "s"
+    body: "b"
+  sms:
+    body: "b"
+  in_app:
+    body: "b"
+`,
+		"in_app without body": `
+generic:
+  email:
+    subject: "s"
+    body: "b"
+  sms:
+    body: "b"
+  in_app:
+    subject: "s"
 `,
 		"email without subject": `
 generic:
@@ -113,6 +179,9 @@ generic:
     subject: "s"
     body: "{{.Nope}}"
   sms:
+    body: "b"
+  in_app:
+    subject: "s"
     body: "b"
 `,
 	}

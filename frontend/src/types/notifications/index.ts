@@ -158,3 +158,33 @@ export interface ListNotificationAlertsResponse {
   data: NotificationAlert[];
   pagination: { total: number; page: number; per_page: number };
 }
+
+/*
+ * In-app inbox: one entry per notification sent to the signed-in member.
+ */
+
+/** One inbox entry. viewed_at is null until the member opens it. */
+export interface InboxItem {
+  id: number;
+  asset_id: number;
+  asset_name: string;
+  type: NotificationAlertType;
+  title: string;
+  body: string;
+  /** ISO 8601, UTC. */
+  sent_at: string;
+  viewed_at: string | null;
+}
+
+export interface ListInboxParams {
+  page?: number;
+  /** Server default 20, max 100. */
+  per_page?: number;
+}
+
+/** Newest first. unread_count covers the whole inbox, not just this page. */
+export interface ListInboxResponse {
+  data: InboxItem[];
+  pagination: { total: number; page: number; per_page: number };
+  unread_count: number;
+}

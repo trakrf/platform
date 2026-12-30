@@ -1,8 +1,8 @@
 -- Makes a restored copy of prod's database safe to run on stage: it turns off
 -- customers' alerts, webhooks and equipment, removes their API keys, sessions,
--- invitations and reset links, and makes their email addresses and phone
--- numbers undeliverable. It does not anonymize: names and password hashes stay,
--- and a user's original email can still be read from the changed one.
+-- invitations, reset links and broker logins, and makes their email addresses
+-- and phone numbers undeliverable. It does not anonymize: names and password
+-- hashes stay, and a user's original email can still be read from the changed one.
 --
 -- To sign in on stage, add .invalid to your email: you@example.com.invalid.
 -- The password is the one from prod. In the rare case that the new address is
@@ -12,7 +12,7 @@
 -- after this runs is not changed.
 --
 -- Run it with psql as the role that owns the tables (trakrf-migrate), after the
--- restore and before the backend starts:
+-- restore and before the backend or the broker's login sync can read it:
 --
 --     psql -X -d "$STAGE_URL" -v target=trakrf-db-stage -f make_safe.sql
 --
@@ -65,9 +65,9 @@ BEGIN
                         WHERE d.classid = 'pg_class'::regclass AND d.objid = c.oid AND d.deptype = 'e')
        AND NOT (n.nspname = 'trakrf' AND c.relname = ANY (ARRAY[
            -- needs cleanup
-           'api_keys', 'asset_notification_recipients', 'notification_recipients',
-           'org_invitations', 'output_devices', 'password_reset_tokens',
-           'refresh_tokens', 'river_job', 'users', 'webhooks',
+           'api_keys', 'asset_notification_recipients', 'mqtt_login_rules', 'mqtt_logins',
+           'notification_recipients', 'org_invitations', 'output_devices',
+           'password_reset_tokens', 'refresh_tokens', 'river_job', 'users', 'webhooks',
            -- safe
            'alarm_events', 'asset_scans', 'assets',
            'bulk_import_jobs', 'capabilities', 'email_callback_events', 'kit_members',
@@ -91,6 +91,16 @@ $$;
 -- it fail instead of being emptied too.
 TRUNCATE trakrf.api_keys, trakrf.refresh_tokens, trakrf.org_invitations,
          trakrf.password_reset_tokens, trakrf.webhooks, trakrf.river_job;
+
+-- The broker's logins exist only from migration 75, and a copy must not carry
+-- another environment's. No CASCADE here either.
+DO $$
+BEGIN
+    IF to_regclass('trakrf.mqtt_logins') IS NOT NULL THEN
+        TRUNCATE trakrf.mqtt_login_rules, trakrf.mqtt_logins;
+    END IF;
+END
+$$;
 
 UPDATE trakrf.asset_notification_recipients SET is_active = false;
 

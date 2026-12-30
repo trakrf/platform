@@ -8,11 +8,12 @@
  */
 /**
  * Send someone who is signed out to the login screen, and back to the screen
- * they were on once they have logged in.
+ * they were on once they have logged in. The hash keeps its query, so a link
+ * such as `#assets?id=5` survives login.
  */
 export function sendToLogin(): void {
-  const route = window.location.hash.slice(1).split('?')[0] || 'scan';
-  sessionStorage.setItem('redirectAfterLogin', route);
+  const target = window.location.hash.slice(1) || 'scan';
+  sessionStorage.setItem('redirectAfterLogin', target);
   window.location.hash = '#login';
 }
 
