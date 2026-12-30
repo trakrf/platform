@@ -186,6 +186,7 @@ describe('orgScopedCache', () => {
       expect(prefixes).toContain('locations');
       expect(prefixes).toContain('location');
       expect(prefixes).toContain('lookup');
+      expect(prefixes).toContain('notificationInbox');
     });
   });
 });

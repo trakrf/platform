@@ -82,7 +82,8 @@ const ORG_SCOPED_QUERY_PREFIXES = [
   'kit-find', 'kit-detail', 'kit-membership', // keyed without the org
   // Keyed with the org, but the key has none until the profile has loaded.
   'scanDevices', 'scanDevice', 'scanPoints', 'outputDevices', 'outputDevice',
-  'notificationRecipients', 'notificationAlerts', 'assetSubscriptions', 'reports',
+  'notificationRecipients', 'notificationAlerts', 'notificationInbox', 'assetSubscriptions',
+  'reports',
 ];
 
 /**
