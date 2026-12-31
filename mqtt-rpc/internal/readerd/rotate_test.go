@@ -24,12 +24,27 @@ const (
 )
 
 type fakeWriter struct {
-	mu     sync.Mutex
-	logins []credential.Login
-	err    error
+	mu       sync.Mutex
+	logins   []credential.Login
+	err      error
+	current  credential.Login
+	writeErr error // fails WriteCredential only, not a restore
+}
+
+func (f *fakeWriter) CurrentCredential() (credential.Login, error) { return f.current, nil }
+
+func (f *fakeWriter) RestoreCredential(l credential.Login) error {
+	return f.save(l)
 }
 
 func (f *fakeWriter) WriteCredential(l credential.Login) error {
+	if f.writeErr != nil {
+		return f.writeErr
+	}
+	return f.save(l)
+}
+
+func (f *fakeWriter) save(l credential.Login) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.err != nil {
@@ -82,7 +97,7 @@ type rotationRig struct {
 // delayed action run at once and recorded.
 func newRotationRig(t *testing.T) *rotationRig {
 	t.Helper()
-	r := &rotationRig{writer: &fakeWriter{}, tester: &fakeTester{}, store: credential.Store{Dir: t.TempDir()}, logs: &bytes.Buffer{}}
+	r := &rotationRig{writer: &fakeWriter{current: credential.Login{Username: "cs463-212", Password: oldPass}}, tester: &fakeTester{}, store: credential.Store{Dir: t.TempDir()}, logs: &bytes.Buffer{}}
 	key, err := credential.LoadOrCreate(r.store.Dir + "/key")
 	require.NoError(t, err)
 	r.key = key
@@ -153,6 +168,24 @@ func TestRotate_SuccessTestsSavesAndRestartsOntoTheNewLogin(t *testing.T) {
 
 	assert.Equal(t, 1, r.restarted())
 	assert.Equal(t, []time.Duration{DefaultPowerDelay}, r.delays, "the restart waits for the reply to go out")
+}
+
+// The write may have landed and could not be undone. Forgetting the old login
+// here would leave a reader on the new one with nothing to go back to.
+func TestRotate_ALoginInDoubtIsPutBackBeforeTheRestart(t *testing.T) {
+	r := newRotationRig(t)
+	r.writer.writeErr = fmt.Errorf("%w: timed out", ErrLoginInDoubt)
+
+	resp := r.rotate(t, r.request(t, "cs463-212-b", newPass))
+
+	require.NotNil(t, resp.Error)
+	assert.Equal(t, readerrpc.CodeCredentialRefused, resp.Error.Code)
+	p, err := r.store.Pending()
+	require.NoError(t, err)
+	assert.Nil(t, p, "the old login is back")
+	assert.Equal(t, []credential.Login{r.d.currentLogin()}, r.writer.written())
+	assert.Equal(t, 1, r.restarted(), "restarts once the old login is in place")
+	assert.True(t, r.d.goingDown() != "", "no update starts before the restart")
 }
 
 // notDurableStore saves the pending rotation, then reports that the directory

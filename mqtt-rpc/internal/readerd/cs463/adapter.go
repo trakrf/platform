@@ -539,6 +539,15 @@ func (a *Adapter) GetStatus(ctx context.Context) (readerrpc.Status, error) {
 
 // --- helpers --------------------------------------------------------------
 
+// WithSession runs f with the session held, for a caller that uses the reader's
+// session outside the adapter: the login rotation's save. It waits for the lock
+// (see lockSession), because it runs on a goroutine of its own.
+func (a *Adapter) WithSession(f func() error) error {
+	a.sessionMu.Lock()
+	defer a.sessionMu.Unlock()
+	return f()
+}
+
 func busyErr(holderIP string) error {
 	return &readerrpc.BusyError{HeldBy: holderIP}
 }

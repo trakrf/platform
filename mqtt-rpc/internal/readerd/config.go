@@ -61,9 +61,12 @@ var errNoEnabledEvent = errors.New("readerd: no enabled event in EventList")
 // BrokerConfig describes how the daemon connects to the MQTT broker for the RPC
 // control channel.
 type BrokerConfig struct {
-	URL         string
-	CACertPath  string
-	BaseTopic   string
+	URL        string
+	CACertPath string
+	BaseTopic  string
+	// ReadsTopic is the CloudServer entry's topic as the reader's app publishes
+	// to it; its /reads suffix is optional.
+	ReadsTopic  string
 	RPCClientID string
 }
 
@@ -166,6 +169,7 @@ func parseCloudServer(data []byte, serverID, certDir string) (BrokerConfig, erro
 			URL:         u.String(),
 			CACertPath:  caCertPath,
 			BaseTopic:   baseTopic,
+			ReadsTopic:  e.Topic,
 			RPCClientID: e.ClientID + "-rpc",
 		}, nil
 	}
