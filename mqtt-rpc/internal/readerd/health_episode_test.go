@@ -147,6 +147,32 @@ func TestMonitor_KilledAfterARefusedRebootWaitsAFullWindow(t *testing.T) {
 	}
 }
 
+// A reboot that is due and not spent starts a new window too: here an
+// operator's reboot holds the claim. A daemon that dies right after must not
+// find the old, full window and try the reboot again at its first probe.
+func TestMonitor_KilledAfterAnUnspentRebootWaitsAFullWindow(t *testing.T) {
+	p := DefaultHealthPolicy()
+	r := newEpisodeRig(t, p)
+
+	r.run(D, p.WedgeAfter+p.Interval) // the app restart
+	r.operatorDown = true
+	r.run(D, p.WedgeAfter) // the reboot is due, and the claim is refused
+	if r.count("restart") != 1 || r.count("going-down-refused:"+readerrpc.StatusReasonAutoRecovery) != 1 || r.count("reboot") != 0 {
+		t.Fatalf("setup: events %q, want one app restart and one refused claim", r.events)
+	}
+	r.operatorDown = false
+	r.restartDaemon()
+
+	r.run(D, p.WedgeAfter-p.Interval)
+	if r.count("reboot") != 0 {
+		t.Fatalf("events %q, want no reboot inside the new window", r.events)
+	}
+	r.run(D, p.Interval)
+	if r.count("restart") != 1 || r.count("reboot") != 1 {
+		t.Fatalf("events %q, want the reboot one window after the refused one", r.events)
+	}
+}
+
 // Unhealthy time from before a healthy probe is not part of the next window.
 func TestMonitor_HealthyProbeClearsTheSavedEpisode(t *testing.T) {
 	p := DefaultHealthPolicy()

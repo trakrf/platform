@@ -410,6 +410,7 @@ func (m *Monitor) unhealthy(ctx context.Context, now time.Time, h *readerrpc.Hea
 	}
 	// Each action starts a fresh window, so the next step waits a full WedgeAfter.
 	m.badSince = now
+	m.saveEpisode() // a reboot that is not spent saves nothing more
 	if m.step == "" {
 		m.restartApp(ctx, h)
 		return
