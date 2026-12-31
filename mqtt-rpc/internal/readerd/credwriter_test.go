@@ -127,6 +127,56 @@ func TestCloudServerWriter_FailuresLeaveTheOldLogin(t *testing.T) {
 	}
 }
 
+// An entry made through the reader's API has an empty region, and the Modify
+// form has no empty choice to send back: the first save fills in the form's
+// first region. That is the form's doing on the daemon's own entry, and the
+// only change besides the login that counts as none.
+func TestCloudServerWriter_OnlyAnEmptyRegionOnItsOwnEntryMayBeFilledIn(t *testing.T) {
+	// withRegion gives the entry of that type a region.
+	withRegion := func(config, entryType, region string) string {
+		return strings.Replace(config, `"type":"`+entryType+`"`, `"type":"`+entryType+`","region":"`+region+`"`, 1)
+	}
+	cases := []struct {
+		name          string
+		entryType     string // whose region the save changes
+		before, after string
+		wantErr       string // "" when the write counts
+	}{
+		{"empty to the form's first region", "MQTT", "", "af-south-1", ""},
+		{"one region to another", "MQTT", "us-east-1", "af-south-1", `CloudServer entry 1: "region" changed`},
+		{"an empty region on another entry", "HTTP", "", "af-south-1", `CloudServer entry 0: "region" changed`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newWriterRig(t)
+			if err := os.WriteFile(r.w.Source.File, []byte(withRegion(cloudServerJSON("old-user", "old-secret", "ca.pem"), tc.entryType, tc.before)), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			r.app = func(path, user, pass string) error {
+				return os.WriteFile(path, []byte(withRegion(cloudServerJSON(user, pass, "ca.pem"), tc.entryType, tc.after)), 0o600)
+			}
+
+			err := r.w.WriteCredential(credential.Login{Username: "new-user", Password: "new-secret"})
+
+			wantSets, wantUser := "new-user", "new-user"
+			if tc.wantErr != "" {
+				wantSets, wantUser = "new-user,old-user", "old-user"
+				if err == nil || !strings.HasSuffix(err.Error(), tc.wantErr) {
+					t.Fatalf("err = %v, want it to end with %q", err, tc.wantErr)
+				}
+			} else if err != nil {
+				t.Fatalf("WriteCredential: %v", err)
+			}
+			if got := strings.Join(r.sets, ","); got != wantSets {
+				t.Errorf("Set calls = %s, want %s", got, wantSets)
+			}
+			if got, err := r.w.CurrentCredential(); err != nil || got.Username != wantUser {
+				t.Errorf("the entry is on %q (%v), want %q", got.Username, err, wantUser)
+			}
+		})
+	}
+}
+
 // The reader saved the login but its reply was lost. The file is the proof:
 // the write counts, and nothing is written over it. A rollback depends on
 // this, because there the login it would "put back" is the one that failed.
