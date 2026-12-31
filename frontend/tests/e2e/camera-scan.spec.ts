@@ -106,6 +106,9 @@ test.describe('Camera scanning', () => {
       },
     });
     expect(created.ok(), `asset creation failed: ${created.status()} ${await created.text()}`).toBe(true);
+    // The Scan page loaded its assets before this one existed; the details
+    // popup reads that list, so reload to pick it up (see TEST_STRATEGY.md).
+    await page.reload();
 
     await openCameraMode(page);
 
