@@ -9,8 +9,9 @@ interface ScanMoreMenuProps {
   isProcessingCSV: boolean;
   onShareFormatSelect: (format: ExportFormat) => void;
   hasItems: boolean;
-  onToggleAudio: () => void;
-  isAudioEnabled: boolean;
+  /** Needed when includeAudio is on. */
+  onToggleAudio?: () => void;
+  isAudioEnabled?: boolean;
   /** Gets the menu's own button, for the settings panel to give focus back to. */
   onOpenSettings: (opener: HTMLElement | null) => void;
   onClearInventory: () => void;
@@ -19,6 +20,10 @@ interface ScanMoreMenuProps {
   onClearPulseEnd?: () => void;
   /** Phones keep Reconcile and Share in here; wider screens show them as toolbar buttons. */
   includeReconcileAndShare?: boolean;
+  /** The phone camera puts Mute in its own top bar instead. */
+  includeAudio?: boolean;
+  /** 'up' opens the list above the button, for a button near the bottom of the screen. */
+  menuPlacement?: 'down' | 'up';
 }
 
 function Item({ onClick, disabled, icon, children, danger = false }: {
@@ -59,6 +64,8 @@ export function ScanMoreMenu({
   showClearPulse = false,
   onClearPulseEnd,
   includeReconcileAndShare = true,
+  includeAudio = true,
+  menuPlacement = 'down',
 }: ScanMoreMenuProps) {
   const iconClass = 'w-4 h-4 flex-shrink-0 text-gray-500 dark:text-gray-400';
   const buttonRef = useRef<HTMLButtonElement>(null);
@@ -78,7 +85,11 @@ export function ScanMoreMenu({
         <MoreHorizontal className="w-5 h-5" />
       </Menu.Button>
 
-      <Menu.Items className="absolute right-0 mt-2 w-56 origin-top-right rounded-lg bg-white dark:bg-gray-800 shadow-lg ring-1 ring-black/5 dark:ring-white/10 focus:outline-none z-50 divide-y divide-gray-100 dark:divide-gray-700">
+      <Menu.Items className={`absolute right-0 w-56 rounded-lg ${
+        menuPlacement === 'up'
+          ? 'bottom-full mb-2 origin-bottom-right max-h-[40dvh] overflow-y-auto'
+          : 'mt-2 origin-top-right max-h-[calc(100dvh-8rem)] overflow-y-auto'
+      } bg-white dark:bg-gray-800 shadow-lg ring-1 ring-black/5 dark:ring-white/10 focus:outline-none z-50 divide-y divide-gray-100 dark:divide-gray-700`}>
         {includeReconcileAndShare && (
           <>
             <div className="p-1">
@@ -104,12 +115,14 @@ export function ScanMoreMenu({
           </>
         )}
         <div className="p-1">
-          <Item
-            onClick={onToggleAudio}
-            icon={isAudioEnabled ? <Volume2 className={iconClass} /> : <VolumeX className={iconClass} />}
-          >
-            {isAudioEnabled ? 'Mute sound' : 'Turn sound on'}
-          </Item>
+          {includeAudio && onToggleAudio && (
+            <Item
+              onClick={onToggleAudio}
+              icon={isAudioEnabled ? <Volume2 className={iconClass} /> : <VolumeX className={iconClass} />}
+            >
+              {isAudioEnabled ? 'Mute sound' : 'Turn sound on'}
+            </Item>
+          )}
           <Item onClick={() => onOpenSettings(buttonRef.current)} icon={<Settings className={iconClass} />}>
             Scan settings
           </Item>

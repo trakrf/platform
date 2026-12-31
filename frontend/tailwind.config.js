@@ -73,6 +73,7 @@ export default {
         wiggle: "wiggle 1.5s ease-in-out infinite",
         popup: "popup 0.25s ease-in-out",
         shimmer: "shimmer 3s ease-out infinite alternate",
+        slideIn: "slideIn 200ms ease-out",
       },
       keyframes: {
         opacity: {
@@ -104,6 +105,10 @@ export default {
           "0%": { transform: "scale(0.8)", opacity: 0.8 },
           "50%": { transform: "scale(1.1)", opacity: 1 },
           "100%": { transform: "scale(1)", opacity: 1 },
+        },
+        slideIn: {
+          "0%": { opacity: 0, transform: "translateY(-4px)" },
+          "100%": { opacity: 1, transform: "translateY(0)" },
         },
         shimmer: {
           "0%": { backgroundPosition: "0 50%" },

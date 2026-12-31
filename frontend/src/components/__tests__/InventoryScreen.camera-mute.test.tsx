@@ -22,10 +22,18 @@ const initialMode = useUIStore.getState().scanTabMode;
 
 beforeEach(() => {
   useUIStore.setState({ scanTabMode: 'camera' });
+  // From 768 px up: on a phone the camera fills the screen and has its own mute button.
+  vi.stubGlobal('matchMedia', (query: string) => ({
+    matches: true,
+    media: query,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  }));
 });
 
 afterEach(() => {
   cleanup();
+  vi.unstubAllGlobals();
   useUIStore.setState({ scanTabMode: initialMode });
 });
 

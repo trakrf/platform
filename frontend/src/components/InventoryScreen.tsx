@@ -15,6 +15,8 @@ import { useSortableInventory } from '@/hooks/useSortableInventory';
 import { usePagination } from '@/hooks/usePagination';
 import { BrowserSupportBanner } from '@/components/inventory/BrowserSupportBanner';
 import { CameraPanel } from '@/components/inventory/CameraPanel';
+import { CameraTakeover } from '@/components/inventory/camera/CameraTakeover';
+import { CameraScanSheet } from '@/components/inventory/camera/CameraScanSheet';
 import { ProcessingOverlay } from '@/components/loaders/ProcessingOverlay';
 import { ErrorBanner } from '@/components/banners/ErrorBanner';
 import { InventoryHeader } from '@/components/inventory/InventoryHeader';
@@ -26,7 +28,7 @@ import { useMediaQuery } from '@/hooks/useMediaQuery';
 import { InventoryTableContent } from '@/components/inventory/InventoryTableContent';
 import { InventorySettingsPanel } from '@/components/inventory/InventorySettingsPanel';
 import { LocationBar } from '@/components/inventory/LocationBar';
-import { latestBarcodeLocation } from '@/utils/barcodeLocation';
+import { useScanLocation } from '@/hooks/inventory/useScanLocation';
 import { usePersistedStatusFilters } from '@/hooks/inventory/usePersistedStatusFilters';
 import { useScanCounts } from '@/hooks/inventory/useScanCounts';
 
@@ -93,16 +95,14 @@ export default function InventoryScreen() {
     }
   }, [isAuthenticated, tags.length, refreshAssetEnrichment]);
 
-  // Manual location selection state. A location barcode scan (TRA-1031)
-  // also lands here — it behaves like a manual pick but displays as a scan,
-  // so track where the current pick came from.
-  const [manualLocationId, setManualLocationId] = useState<number | null>(null);
-  const [manualLocationSource, setManualLocationSource] = useState<'user' | 'barcode'>('user');
-
-  const handleLocationChange = useCallback((locationId: number | null) => {
-    setManualLocationId(locationId);
-    setManualLocationSource('user');
-  }, []);
+  const {
+    detectedLocation,
+    detectionMethod: displayDetectionMethod,
+    manualLocationId,
+    resolvedLocation,
+    onLocationChange: handleLocationChange,
+    resetLocation,
+  } = useScanLocation(tags, locations);
 
   const sortedTags = useSortableInventory(tags, sortColumn, sortDirection);
 
@@ -117,82 +117,6 @@ export default function InventoryScreen() {
     () => displayableTags.some(tag => tag.reconciled !== null && tag.reconciled !== undefined),
     [displayableTags]
   );
-
-  // Detect location from scanned location tags (strongest RSSI wins)
-  const detectedLocation = useMemo(() => {
-    const locationTags = tags.filter(t => t.type === 'location');
-    if (locationTags.length === 0) return null;
-
-    // Strongest RSSI wins
-    const strongest = locationTags.reduce((best, current) =>
-      (current.rssi ?? -120) > (best.rssi ?? -120) ? current : best
-    );
-
-    if (!strongest.locationId || !strongest.locationName) return null;
-
-    return {
-      id: strongest.locationId,
-      name: strongest.locationName,
-    };
-  }, [tags]);
-
-  // Detection method for display
-  const detectionMethod = useMemo(() => {
-    if (!detectedLocation) return null;
-    return 'tag' as const; // Always 'tag' for auto-detected
-  }, [detectedLocation]);
-
-  // TRA-819: most-recent-signal-wins. When the scanned-tag detection
-  // resolves to a NEW location id that differs from the manual override,
-  // drop the manual pick so the bar (and the save flow) follow the scan.
-  // The user can still re-pick manually after; until then the scan owns
-  // the selection.
-  const prevDetectedIdRef = useRef<number | null>(null);
-  useEffect(() => {
-    const newId = detectedLocation?.id ?? null;
-    const prevId = prevDetectedIdRef.current;
-    if (
-      newId !== null &&
-      newId !== prevId &&
-      manualLocationId !== null &&
-      newId !== manualLocationId
-    ) {
-      setManualLocationId(null);
-    }
-    prevDetectedIdRef.current = newId;
-  }, [detectedLocation, manualLocationId]);
-
-  // TRA-1031: a scanned location barcode has no RSSI to compete on — treat
-  // it as a deliberate pick and set the location selector directly. The ref
-  // gates on lastSeenTime so classification re-renders don't re-apply an old
-  // scan the user has since manually overridden.
-  const lastBarcodeLocationSeenRef = useRef(0);
-  useEffect(() => {
-    const pick = latestBarcodeLocation(tags);
-    if (pick && pick.lastSeenTime > lastBarcodeLocationSeenRef.current) {
-      lastBarcodeLocationSeenRef.current = pick.lastSeenTime;
-      setManualLocationId(pick.locationId);
-      setManualLocationSource('barcode');
-    }
-  }, [tags]);
-
-  // Resolved location = manual override OR detected
-  // Includes identifier for the natural-key save API (TRA-533)
-  const resolvedLocation = useMemo(() => {
-    const locationId = manualLocationId ?? detectedLocation?.id ?? null;
-    if (!locationId) return null;
-    const location = locations.find(l => l.id === locationId);
-    if (!location) return null;
-    return { id: location.id, name: location.name, external_key: location.external_key };
-  }, [manualLocationId, detectedLocation, locations]);
-
-  // Display detection method
-  const displayDetectionMethod = useMemo(() => {
-    if (manualLocationId) {
-      return manualLocationSource === 'barcode' ? ('barcode' as const) : ('manual' as const);
-    }
-    return detectionMethod;
-  }, [manualLocationId, manualLocationSource, detectionMethod]);
 
   // TRA-1036: search and tile filters split into two stages because the
   // stat tiles narrow with search but NOT with tile filters — clicking a
@@ -270,12 +194,8 @@ export default function InventoryScreen() {
   const handleClearInventory = useCallback(() => {
     clearTags();
     setError(null);
-    // Clear resets the location selection too: the manual/barcode pick and
-    // its scan gate, so a re-scan of the same location barcode re-applies.
-    setManualLocationId(null);
-    setManualLocationSource('user');
-    lastBarcodeLocationSeenRef.current = 0;
-  }, [clearTags, setError]);
+    resetLocation();
+  }, [clearTags, setError, resetLocation]);
 
   const handleToggleFilter = useCallback((filter: string) => {
     setStatusFilters(prev => {
@@ -347,6 +267,29 @@ export default function InventoryScreen() {
   const isSaveDisabled = !isAuthenticated || !resolvedLocation || saveableCount === 0 || isSaving;
   // Start and Save sit in the toolbar from 768 px up, in the bottom bar below.
   const isWide = useMediaQuery('(min-width: 768px)');
+  // On a phone, Camera mode fills the screen instead of sitting in the page.
+  const showTakeover = isCamera && !isWide;
+  const totalPages = Math.max(1, Math.ceil(filteredTags.length / pageSize));
+
+  // Leaving the full-screen camera removes the button that had focus; give it
+  // to the scan mode it went back to.
+  const rootRef = useRef<HTMLDivElement>(null);
+  const wasTakeover = useRef(showTakeover);
+  useEffect(() => {
+    if (wasTakeover.current && !showTakeover) {
+      rootRef.current?.querySelector<HTMLElement>('[aria-label="Scan mode"] [aria-pressed="true"]')?.focus();
+    }
+    wasTakeover.current = showTakeover;
+  }, [showTakeover]);
+
+  const openShare = (format: ExportFormat) => {
+    setSelectedExportFormat(format);
+    setIsShareModalOpen(true);
+  };
+  const openSettings = (opener: HTMLElement | null) => {
+    setSettingsOpener(opener);
+    setIsSettingsPanelOpen(true);
+  };
 
   const handleReconcileUpload = useCallback(() => {
     if (!isAuthenticated) {
@@ -357,7 +300,7 @@ export default function InventoryScreen() {
   }, [isAuthenticated, fileInputRef]);
 
   return (
-    <div className="h-full flex flex-col gap-2 p-2">
+    <div ref={rootRef} className="h-full flex flex-col gap-2 p-2">
       {!isCamera && (
         <ConfigurationSpinner readerState={readerState} mode={scanTabMode === 'barcode' ? 'Barcode' : 'RFID'} />
       )}
@@ -372,7 +315,50 @@ export default function InventoryScreen() {
         disabled={isProcessingCSV}
       />
 
-      <ProcessingOverlay isProcessing={isProcessingCSV} message="Processing CSV..." />
+      {/* Before the popups below, which have to open above it. */}
+      {showTakeover ? (
+        <CameraTakeover
+          muted={!audio.isEnabled}
+          onToggleMute={audio.toggleSound}
+          sheet={
+            <CameraScanSheet
+              filteredTags={filteredTags}
+              paginatedTags={paginatedTags}
+              hasReconciliation={hasReconciliation}
+              stats={stats}
+              statusFilters={statusFilters}
+              onClearFilters={handleClearFilters}
+              searchTerm={searchTerm}
+              onSearchChange={setSearchTerm}
+              currentPage={currentPage}
+              totalPages={totalPages}
+              onPrevious={goToPreviousPage}
+              onNext={goToNextPage}
+              error={error}
+              location={{
+                detectedLocation,
+                detectionMethod: displayDetectionMethod,
+                selectedLocationId: manualLocationId,
+                onLocationChange: handleLocationChange,
+                locations,
+                isAuthenticated,
+              }}
+              menu={{
+                onUploadCSV: handleReconcileUpload,
+                isProcessingCSV,
+                onShareFormatSelect: openShare,
+                hasItems: filteredTags.length > 0,
+                onOpenSettings: openSettings,
+                onClearInventory: handleClearInventory,
+                showClearPulse,
+                onClearPulseEnd: () => setShowClearPulse(false),
+              }}
+              save={{ onSave: handleSave, isSaveDisabled, isSaving, saveableCount, saveTitle }}
+            />
+          }
+        />
+      ) : (
+      <>
       <ErrorBanner error={error} />
 
       <InventoryHeader
@@ -383,16 +369,10 @@ export default function InventoryScreen() {
         onToggleAudio={audio.toggleSound}
         isAudioEnabled={audio.isEnabled}
         isProcessingCSV={isProcessingCSV}
-        onShareFormatSelect={(format) => {
-          setSelectedExportFormat(format);
-          setIsShareModalOpen(true);
-        }}
+        onShareFormatSelect={openShare}
         hasItems={filteredTags.length > 0}
         readerState={readerState}
-        onOpenSettings={(opener) => {
-          setSettingsOpener(opener);
-          setIsSettingsPanelOpen(true);
-        }}
+        onOpenSettings={openSettings}
         onSave={handleSave}
         isSaveDisabled={isSaveDisabled}
         isSaving={isSaving}
@@ -421,7 +401,7 @@ export default function InventoryScreen() {
           isAuthenticated={isAuthenticated}
         />
 
-        {isCamera && (
+        {isCamera && isWide && (
           <div className="px-4 md:px-6 pt-3">
             <CameraPanel muted={!audio.isEnabled} />
           </div>
@@ -464,7 +444,7 @@ export default function InventoryScreen() {
           showTriggerHint={!isCamera && readerState === ReaderState.CONNECTED}
           readerState={readerState}
           currentPage={currentPage}
-          totalPages={Math.max(1, Math.ceil(filteredTags.length / pageSize))}
+          totalPages={totalPages}
           onPrevious={goToPreviousPage}
           onNext={goToNextPage}
           onSave={handleSave}
@@ -474,6 +454,10 @@ export default function InventoryScreen() {
           saveTitle={saveTitle}
         />
       )}
+      </>
+      )}
+
+      <ProcessingOverlay isProcessing={isProcessingCSV} message="Processing CSV..." />
 
       <InventorySettingsPanel
         isOpen={isSettingsPanelOpen}

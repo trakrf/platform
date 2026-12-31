@@ -28,6 +28,8 @@ interface Notification {
 interface UIState {
   activeTab: TabId;
   scanTabMode: ScanTabMode;
+  /** Where leaving Camera mode goes back to. */
+  scanTabModeBeforeCamera: Exclude<ScanTabMode, 'camera'>;
   // Where Locate's "back to results" button returns to (TRA-1033 kit
   // handoff). Armed by a `return=` hash param, session-local.
   locateReturnTab: TabType | null;
@@ -41,6 +43,8 @@ interface UIState {
 interface UIActions {
   setActiveTab: (tab: TabId) => void;
   setScanTabMode: (mode: ScanTabMode) => void;
+  /** Back to the mode used before Camera (RFID if Camera was the first). */
+  leaveCameraMode: () => void;
   setLocateReturnTab: (tab: TabType | null) => void;
   setSidebarOpen: (open: boolean) => void;
   setSettingsOpen: (open: boolean) => void;
@@ -53,6 +57,7 @@ interface UIActions {
 export const useUIStore = create<UIState & UIActions>((set) => ({
   activeTab: 'scan',
   scanTabMode: 'rfid',
+  scanTabModeBeforeCamera: 'rfid',
   locateReturnTab: null,
   sidebarOpen: false,
   settingsOpen: false,
@@ -61,7 +66,12 @@ export const useUIStore = create<UIState & UIActions>((set) => ({
   showSettingsDialog: false,
 
   setActiveTab: (tab) => set({ activeTab: tab }),
-  setScanTabMode: (mode) => set({ scanTabMode: mode }),
+  setScanTabMode: (mode) => set((state) =>
+    mode === 'camera' && state.scanTabMode !== 'camera'
+      ? { scanTabMode: mode, scanTabModeBeforeCamera: state.scanTabMode }
+      : { scanTabMode: mode }
+  ),
+  leaveCameraMode: () => set((state) => ({ scanTabMode: state.scanTabModeBeforeCamera })),
   setLocateReturnTab: (tab) => set({ locateReturnTab: tab }),
   setSidebarOpen: (open) => set({ sidebarOpen: open }),
   setSettingsOpen: (open) => set({ settingsOpen: open }),
