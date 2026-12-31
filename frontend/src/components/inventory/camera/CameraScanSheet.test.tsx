@@ -59,7 +59,7 @@ afterEach(cleanup);
 describe('CameraScanSheet', () => {
   it('counts the reads', () => {
     const tags = [tag(1), tag(2), tag(3)];
-    show(props({ tags, filteredTags: tags, paginatedTags: tags, stats: stats({ totalScanned: 3 }) }));
+    show(props({ filteredTags: tags, paginatedTags: tags, stats: stats({ totalScanned: 3 }) }));
     expect(screen.getByText('3 scanned')).toBeInTheDocument();
   });
 
@@ -124,7 +124,7 @@ describe('CameraScanSheet', () => {
 
   it('a long list shows one page with a pager', () => {
     const many = Array.from({ length: 120 }, (_, i) => tag(i));
-    show(props({ tags: many, filteredTags: many, paginatedTags: many.slice(0, 25), totalPages: 5 }));
+    show(props({ filteredTags: many, paginatedTags: many.slice(0, 25), totalPages: 5 }));
     expect(screen.getAllByTestId(/^tag-/)).toHaveLength(25);
     expect(screen.getByText('1/5')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Next page' })).toBeInTheDocument();
