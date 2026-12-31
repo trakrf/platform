@@ -38,28 +38,33 @@ async function scrollRoom(page: Page) {
 test.describe('App shell layout', () => {
   // 375 is a phone, 1024 has no sidebar, 1280 and 1470 are laptops with one.
   for (const width of [375, 1024, 1280, 1470]) {
-    test(`a wide Scan page scrolls under the header at ${width}px`, async ({ page }) => {
+    test(`the Scan page fits, and a wider page scrolls under the header, at ${width}px`, async ({ page }) => {
       await page.setViewportSize({ width, height: 800 });
       await page.goto('/#scan');
       await seedTags(page, tags);
       const area = page.getByTestId('content-scroll');
       const header = page.locator('header');
-      // The Scan screen loads lazily: wait until the list is in and too big both ways.
-      await expect
-        .poll(async () => {
-          const r = await scrollRoom(page);
-          return Math.min(r.areaX, r.areaY);
-        })
-        .toBeGreaterThan(0);
+      // The Scan screen loads lazily: wait until the list and its one bottom bar
+      // (the pager, or the phone scan bar) are in, and the list is taller than the window.
+      const bottomBar = area.locator('.sticky.bottom-0:visible');
+      await expect(area.getByText(tags[0].displayEpc).filter({ visible: true }).first()).toBeVisible();
+      await expect(bottomBar).toHaveCount(1);
+      await expect.poll(async () => (await scrollRoom(page)).areaY).toBeGreaterThan(0);
+      // The Scan page itself fits the width at every size.
+      expect((await scrollRoom(page)).areaX).toBe(0);
+
+      // A page wider than the window still scrolls inside the content area:
+      // widen the Scan page on purpose to check that.
+      await page.addStyleTag({ content: '[data-testid="content-scroll"] > div > * { min-width: 2000px; }' });
+      await expect.poll(async () => (await scrollRoom(page)).areaX).toBeGreaterThan(0);
 
       // The content area scrolls both ways; the window does not scroll at all.
       const room = await scrollRoom(page);
       expect(room.areaX).toBeGreaterThan(0);
       expect({ x: room.windowX, y: room.windowY }).toEqual({ x: 0, y: 0 });
 
-      // The pagination bar is still pinned to the bottom of the window.
-      const pagination = area.locator('.sticky.bottom-0').first();
-      const pinned = await pagination.boundingBox();
+      // The bottom bar is still pinned to the bottom of the window.
+      const pinned = await bottomBar.boundingBox();
       expect(Math.round(pinned!.y + pinned!.height)).toBeLessThanOrEqual(800);
       expect(pinned!.y + pinned!.height).toBeGreaterThan(760);
 
