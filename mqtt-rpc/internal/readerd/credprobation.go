@@ -212,9 +212,8 @@ func (d *Daemon) credentialTimedOut() {
 // If the old login cannot be saved, it tries again from this process, one
 // switch timeout later, for as long as it takes. It does not restart to try
 // again: the write fails while the reader's app is down, and a restart then
-// would start the health monitor's wedge timer from zero each time, or leave
-// the app stopped halfway through the monitor's restart of it. The old login
-// stays kept aside meanwhile, which also refuses another rotation.
+// could leave the app stopped halfway through the monitor's restart of it. The
+// old login stays kept aside meanwhile, which also refuses another rotation.
 func (d *Daemon) rollBack(p *credential.Pending, missing string) {
 	to := p.To
 	log := d.log.With().Str("from", p.From.Username).Str("to", to).Logger()

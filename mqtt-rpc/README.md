@@ -461,7 +461,7 @@ After a reboot the daemon is back on the broker in about half a minute (see
 `daemon_starts` counts the daemon's starts since the reader booted, this one
 included (`/run/mqtt-rpcd/starts.json`). Each new process publishes it when it
 connects, so a number that keeps growing is a daemon in a restart loop. An
-update or an operator's restart adds one.
+update, a broker login rotation or an operator's restart adds one.
 
 `cloudserver_fault` lists what is wrong with the golden CloudServer the
 reader's own app publishes through. A trust bundle CSL cannot use, or a broker
