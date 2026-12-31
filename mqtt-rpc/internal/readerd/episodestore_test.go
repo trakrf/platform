@@ -137,6 +137,25 @@ func TestEpisodeStore_UnknownStepIsDropped(t *testing.T) {
 	wantDropped(t, s)
 }
 
+// Times that no save of this boot can have written.
+func TestEpisodeStore_ImpossibleTimesAreDropped(t *testing.T) {
+	for name, file := range map[string]string{
+		"a window that starts before the boot":      `{"boot_id":"boot-1","bad_since":-5,"seen":3590,"step":""}`,
+		"a window that starts after its last probe": `{"boot_id":"boot-1","bad_since":3595,"seen":3590,"step":""}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, _ := newEpisodeStore(t)
+			if err := s.Save(time.Minute, ""); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(s.Path, []byte(file), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			wantDropped(t, s)
+		})
+	}
+}
+
 // A save that fails must not leave an older file to be read as current.
 func TestEpisodeStore_FailedSaveRemovesTheFile(t *testing.T) {
 	s, boot := newEpisodeStore(t)
