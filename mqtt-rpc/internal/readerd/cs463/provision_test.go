@@ -24,6 +24,8 @@ type fakeReco struct {
 
 	// session lifecycle / re-arm tracking (for Adapter.Reconcile tests)
 	holderIP  string
+	holderOwn bool // the held session is one the daemon lost
+	forced    bool
 	enableSeq []bool // EnableEvent enable flags in call order
 
 	// injected list failures and a call counter (for the failure-isolation tests)
@@ -101,11 +103,11 @@ func (f *fakeReco) totalWrites() int {
 	return n
 }
 
-func (f *fakeReco) Login(ctx context.Context) (string, string, error) {
+func (f *fakeReco) Login(ctx context.Context) (string, Holder, error) {
 	if f.holderIP != "" {
-		return "", f.holderIP, nil
+		return "", Holder{IP: f.holderIP, Own: f.holderOwn}, nil
 	}
-	return "sess1", "", nil
+	return "sess1", Holder{}, nil
 }
 func (f *fakeReco) Logout(ctx context.Context, s string) error { return nil }
 func (f *fakeReco) EnableEvent(ctx context.Context, s, eventID string, enable bool) error {
@@ -114,7 +116,10 @@ func (f *fakeReco) EnableEvent(ctx context.Context, s, eventID string, enable bo
 }
 
 // --- readerOps methods (so *fakeReco can also be the Adapter's a.ops for ensureProfile) ---
-func (f *fakeReco) ForceLogout(ctx context.Context) error { return nil }
+func (f *fakeReco) ForceLogout(ctx context.Context) error {
+	f.forced, f.holderIP = true, ""
+	return nil
+}
 func (f *fakeReco) GetActiveProfile(ctx context.Context, s string) (Profile, error) {
 	f.active.ID = NameProfile
 	return f.active, nil
