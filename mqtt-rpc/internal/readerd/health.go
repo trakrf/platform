@@ -168,19 +168,7 @@ func NewMonitor(p HealthPolicy, deps MonitorDeps) *Monitor {
 	if n, err := deps.Store.Count(); err == nil {
 		m.h.AutoReboots = n
 	}
-	if deps.Episode != nil {
-		// Go on with the episode an earlier process of this boot left open.
-		// Nothing is done on it here: only an unhealthy probe acts.
-		badFor, step, ok, err := deps.Episode.Load()
-		if err != nil {
-			m.log.Warn().Err(err).Msg("starting a new unhealthy window")
-		}
-		if ok {
-			m.badSince, m.step = deps.Now().Add(-badFor), step
-			m.h.Wedged, m.h.Recovery = step != "", step
-			m.log.Info().Dur("unhealthy_for", badFor).Str("step", step).Msg("continuing the unhealthy window from before the daemon restart")
-		}
-	}
+	m.loadEpisode()
 	return m
 }
 
@@ -261,12 +249,7 @@ func (m *Monitor) healthy(ctx context.Context, now time.Time, h *readerrpc.Healt
 			m.log.Info().Str("after", m.step).Msg("reader api recovered")
 		}
 		m.goodSince = now
-		// Before the reconcile, which can exit the daemon.
-		if m.deps.Episode != nil {
-			if err := m.deps.Episode.Clear(); err != nil {
-				m.log.Error().Err(err).Msg("the unhealthy window is over, but its file stays")
-			}
-		}
+		m.clearEpisode() // before the reconcile, which can exit the daemon
 	}
 	m.badSince, m.failures, m.step = time.Time{}, 0, ""
 	h.Wedged, h.Recovery, h.AutoRebootsExhausted = false, "", false
@@ -432,17 +415,6 @@ func (m *Monitor) unhealthy(ctx context.Context, now time.Time, h *readerrpc.Hea
 		return
 	}
 	m.reboot(now, h)
-}
-
-// saveEpisode records the window and the step for the next daemon process. A
-// save that fails costs only that: recovery in this process goes on.
-func (m *Monitor) saveEpisode() {
-	if m.deps.Episode == nil {
-		return
-	}
-	if err := m.deps.Episode.Save(m.deps.Now().Sub(m.badSince), m.step); err != nil {
-		m.log.Error().Err(err).Msg("a daemon restart will start a new unhealthy window")
-	}
 }
 
 func (m *Monitor) restartApp(ctx context.Context, h *readerrpc.Health) {
