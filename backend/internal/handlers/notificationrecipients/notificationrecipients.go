@@ -1,5 +1,6 @@
 // Package notificationrecipients serves org-scoped notification contacts, the
-// asset subscriptions that link them, and the history of alerts sent to them.
+// asset subscriptions that link them, the history of alerts sent to them, and
+// each member's own in-app alerts.
 // Session-authenticated management endpoints, not part of the public API.
 package notificationrecipients
 
@@ -7,12 +8,15 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-playground/validator/v10"
 	"github.com/trakrf/platform/backend/internal/middleware"
+	"github.com/trakrf/platform/backend/internal/models"
 	modelerrors "github.com/trakrf/platform/backend/internal/models/errors"
 	"github.com/trakrf/platform/backend/internal/models/notificationrecipient"
+	"github.com/trakrf/platform/backend/internal/notification/inbox"
 	"github.com/trakrf/platform/backend/internal/notification/phone"
 	"github.com/trakrf/platform/backend/internal/storage"
 	"github.com/trakrf/platform/backend/internal/util/httputil"
@@ -28,6 +32,10 @@ var validate = func() *validator.Validate {
 type Handler struct {
 	storage     *storage.Storage
 	phoneRegion string
+	inbox       *inbox.Broker // nil: no inbox stream route
+	members     orgMembers
+	// writeTimeout bounds each inbox stream write; a test shortens it.
+	writeTimeout time.Duration
 }
 
 // NewHandler takes the region assumed for phone numbers entered without a
@@ -72,17 +80,33 @@ type dataResponse[T any] struct {
 // Subscriptions have no DELETE: they are switched off with PATCH is_active
 // false, so the record of who was subscribed is kept.
 func (h *Handler) RegisterRoutes(r chi.Router, paidGate func(http.Handler) http.Handler) {
+	// A recipient keeps getting alerts after the token that added it expires, and
+	// a deleted one stops, so neither an old session nor a removed member may do
+	// either.
+	fresh := middleware.RequireFreshSession(h.storage)
+	member := middleware.RequireCurrentOrgRole(h.storage, models.RoleViewer)
 	r.Get("/api/v1/notification-recipients", h.ListRecipients)
-	r.With(paidGate).Post("/api/v1/notification-recipients", h.CreateRecipient)
+	r.With(fresh, member, paidGate).Post("/api/v1/notification-recipients", h.CreateRecipient)
 	r.Get("/api/v1/notification-recipients/{recipient_id}", h.GetRecipient)
-	r.With(paidGate).Patch("/api/v1/notification-recipients/{recipient_id}", h.UpdateRecipient)
-	r.With(paidGate).Delete("/api/v1/notification-recipients/{recipient_id}", h.DeleteRecipient)
+	r.With(fresh, member, paidGate).Patch("/api/v1/notification-recipients/{recipient_id}", h.UpdateRecipient)
+	r.With(fresh, member, paidGate).Delete("/api/v1/notification-recipients/{recipient_id}", h.DeleteRecipient)
 
 	r.Get("/api/v1/assets/{asset_id}/notification-subscriptions", h.ListSubscriptions)
-	r.With(paidGate).Post("/api/v1/assets/{asset_id}/notification-subscriptions", h.CreateSubscription)
-	r.With(paidGate).Patch("/api/v1/assets/{asset_id}/notification-subscriptions/{subscription_id}", h.UpdateSubscription)
+	r.With(fresh, member, paidGate).Post("/api/v1/assets/{asset_id}/notification-subscriptions", h.CreateSubscription)
+	r.With(fresh, member, paidGate).Patch("/api/v1/assets/{asset_id}/notification-subscriptions/{subscription_id}", h.UpdateSubscription)
+
+	// The member's own in-app alerts. Read state is not a paid mutation and
+	// outlasts no token, so neither paidGate nor a fresh session applies.
+	r.With(member).Get("/api/v1/notification-inbox", h.ListInbox)
+	r.With(member).Post("/api/v1/notification-inbox/view-all", h.ViewAllInbox)
+	r.With(member).Post("/api/v1/notification-inbox/{id}/view", h.ViewInboxItem)
 
 	r.Get("/api/v1/notification-alerts", h.ListAlerts)
+
+	// A read, like the other streams: open to every member, not paid-gated.
+	if h.inbox != nil {
+		r.Get("/api/v1/notification-inbox/stream", h.InboxStream)
+	}
 }
 
 func (h *Handler) ListRecipients(w http.ResponseWriter, r *http.Request) {

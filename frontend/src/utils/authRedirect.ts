@@ -6,6 +6,17 @@
  * 2. sessionStorage (from the signed-out card's Log in CTA)
  * 3. Default to scan
  */
+/**
+ * Send someone who is signed out to the login screen, and back to the screen
+ * they were on once they have logged in. The hash keeps its query, so a link
+ * such as `#assets?id=5` survives login.
+ */
+export function sendToLogin(): void {
+  const target = window.location.hash.slice(1) || 'scan';
+  sessionStorage.setItem('redirectAfterLogin', target);
+  window.location.hash = '#login';
+}
+
 export function handleAuthRedirect(): void {
   // Priority 1: Check URL params (from AcceptInviteScreen flow)
   const hash = window.location.hash.slice(1); // Remove leading #

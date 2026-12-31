@@ -1,7 +1,11 @@
 package readerd
 
 import (
+	"cmp"
 	"context"
+	"errors"
+	"maps"
+	"reflect"
 	"sync"
 	"time"
 
@@ -40,6 +44,10 @@ func DefaultHealthPolicy() HealthPolicy {
 		AutoRecover:    true,
 	}
 }
+
+// faultMemory is how long an antenna has to stay clean before a new fault counts
+// as its first.
+const faultMemory = 10 * time.Minute
 
 const (
 	probeTimeout      = 10 * time.Second
@@ -86,8 +94,17 @@ type MonitorDeps struct {
 	// every tick so an operator's fix, or a firmware update reverting one,
 	// shows without a daemon restart. nil checks nothing.
 	CloudServer func() string
-	Log         *zerolog.Logger
-	Now         func() time.Time
+	// Antennas returns the antennas the reader has shut off and the ones running
+	// lowered. It is called every tick /API is healthy and the config is not
+	// pending. RecoverAntennas tries the faulted ones again, given how many checks,
+	// this one included, tried each of them (see faultMemory). nil turns either off.
+	Antennas func(ctx context.Context) ([]readerrpc.AntennaFault, []readerrpc.PowerReduction, error)
+	// FaultRecovery turns on the setting that keeps the good antennas reading
+	// beside a faulted one. It runs after each reconcile, until it succeeds.
+	FaultRecovery   func(ctx context.Context) error
+	RecoverAntennas func(ctx context.Context, polls map[int]int) ([]readerrpc.PowerReduction, error)
+	Log             *zerolog.Logger
+	Now             func() time.Time
 }
 
 // Monitor probes the reader API and drives the golden-config reconcile and the
@@ -116,6 +133,14 @@ type Monitor struct {
 	lastReconcile time.Time
 	needHeartbeat bool
 	lastHeartbeat time.Time
+	needRecovery  bool
+	lastRecovery  time.Time
+	recoveryErr   string      // why the last FaultRecovery failed
+	antennaErrs   int         // consecutive antenna checks that failed
+	faultPolls    map[int]int // checks that tried each faulted antenna
+	lastFault     map[int]time.Time
+	recoverFailed time.Time // when RecoverAntennas last failed; zero after it worked
+	recoverErr    string    // why it did
 }
 
 // NewMonitor builds a monitor. It reads the persisted reboot count once so the
@@ -133,6 +158,8 @@ func NewMonitor(p HealthPolicy, deps MonitorDeps) *Monitor {
 		deps:          deps,
 		log:           log.With().Str("component", "health").Logger(),
 		needReconcile: deps.Reconcile != nil,
+		faultPolls:    map[int]int{},
+		lastFault:     map[int]time.Time{},
 	}
 	m.h = readerrpc.Health{API: readerrpc.APIUnknown, GoldenConfig: readerrpc.GoldenOff}
 	if deps.Reconcile != nil {
@@ -204,6 +231,7 @@ func (m *Monitor) Tick(ctx context.Context) {
 	case readerrpc.APIHealthy:
 		m.healthy(ctx, now, &h)
 		m.heartbeat(ctx, now)
+		m.checkAntennas(ctx, &h)
 	default:
 		m.unhealthy(ctx, now, &h)
 	}
@@ -268,6 +296,7 @@ func (m *Monitor) healthy(ctx context.Context, now time.Time, h *readerrpc.Healt
 	}
 	m.needReconcile = false
 	m.needHeartbeat, m.lastHeartbeat = m.deps.Heartbeat != nil, time.Time{}
+	m.needRecovery, m.lastRecovery = m.deps.FaultRecovery != nil, time.Time{}
 	h.GoldenConfig = readerrpc.GoldenApplied
 	m.log.Info().Msg("golden-config reconcile complete")
 }
@@ -290,6 +319,89 @@ func (m *Monitor) heartbeat(ctx context.Context, now time.Time) {
 		return
 	}
 	m.needHeartbeat = false
+}
+
+// checkAntennas refreshes the antenna faults and tries to recover them.
+func (m *Monitor) checkAntennas(ctx context.Context, h *readerrpc.Health) {
+	if m.deps.Antennas == nil {
+		return
+	}
+	actx, cancel := context.WithTimeout(ctx, reconcileTimeout)
+	defer cancel()
+	faults, reduced, err := m.deps.Antennas(actx)
+	if err != nil {
+		// Someone else may hold the session for a moment; the last answer stands.
+		if m.antennaErrs++; m.antennaErrs == 2 {
+			m.log.Error().Err(err).Msg("cannot check the antennas for faults")
+			h.AntennaCheckError = err.Error()
+		}
+		return
+	}
+	if len(faults) == 0 {
+		m.recoverErr = ""
+	}
+	m.antennaErrs, h.AntennaCheckError = 0, cmp.Or(m.recoveryErr, m.recoverErr)
+	if !reflect.DeepEqual(faults, h.AntennaFaults) {
+		m.log.Warn().Interface("was", h.AntennaFaults).Interface("now", faults).Msg("antenna faults changed")
+	}
+	h.AntennaFaults, h.PowerReduced = faults, reduced
+	// Only a try that happened counts: the second one lowers the power for good.
+	now := m.deps.Now()
+	for antenna, last := range m.lastFault {
+		if now.Sub(last) >= faultMemory {
+			delete(m.lastFault, antenna)
+			delete(m.faultPolls, antenna)
+		}
+	}
+	polls := maps.Clone(m.faultPolls)
+	for _, f := range faults {
+		m.lastFault[f.Antenna] = now
+		polls[f.Antenna]++
+	}
+	if h.GoldenConfig == readerrpc.GoldenPending {
+		return // the reconcile comes first, and starts the event itself
+	}
+	if m.faultRecovery(actx) {
+		h.AntennaCheckError = m.recoveryErr
+		return // it wrote the profile, which also tried the faulted antennas again
+	}
+	if len(faults) == 0 || !m.policy.AutoRecover || m.deps.RecoverAntennas == nil {
+		return
+	}
+	if !m.recoverFailed.IsZero() && now.Sub(m.recoverFailed) < m.policy.ReconcileRetry {
+		return
+	}
+	reduced, err = m.deps.RecoverAntennas(actx, polls)
+	if err != nil {
+		m.log.Error().Err(err).Msg("could not recover the faulted antenna; will retry")
+		// A failed write paused the good antennas, so it waits. A busy reader was not touched.
+		var busy *readerrpc.BusyError
+		if !errors.As(err, &busy) {
+			m.recoverFailed, m.recoverErr = now, err.Error()
+			h.AntennaCheckError = m.recoverErr
+		}
+		return
+	}
+	m.faultPolls, m.recoverFailed, m.recoverErr = polls, time.Time{}, ""
+	h.AntennaCheckError = m.recoveryErr
+	h.PowerReduced = reduced
+}
+
+// faultRecovery runs the FaultRecovery step when it is due, and reports whether
+// it did. Each try pauses reads, so a failed one waits for the retry interval.
+func (m *Monitor) faultRecovery(ctx context.Context) bool {
+	now := m.deps.Now()
+	if !m.needRecovery || (!m.lastRecovery.IsZero() && now.Sub(m.lastRecovery) < m.policy.ReconcileRetry) {
+		return false
+	}
+	m.lastRecovery = now
+	if err := m.deps.FaultRecovery(ctx); err != nil {
+		m.recoveryErr = err.Error()
+		m.log.Error().Err(err).Dur("retry_in", m.policy.ReconcileRetry).Msg("antenna fault recovery not turned on; will retry")
+		return true
+	}
+	m.needRecovery, m.recoveryErr = false, ""
+	return true
 }
 
 func (m *Monitor) unhealthy(ctx context.Context, now time.Time, h *readerrpc.Health) {
@@ -401,7 +513,7 @@ func (m *Monitor) set(h readerrpc.Health) {
 	m.mu.Lock()
 	m.h = h
 	m.mu.Unlock()
-	if m.published != nil && *m.published == h {
+	if m.published != nil && reflect.DeepEqual(*m.published, h) {
 		return
 	}
 	m.published = &h

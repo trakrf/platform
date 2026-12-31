@@ -17,6 +17,7 @@ import (
 	"net/http/httptest"
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -239,7 +240,7 @@ func TestUsersMe_ExposesCapabilities(t *testing.T) {
 	require.NoError(t, err)
 
 	me := func() (raw []byte, caps []string) {
-		tok, gerr := jwt.Generate(userID, "caps-me@example.com", &orgID)
+		tok, gerr := jwt.Generate(userID, "caps-me@example.com", &orgID, time.Time{})
 		require.NoError(t, gerr)
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/users/me", nil)
 		req.Header.Set("Authorization", "Bearer "+tok)

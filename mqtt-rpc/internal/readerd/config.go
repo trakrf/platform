@@ -34,20 +34,23 @@ const (
 
 // readerModel holds what differs between the CSL fixed readers the daemon runs
 // on. Both run the same vendor software, which keeps one EventList per model on
-// disk and reads only its own.
+// disk, and one file of profiles, and reads only its own.
 type readerModel struct {
 	eventListFile string
+	profileFile   string
 	// defaultAntenna is the port the first profile arms. A CS203X has ports 3
 	// (external) and 4 (internal) and no port 1.
 	defaultAntenna int
+	// firstAntenna is the lowest port the reader has.
+	firstAntenna int
 }
 
 // defaultModel keeps a reader installed before READERD_MODEL existed a CS463.
 const defaultModel = "cs463"
 
 var readerModels = map[string]readerModel{
-	"cs463":  {eventListFile: "/opt/EmbeddedGlassFish/config/EventListCS463", defaultAntenna: 1},
-	"cs203x": {eventListFile: "/opt/EmbeddedGlassFish/config/EventListCS203X", defaultAntenna: 4},
+	"cs463":  {eventListFile: "/opt/EmbeddedGlassFish/config/EventListCS463", profileFile: "/opt/EmbeddedGlassFish/config/OperationProfileCS463", defaultAntenna: 1, firstAntenna: 1},
+	"cs203x": {eventListFile: "/opt/EmbeddedGlassFish/config/EventListCS203X", profileFile: "/opt/EmbeddedGlassFish/config/OperationProfileCS203X", defaultAntenna: 4, firstAntenna: 3},
 }
 
 // errNoEnabledEvent is returned by parseEnabledEvent when the EventList parses but
@@ -58,9 +61,12 @@ var errNoEnabledEvent = errors.New("readerd: no enabled event in EventList")
 // BrokerConfig describes how the daemon connects to the MQTT broker for the RPC
 // control channel.
 type BrokerConfig struct {
-	URL         string
-	CACertPath  string
-	BaseTopic   string
+	URL        string
+	CACertPath string
+	BaseTopic  string
+	// ReadsTopic is the CloudServer entry's topic as the reader's app publishes
+	// to it; its /reads suffix is optional.
+	ReadsTopic  string
 	RPCClientID string
 }
 
@@ -71,6 +77,10 @@ type Config struct {
 	AntennaCount int
 	// DefaultAntenna is the port a newly created profile arms, from READERD_MODEL.
 	DefaultAntenna int
+	// FirstAntenna is the lowest port the reader has, from READERD_MODEL.
+	FirstAntenna int
+	// ProfileFile is the vendor's file of saved profiles, from READERD_MODEL.
+	ProfileFile string
 	// Reconcile, when true (default), runs the golden-config reconcile whenever
 	// /API is healthy and the config is not yet applied (see Monitor).
 	Reconcile bool
@@ -162,6 +172,7 @@ func parseCloudServer(data []byte, serverID, certDir string) (BrokerConfig, erro
 			URL:         u.String(),
 			CACertPath:  caCertPath,
 			BaseTopic:   baseTopic,
+			ReadsTopic:  e.Topic,
 			RPCClientID: e.ClientID + "-rpc",
 		}, nil
 	}
@@ -198,6 +209,8 @@ func LoadConfig() (Config, error) {
 		return Config{}, fmt.Errorf("readerd: unknown READERD_MODEL %q (want cs463 or cs203x)", modelName)
 	}
 	cfg.DefaultAntenna = model.defaultAntenna
+	cfg.FirstAntenna = model.firstAntenna
+	cfg.ProfileFile = model.profileFile
 
 	// Broker: explicit env wins; else auto-discover from the reader's CloudServer.
 	if directURL := os.Getenv("READERD_BROKER_URL"); directURL != "" {
@@ -306,6 +319,9 @@ func LoadConfig() (Config, error) {
 			return Config{}, fmt.Errorf("readerd: invalid READERD_ANTENNA_COUNT %q: %w", v, err)
 		}
 		cfg.AntennaCount = n
+	}
+	if cfg.AntennaCount < cfg.FirstAntenna {
+		return Config{}, fmt.Errorf("readerd: READERD_ANTENNA_COUNT %d is below this model's first antenna port (%d); it is the highest port number", cfg.AntennaCount, cfg.FirstAntenna)
 	}
 
 	return cfg, nil

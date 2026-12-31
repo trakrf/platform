@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -41,7 +42,7 @@ func seedUser(t *testing.T, pool *pgxpool.Pool, email string, superadmin bool) (
 		email, email, superadmin,
 	).Scan(&userID)
 	require.NoError(t, err)
-	token, err := jwt.Generate(userID, email, nil)
+	token, err := jwt.Generate(userID, email, nil, time.Time{})
 	require.NoError(t, err)
 	return userID, token
 }

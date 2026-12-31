@@ -111,6 +111,9 @@ func (w *DeliveryWorker) Work(ctx context.Context, job *river.Job[DeliveryJobArg
 	if delivery.AssetID != nil {
 		cmd.AssetID = *delivery.AssetID
 	}
+	if delivery.UserID != nil {
+		cmd.UserID = *delivery.UserID
+	}
 
 	result, sendErr := w.adapter.Send(ctx, cmd)
 	outcome := ClassifyOutcome(sendErr)
@@ -129,7 +132,10 @@ func (w *DeliveryWorker) Work(ctx context.Context, job *river.Job[DeliveryJobArg
 	switch outcome {
 	case DeliveryDelivered:
 		state = notificationdelivery.StateDelivered
-		providerMessageIDPtr = &result.ProviderMessageID
+		// An adapter with no provider, such as in-app, has no message id.
+		if result.ProviderMessageID != "" {
+			providerMessageIDPtr = &result.ProviderMessageID
+		}
 	case DeliveryPermanentFailure:
 		state = notificationdelivery.StatePermanentlyFailed
 		kind := errorKind(sendErr, ErrorPermanent)

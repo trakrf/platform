@@ -93,7 +93,7 @@ func TestRefreshAPIToken_RejectsSessionToken(t *testing.T) {
 	userID := mkUser(t, pool, "apitok3@example.com")
 
 	// Mint a SESSION token pair, then present it at the API refresh endpoint.
-	_, sessionRefresh, _, err := svc.MintTokenPair(ctx, userID, "apitok3@example.com", &orgID, "", "", jwt.Generate)
+	_, sessionRefresh, _, err := svc.MintTokenPair(ctx, userID, "apitok3@example.com", &orgID, "", "", storage.SessionProof{}, jwt.Generate)
 	require.NoError(t, err)
 
 	_, err = svc.RefreshAPIToken(ctx, sessionRefresh, "", "")

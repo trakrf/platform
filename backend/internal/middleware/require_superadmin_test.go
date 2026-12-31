@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -29,7 +30,7 @@ func seedUserSession(t *testing.T, pool *pgxpool.Pool, email string, superadmin 
 		email, email, superadmin,
 	).Scan(&userID)
 	require.NoError(t, err)
-	token, err := jwt.Generate(userID, email, nil)
+	token, err := jwt.Generate(userID, email, nil, time.Time{})
 	require.NoError(t, err)
 	return token
 }

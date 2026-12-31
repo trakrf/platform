@@ -9,6 +9,7 @@ import (
 	"github.com/trakrf/platform/backend/internal/models/auth"
 	"github.com/trakrf/platform/backend/internal/models/errors"
 	"github.com/trakrf/platform/backend/internal/util/apisecret"
+	"github.com/trakrf/platform/backend/internal/util/clientip"
 	"github.com/trakrf/platform/backend/internal/util/httputil"
 )
 
@@ -107,7 +108,7 @@ func (handler *Handler) tokenClientCredentials(w http.ResponseWriter, r *http.Re
 	}
 
 	access, refresh, expiresIn, err := handler.service.MintAPITokenPair(
-		r.Context(), key.JTI, key.Scopes, key.OrgID, int64(key.ID), r.UserAgent(), clientIP(r),
+		r.Context(), key.JTI, key.Scopes, key.OrgID, int64(key.ID), r.UserAgent(), clientip.FromRequest(r),
 	)
 	if err != nil {
 		httputil.Respond401(w, r, "Invalid client credentials", reqID)
@@ -130,7 +131,7 @@ func (handler *Handler) tokenRefresh(w http.ResponseWriter, r *http.Request, req
 		return
 	}
 
-	resp, err := handler.service.RefreshAPIToken(r.Context(), request.RefreshToken, r.UserAgent(), clientIP(r))
+	resp, err := handler.service.RefreshAPIToken(r.Context(), request.RefreshToken, r.UserAgent(), clientip.FromRequest(r))
 	if err != nil {
 		httputil.Respond401(w, r, "Invalid or expired refresh token", reqID)
 		return

@@ -10,10 +10,15 @@ function normalizeAsset(raw: Asset): Asset {
 
 export interface UseAssetOptions {
   enabled?: boolean;
+  /**
+   * Add the fetched asset to the shared list store (default). Pass false for a
+   * single asset that must not appear in the list, its stats or its export.
+   */
+  addToStore?: boolean;
 }
 
 export function useAsset(id: number | null, options: UseAssetOptions = {}) {
-  const { enabled = true } = options;
+  const { enabled = true, addToStore = true } = options;
 
   const asset = useAssetStore((state) =>
     id ? state.getAssetById(id) ?? null : null
@@ -38,7 +43,7 @@ export function useAsset(id: number | null, options: UseAssetOptions = {}) {
         return fetchedAsset;
       }
 
-      useAssetStore.getState().addAsset(fetchedAsset);
+      if (addToStore) useAssetStore.getState().addAsset(fetchedAsset);
       return fetchedAsset;
     },
     enabled: enabled && !!id && !asset,

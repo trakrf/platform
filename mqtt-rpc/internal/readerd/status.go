@@ -17,6 +17,11 @@ import (
 func (d *Daemon) SetHealth(h readerrpc.Health) {
 	d.statusMu.Lock()
 	d.health = &h
+	if h.API != readerrpc.APIHealthy {
+		d.apiHealthySince = time.Time{}
+	} else if d.apiHealthySince.IsZero() {
+		d.apiHealthySince = d.now()
+	}
 	goingDown := d.reason != ""
 	d.statusMu.Unlock()
 	if goingDown {

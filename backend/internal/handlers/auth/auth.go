@@ -7,16 +7,19 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-playground/validator/v10"
 	"github.com/trakrf/platform/backend/internal/apierrors"
+	"github.com/trakrf/platform/backend/internal/logger"
 	"github.com/trakrf/platform/backend/internal/middleware"
 	"github.com/trakrf/platform/backend/internal/models/auth"
 	"github.com/trakrf/platform/backend/internal/models/errors"
 	"github.com/trakrf/platform/backend/internal/models/organization"
 	authservice "github.com/trakrf/platform/backend/internal/services/auth"
 	"github.com/trakrf/platform/backend/internal/storage"
+	"github.com/trakrf/platform/backend/internal/util/clientip"
 	"github.com/trakrf/platform/backend/internal/util/httputil"
 	"github.com/trakrf/platform/backend/internal/util/jwt"
 	"github.com/trakrf/platform/backend/internal/util/password"
@@ -31,13 +34,13 @@ var validate = func() *validator.Validate {
 // authServicer is the subset of authservice.Service used by Handler.
 // Defined as an interface to allow test stubs.
 type authServicer interface {
-	Signup(ctx context.Context, request auth.SignupRequest, userAgent, ip string, hashPassword func(string) (string, error), generateJWT func(int, string, *int) (string, error)) (*auth.AuthResponse, error)
-	Login(ctx context.Context, request auth.LoginRequest, userAgent, ip string, comparePassword func(string, string) error, generateJWT func(int, string, *int) (string, error)) (*auth.AuthResponse, error)
-	Refresh(ctx context.Context, presentedSecret, userAgent, ip string, generateJWT func(int, string, *int) (string, error)) (*auth.RefreshResponse, error)
+	Signup(ctx context.Context, request auth.SignupRequest, userAgent, ip string, hashPassword func(string) (string, error), generateJWT func(int, string, *int, time.Time) (string, error)) (*auth.AuthResponse, error)
+	Login(ctx context.Context, request auth.LoginRequest, userAgent, ip string, comparePassword func(string, string) error, generateJWT func(int, string, *int, time.Time) (string, error)) (*auth.AuthResponse, error)
+	Refresh(ctx context.Context, presentedSecret, userAgent, ip string, generateJWT func(int, string, *int, time.Time) (string, error)) (*auth.RefreshResponse, error)
 	Logout(ctx context.Context, presentedSecret string) error
 	ForgotPassword(ctx context.Context, emailAddr, resetURL string) error
-	ResetPassword(ctx context.Context, token, newPassword string, hashPassword func(string) (string, error)) error
-	ChangePassword(ctx context.Context, userID int, request auth.ChangePasswordRequest, comparePassword func(string, string) error, hashPassword func(string) (string, error)) error
+	ResetPassword(ctx context.Context, token, newPassword string, comparePassword func(string, string) error, hashPassword func(string) (string, error)) error
+	ChangePassword(ctx context.Context, userID int, orgID *int, request auth.ChangePasswordRequest, userAgent, ip string, comparePassword func(string, string) error, hashPassword func(string) (string, error), generateJWT func(int, string, *int, time.Time) (string, error)) (*auth.ChangePasswordResponse, error)
 	AcceptInvitation(ctx context.Context, token string, userID int) (*organization.AcceptInvitationResponse, error)
 	GetInvitationInfo(ctx context.Context, token string) (*auth.InvitationInfoResponse, error)
 	MintAPITokenPair(ctx context.Context, jti string, scopes []string, orgID int, apiKeyID int64, userAgent, ip string) (accessToken, refreshSecret string, expiresIn int, err error)
@@ -49,6 +52,7 @@ var _ authServicer = (*authservice.Service)(nil)
 
 type Handler struct {
 	service authServicer
+	limits  AbuseLimits
 	store   *storage.Storage
 }
 
@@ -68,6 +72,7 @@ func NewHandler(service *authservice.Service, store *storage.Storage) *Handler {
 // @Failure 409 {object} errors.ErrorResponse "Email already exists"
 // @Failure 415 {object} errors.ErrorResponse "unsupported_media_type"
 // @Failure 500 {object} errors.ErrorResponse "Internal server error"
+// @Failure 429 {object} errors.ErrorResponse "rate_limited"
 // @Router /api/v1/auth/signup [post]
 func (handler *Handler) Signup(w http.ResponseWriter, r *http.Request) {
 	var request auth.SignupRequest
@@ -81,7 +86,14 @@ func (handler *Handler) Signup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	response, err := handler.service.Signup(r.Context(), request, r.UserAgent(), clientIP(r), password.Hash, jwt.Generate)
+	done, ok := handler.chargeSignup(w, r, request)
+	if !ok {
+		return
+	}
+	created := false
+	defer func() { done(created) }()
+
+	response, err := handler.service.Signup(r.Context(), request, r.UserAgent(), clientip.FromRequest(r), password.Hash, jwt.Generate)
 	if err != nil {
 		errMsg := err.Error()
 		// TRA-970: self-service signup blocked on a non-prod site → 403 go-to-prod.
@@ -139,6 +151,7 @@ func (handler *Handler) Signup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	created = true
 	httputil.WriteJSON(w, http.StatusCreated, map[string]any{"data": response})
 }
 
@@ -153,6 +166,7 @@ func (handler *Handler) Signup(w http.ResponseWriter, r *http.Request) {
 // @Failure 401 {object} errors.ErrorResponse "Invalid credentials"
 // @Failure 415 {object} errors.ErrorResponse "unsupported_media_type"
 // @Failure 500 {object} errors.ErrorResponse "Internal server error"
+// @Failure 429 {object} errors.ErrorResponse "rate_limited"
 // @Router /api/v1/auth/login [post]
 func (handler *Handler) Login(w http.ResponseWriter, r *http.Request) {
 	var request auth.LoginRequest
@@ -166,7 +180,7 @@ func (handler *Handler) Login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	response, err := handler.service.Login(r.Context(), request, r.UserAgent(), clientIP(r), password.Compare, jwt.Generate)
+	response, err := handler.service.Login(r.Context(), request, r.UserAgent(), clientip.FromRequest(r), password.Compare, jwt.Generate)
 	if err != nil {
 		if strings.Contains(err.Error(), "invalid email or password") {
 			httputil.Respond401(w, r, "Invalid email or password", middleware.GetRequestID(r.Context()))
@@ -190,6 +204,7 @@ func (handler *Handler) Login(w http.ResponseWriter, r *http.Request) {
 // @Success 200 {object} auth.MessageResponse "Success message (always returns 200)"
 // @Failure 400 {object} errors.ErrorResponse "Validation error"
 // @Failure 415 {object} errors.ErrorResponse "unsupported_media_type"
+// @Failure 429 {object} errors.ErrorResponse "rate_limited"
 // @Router /api/v1/auth/forgot-password [post]
 func (handler *Handler) ForgotPassword(w http.ResponseWriter, r *http.Request) {
 	var request auth.ForgotPasswordRequest
@@ -208,7 +223,9 @@ func (handler *Handler) ForgotPassword(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// ForgotPassword always returns nil to avoid leaking account existence
-	_ = handler.service.ForgotPassword(r.Context(), request.Email, request.ResetURL)
+	if handler.resetEmailAllowed(r, request.Email) {
+		_ = handler.service.ForgotPassword(r.Context(), request.Email, request.ResetURL)
+	}
 
 	// Always return success to avoid leaking whether email exists
 	httputil.WriteJSON(w, http.StatusOK, auth.MessageResponse{
@@ -223,7 +240,7 @@ func (handler *Handler) ForgotPassword(w http.ResponseWriter, r *http.Request) {
 // @Produce json
 // @Param request body auth.ResetPasswordRequest true "Token and new password"
 // @Success 200 {object} auth.MessageResponse "Success message"
-// @Failure 400 {object} errors.ErrorResponse "Invalid or expired token"
+// @Failure 400 {object} errors.ErrorResponse "Invalid or expired token, or a password that is unchanged or too long"
 // @Failure 415 {object} errors.ErrorResponse "unsupported_media_type"
 // @Failure 500 {object} errors.ErrorResponse "Internal server error"
 // @Router /api/v1/auth/reset-password [post]
@@ -243,11 +260,23 @@ func (handler *Handler) ResetPassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	err := handler.service.ResetPassword(r.Context(), request.Token, request.Password, password.Hash)
+	err := handler.service.ResetPassword(r.Context(), request.Token, request.Password, password.Compare, password.Hash)
 	if err != nil {
 		if strings.Contains(err.Error(), "invalid or expired") {
 			httputil.WriteJSONError(w, r, http.StatusBadRequest, errors.ErrBadRequest,
 				apierrors.AuthResetPasswordInvalidToken, middleware.GetRequestID(r.Context()))
+
+			return
+		}
+		if stderrors.Is(err, authservice.ErrPasswordUnchanged) {
+			httputil.WriteJSONError(w, r, http.StatusBadRequest, errors.ErrBadRequest,
+				apierrors.AuthChangePasswordUnchanged, middleware.GetRequestID(r.Context()))
+
+			return
+		}
+		if stderrors.Is(err, password.ErrTooLong) {
+			httputil.WriteJSONError(w, r, http.StatusBadRequest, errors.ErrBadRequest,
+				apierrors.AuthChangePasswordTooLong, middleware.GetRequestID(r.Context()))
 
 			return
 		}
@@ -263,14 +292,15 @@ func (handler *Handler) ResetPassword(w http.ResponseWriter, r *http.Request) {
 }
 
 // @Summary Change password
-// @Description Change the authenticated user's password after verifying the current one
+// @Description Change the authenticated user's password after verifying the current one. Signs out every session; the returned token pair replaces the caller's.
 // @Tags auth,internal
 // @Accept json
 // @Produce json
 // @Param request body auth.ChangePasswordRequest true "Current and new password"
-// @Success 200 {object} auth.MessageResponse
+// @Success 200 {object} auth.ChangePasswordResponse
 // @Failure 400 {object} errors.ErrorResponse "Wrong current password or validation failure"
 // @Failure 401 {object} errors.ErrorResponse "Not authenticated"
+// @Failure 429 {object} errors.ErrorResponse "rate_limited"
 // @Failure 500 {object} errors.ErrorResponse "Internal server error"
 // @Security SessionAuth
 // @Router /api/v1/auth/password [put]
@@ -292,11 +322,23 @@ func (handler *Handler) ChangePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	err := handler.service.ChangePassword(r.Context(), claims.UserID, request, password.Compare, password.Hash)
+	response, err := handler.service.ChangePassword(r.Context(), claims.UserID, claims.CurrentOrgID, request, r.UserAgent(), clientip.FromRequest(r), password.Compare, password.Hash, jwt.Generate)
 	if err != nil {
 		if stderrors.Is(err, authservice.ErrInvalidCurrentPassword) {
 			httputil.WriteJSONError(w, r, http.StatusBadRequest, errors.ErrBadRequest,
 				apierrors.AuthChangePasswordWrongCurrent, middleware.GetRequestID(r.Context()))
+
+			return
+		}
+		if stderrors.Is(err, authservice.ErrPasswordUnchanged) {
+			httputil.WriteJSONError(w, r, http.StatusBadRequest, errors.ErrBadRequest,
+				apierrors.AuthChangePasswordUnchanged, middleware.GetRequestID(r.Context()))
+
+			return
+		}
+		if stderrors.Is(err, password.ErrTooLong) {
+			httputil.WriteJSONError(w, r, http.StatusBadRequest, errors.ErrBadRequest,
+				apierrors.AuthChangePasswordTooLong, middleware.GetRequestID(r.Context()))
 
 			return
 		}
@@ -306,9 +348,7 @@ func (handler *Handler) ChangePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	httputil.WriteJSON(w, http.StatusOK, auth.MessageResponse{
-		Message: "Password updated successfully",
-	})
+	httputil.WriteJSON(w, http.StatusOK, response)
 }
 
 // @Summary Accept organization invitation
@@ -437,6 +477,7 @@ func (handler *Handler) GetInvitationInfo(w http.ResponseWriter, r *http.Request
 // @Success 200 {object} auth.RefreshResponse
 // @Failure 400 {object} errors.ErrorResponse "Validation error"
 // @Failure 401 {object} errors.ErrorResponse "Invalid, expired, used, or revoked refresh token"
+// @Failure 500 {object} errors.ErrorResponse "The token could not be checked and may still be good"
 // @Failure 415 {object} errors.ErrorResponse "unsupported_media_type"
 // @Router /api/v1/auth/refresh [post]
 func (handler *Handler) Refresh(w http.ResponseWriter, r *http.Request) {
@@ -451,9 +492,17 @@ func (handler *Handler) Refresh(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	response, err := handler.service.Refresh(r.Context(), request.RefreshToken, r.UserAgent(), clientIP(r), jwt.Generate)
+	response, err := handler.service.Refresh(r.Context(), request.RefreshToken, r.UserAgent(), clientip.FromRequest(r), jwt.Generate)
 	if err != nil {
-		// Treat every failure path as opaque to the caller — replay, expiry,
+		// Not a 401: the client would sign the user out of a session that is
+		// still good.
+		if !stderrors.Is(err, authservice.ErrInvalidRefreshToken) {
+			logger.Get().Error().Err(err).Msg("token refresh failed")
+			httputil.WriteJSONError(w, r, http.StatusInternalServerError, errors.ErrInternal,
+				apierrors.AuthRefreshFailed, middleware.GetRequestID(r.Context()))
+			return
+		}
+		// Treat every refusal as opaque to the caller — replay, expiry,
 		// revocation, and unknown all collapse to 401. The chain-revoke
 		// side effect on replay is server-side only.
 		httputil.Respond401(w, r, "Invalid or expired refresh token", middleware.GetRequestID(r.Context()))
@@ -496,39 +545,26 @@ func (handler *Handler) Logout(w http.ResponseWriter, r *http.Request) {
 	httputil.WriteJSON(w, http.StatusOK, auth.MessageResponse{Message: "Logged out"})
 }
 
-// clientIP returns the originating client IP for a request. Prefers
-// X-Forwarded-For (first hop) when the request arrived through a proxy,
-// otherwise falls back to RemoteAddr stripped of its port.
-func clientIP(r *http.Request) string {
-	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-		// XFF is "client, proxy1, proxy2" — first is the originator.
-		for i, c := range xff {
-			if c == ',' {
-				return strings.TrimSpace(xff[:i])
-			}
-		}
-		return strings.TrimSpace(xff)
-	}
-	addr := r.RemoteAddr
-	for i := len(addr) - 1; i >= 0; i-- {
-		if addr[i] == ':' {
-			return addr[:i]
-		}
-	}
-	return addr
-}
-
 func (handler *Handler) RegisterRoutes(r chi.Router, jwtMiddleware func(http.Handler) http.Handler) {
-	r.Post("/api/v1/auth/signup", handler.Signup)
-	r.Post("/api/v1/auth/login", handler.Login)
+	ip := middleware.ByClientIP
+	// Every attempt is charged here; the daily quota of accounts made is
+	// charged inside the handler (chargeSignup), because whether a request
+	// counts depends on the body.
+	r.With(middleware.AbuseLimit(handler.limits.SignupAttempts, "signup-attempts", ip)).Post("/api/v1/auth/signup", handler.Signup)
+	r.With(middleware.AbuseLimit(handler.limits.Login, "login", ip)).Post("/api/v1/auth/login", handler.Login)
 	r.Post("/api/v1/auth/refresh", handler.Refresh)
 	r.Post("/api/v1/auth/logout", handler.Logout)
 	r.Post("/api/v1/oauth/token", handler.Token)
-	r.Post("/api/v1/auth/forgot-password", handler.ForgotPassword)
+	r.With(middleware.AbuseLimit(handler.limits.ForgotPassword, "forgot-password", ip)).Post("/api/v1/auth/forgot-password", handler.ForgotPassword)
 	r.Post("/api/v1/auth/reset-password", handler.ResetPassword)
 	r.Get("/api/v1/auth/invitation-info", handler.GetInvitationInfo)
 
 	// Protected auth routes
-	r.With(jwtMiddleware).Post("/api/v1/auth/accept-invite", handler.AcceptInvite)
-	r.With(jwtMiddleware).Put("/api/v1/auth/password", handler.ChangePassword)
+	r.With(jwtMiddleware, middleware.RequireFreshSession(handler.store)).Post("/api/v1/auth/accept-invite", handler.AcceptInvite)
+	byUserAndIP := func(r *http.Request) string { return middleware.BySessionUser(r) + "|" + middleware.ByClientIP(r) }
+	r.With(jwtMiddleware,
+		// Per caller first, so what it refuses does not count against the user.
+		middleware.AbuseLimit(handler.limits.ChangePasswordPerCaller, "change-password-caller", byUserAndIP),
+		middleware.AbuseLimit(handler.limits.ChangePasswordPerUser, "change-password-user", middleware.BySessionUser)).
+		Put("/api/v1/auth/password", handler.ChangePassword)
 }

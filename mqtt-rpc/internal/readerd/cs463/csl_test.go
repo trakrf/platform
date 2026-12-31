@@ -203,6 +203,17 @@ func TestLogout_SentWhenCallerContextHasEnded(t *testing.T) {
 	}
 }
 
+func TestLogoutServlet_SentWhenCallerContextHasEnded(t *testing.T) {
+	sent := false
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { sent = true }))
+	defer srv.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := New(srv.URL, "u", "p", 0).LogoutServlet(ctx); err != nil || !sent {
+		t.Errorf("err %v, sent %v; an unsent logout holds the only login slot", err, sent)
+	}
+}
+
 // loginServletFake serves a form-login /Login (302 + Set-Cookie JSESSIONID) and a
 // /OperationProfileDetail handler that records whether the JSESSIONID cookie was
 // presented, proving the cookie jar carries the session across requests.
@@ -257,7 +268,7 @@ func TestLoginServlet_SetsCookieAndCarriesIt(t *testing.T) {
 	}
 
 	// A subsequent request from the SAME client must carry JSESSIONID.
-	err := c.SetProfilePower(context.Background(), "TrakRF", 4,
+	err := c.SetProfilePower(context.Background(), "TrakRF", []int{1, 2, 3, 4},
 		[]int{1}, map[int]float64{1: 30, 2: 30, 3: 30, 4: 30}, sampleProfileFields())
 	if err != nil {
 		t.Fatalf("SetProfilePower after LoginServlet: %v", err)

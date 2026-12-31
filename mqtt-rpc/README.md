@@ -51,7 +51,7 @@ never evicts the reader's own reads connection.
 - `Reader.GetCapabilities` → `{contract_version, reader_model, antennas, tx_power:{min_dbm,max_dbm,per_antenna}, supports[], unsupported[], daemon:{version, update?:{state,target,error,at}, credential_pubkey?}}` — static, never touches the vendor `/API`. `credential_pubkey` is the key a new broker password is sealed to, for `Daemon.RotateCredential` (refusals `-33004`); see [CREDENTIALS.md](CREDENTIALS.md)
 - `Reader.GetConfig` → `{tx_power_dbm:[{antenna,power}], …}`
 - `Reader.SetConfig(params=ReaderConfig, partial)` → `{applied: "immediate"|"pending_reload", effective_at?}`
-- `Reader.GetStatus` → `{online, reading, active_profile?}`
+- `Reader.GetStatus` → `{online, reading, active_profile?, antenna_faults?, power_reduced?}` — `reading` is false when no enabled antenna is being driven. See "Antenna faults"
 
 **Capability-flagged management** (declared per adapter in `supports[]` / `unsupported[]`):
 - `Gpo.Set(params={port, on, pulse_ms?})` → `{port, on, pulsed}` — supported by the CS463 adapter. See "Alarm outputs".
@@ -71,8 +71,56 @@ is versioned via `contract_version`.
 - `SetConfig` is `applied: pending_reload`: it writes the reader's active
   operation profile via the web **servlet** (`OperationProfileDetail`, cookie
   auth — the `/API` `setOperProfile` can't set antenna enablement on web-app
-  1.3.23), then re-arms the inventory event so reads resume on the new config
-  (a brief read pause), and verifies antenna enablement survived the write.
+  1.3.23). It stops the inventory event first, because a write beside a faulted
+  antenna does not stick, verifies that enablement and power took, then starts
+  the event again, also when the write failed (a brief read pause). If someone
+  takes the reader's only login slot in between, the daemon logs every reader
+  session out to start reads again, and logs a warning. The form
+  fills power and dwell **by position over the ports the reader has**: a CS203X
+  has ports 3 and 4 and takes two values. Given four, it puts port 2's power on
+  port 4.
+  It also clears every tag filter and checkbox it is not sent, so the daemon reads
+  those from the vendor's own file and sends them back.
+
+### Antenna faults
+The reader shuts an antenna off when too much of its power comes back (MAC error
+`0x0309`, the reflected-power guard, 24 dBm). The cause is physical: nothing on
+the port, a loose connector, a bad cable or antenna. The daemon checks every
+30 s and in `Reader.GetStatus`, and:
+
+1. **Keeps the other antennas reading.** Left alone, one faulted antenna stops
+   the whole antenna cycle, so every antenna goes silent. The profile's
+   `reconfigAntennaPortError` prevents that. Every profile write turns it on.
+   On a profile made before the daemon did, the first check after a reconcile
+   does. If it cannot, `antenna_check_error` says so and it tries again every
+   5 minutes.
+2. **Reports it**: `antenna_faults` on the retained status and in `GetStatus`.
+3. **Tries it again** at the same power on the first check, for a brief fault.
+4. **Lowers its power** if it is still faulted on the next check, or faults again
+   within 10 minutes: 3 dB a check,
+   to a floor of **20 dBm**, where a port with nothing on it no longer trips.
+   `power_reduced` then shows what was asked for and what is applied, also after
+   a restart (`/opt/trakrf/recovery/power-reduced.json`). An antenna that still
+   faults at 20 dBm is left off and tried again every 10 minutes, because each
+   try pauses the others. So is one that faults for another reason than `0309`.
+
+**The daemon never raises the power again**; only a person knows the cable was
+fixed. `Reader.SetOperProfile` with another power on that antenna does, and clears
+the entry.
+**`reading: true` with an antenna reduced to 21 dBm or less does not mean it
+works**: a missing one also runs clean there. `READERD_AUTO_RECOVERY=false`
+reports faults, and neither tries an antenna again nor lowers it. The setting in
+step 1 is part of the golden config, so only `READERD_RECONCILE=false` stops it.
+With it, a faulted antenna is still tried again, but its power is never lowered.
+While another operation profile than ours is active, faults are only reported.
+Whenever the daemon cannot recover an antenna, `antenna_check_error` says why.
+
+An error the reader ties to no antenna is reported as antenna 0. It stays listed
+until the vendor app restarts, and the daemon does nothing about it.
+
+Do not turn on the vendor's own retry (`retryErrorAntennaPortTime`). On web
+application 1.3.23 it can leave an antenna off while the reader shows it as
+running. The daemon keeps it at 0.
 
 ### Alarm outputs (`Gpo.Set`)
 Alarm outputs fail toward off: a horn stuck on is worse than one cut short
@@ -81,11 +129,19 @@ Alarm outputs fail toward off: a horn stuck on is worse than one cut short
   default on-time when it names none (30 s, `READERD_GPO_DEFAULT_ON`), and never
   later than the **60 s hard cap**, whatever is asked for (a longer request is
   cut, with a warning). The cloud holds a wanted output on by re-sending ON.
+- **A failed command never cancels a release.** If a repeat ON fails, the output
+  still goes off when the last good ON runs out. A failed first ON also gets a
+  release, because a call that timed out may still have moved the pin. A release
+  whose OFF fails is logged and retried every 5 s until it lands. After a failed
+  ON, the OFF also repeats every 5 s until `/API` accepts one: a vendor app that
+  was hung can apply the ON late, after sysfs has turned the output off.
 - **Safe state at start and stop.** The daemon drives all four ports off when it
   starts (a crash, a `kill -9` or the previous version may have left one on) and
   again when it stops (a release timer dies with the process, and a halted
   board on PoE holds its last GPO state). After the stop sweep it refuses ON.
-  Each port's result is logged.
+  Each port's result is logged. The start sweep repeats every 5 s on each port
+  until `/API` accepts the OFF, because a hung vendor app may still hold an ON
+  from before the restart.
 - **Every OFF also goes below the vendor app.** It writes the kernel GPIO line
   (`/sys/class/gpio`, needs root), then `/API`, then the line again, so it
   lands while `/API` is wedged. ON uses `/API` only. Pin map and timings:
@@ -129,7 +185,7 @@ starts, again after every outage, and every 5 min while one keeps failing. See
 | Entity | Name | Reconciled |
 |---|---|---|
 | MQTT Server (CloudServer) | `TrakRF mqtt-rpc MQTT Server` | **No — hand-crafted out-of-band** (needs broker creds + TLS cert), referenced by name |
-| Operation Profile | `TrakRF mqtt-rpc Profile` | **Create-if-absent** — daemon creates it (`setOperProfile` + servlet) with an **antenna-1-only @ 30 dBm** default (dwell 500 on every slot); **left untouched if it already exists** so operator `SetConfig` tuning survives |
+| Operation Profile | `TrakRF mqtt-rpc Profile` | **Create-if-absent** — daemon creates it (`setOperProfile` + servlet) with an **antenna-1-only @ 30 dBm** default (dwell 500 on every slot); **antennas, power and dwell are left untouched if it already exists** so operator `SetConfig` tuning survives. Two exceptions: "Antenna faults" |
 | Data Format | `TrakRF mqtt-rpc Data Format` | Yes — trimmed JSON, numeric RSSI (`RSSI_Number`, parser PR #502) |
 | Trigger | `TrakRF mqtt-rpc Trigger` | Yes — reader-side RSSI gate (`≥ -80 dBm` knob), all antennas |
 | Resultant Action | `TrakRF mqtt-rpc Action` | Yes — MQTT → server + format |
@@ -183,7 +239,7 @@ activation mechanism); on reboot the reader activates the enabled event's profil
 inventory still needs the startup re-arm (above) to begin publishing.
 
 ### Config
-- `READERD_RECONCILE` — `true` (default) runs reconcile whenever `/API` is healthy and the config is not yet applied; `false` pins config.
+- `READERD_RECONCILE` — `true` (default) runs reconcile whenever `/API` is healthy and the config is not yet applied; `false` pins config. Set `READERD_EVENT_ID` with it: a power cut during a profile write leaves the event stopped, nothing then starts it again, and without the ID the daemon does not start either.
 - `READERD_CLOUDSERVER_ID` — defaults to `TrakRF mqtt-rpc MQTT Server`.
 
 ### Bench verification (cs463-212, 2026-06-17) — VALIDATED on live hardware
@@ -391,7 +447,11 @@ After a reboot the daemon is back on the broker in about half a minute (see
             "recovery": "app_restart",            // or "reboot"; absent while healthy
             "auto_reboots": 1, "auto_reboots_exhausted": false,
             "golden_config": "pending",           // "applied" | "pending" | "off"
-            "cloudserver_fault": "cleanSession is false; golden is true"}}  // absent when clean
+            "cloudserver_fault": "cleanSession is false; golden is true",  // absent when clean
+            "antenna_faults": [{"antenna": 3, "code": "0309", "detail": "Reverse Power Too High – may be antenna mismatch",
+                                "reflected_dbm": 31.7, "threshold_dbm": 24}],               // absent when none
+            "power_reduced": [{"antenna": 4, "requested_dbm": 30, "applied_dbm": 27}],     // absent when none
+            "antenna_check_error": "reader busy"}}  // the check failed twice running; the two lists are the last known
 // before a planned outage, and after it via Stop. reason is "auto-recovery"
 // (the daemon's own), or "reboot" / "shutdown" (Reader.Reboot / Reader.Shutdown):
 {"online": false, "reason": "auto-recovery", "version": "…", "health": {…}}

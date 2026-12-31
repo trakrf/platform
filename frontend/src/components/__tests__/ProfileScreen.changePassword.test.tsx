@@ -51,13 +51,13 @@ const fillPasswords = (current: string, next: string, confirm: string) => {
 const changeButton = () => screen.getByRole('button', { name: /change password/i });
 
 beforeEach(() => {
-  useAuthStore.setState({ profile: PROFILE, user: USER });
+  useAuthStore.setState({ token: 'old-token', profile: PROFILE, user: USER });
 });
 
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
-  useAuthStore.setState({ profile: null, user: null });
+  useAuthStore.setState({ token: null, profile: null, user: null });
   window.location.hash = '';
 });
 
@@ -90,7 +90,12 @@ describe('ProfileScreen change password', () => {
 
   it('submits current and new password and clears the form on success', async () => {
     vi.mocked(authApi.changePassword).mockResolvedValue({
-      data: { message: 'Password updated successfully' },
+      data: {
+        message: 'Password updated successfully',
+        access_token: 'new-access',
+        refresh_token: 'new-refresh',
+        expires_in: 900,
+      },
     } as Awaited<ReturnType<typeof authApi.changePassword>>);
     render(<ProfileScreen />);
 
@@ -101,6 +106,8 @@ describe('ProfileScreen change password', () => {
       expect(authApi.changePassword).toHaveBeenCalledWith('oldpass123', 'newpass123');
       expect(toast.success).toHaveBeenCalled();
     });
+    // The server revoked the old pair, so the session continues on the new one.
+    expect(useAuthStore.getState()).toMatchObject({ token: 'new-access', refreshToken: 'new-refresh' });
     expect(screen.getByLabelText(/current password/i)).toHaveValue('');
     expect(screen.getByLabelText(/^new password/i)).toHaveValue('');
     expect(screen.getByLabelText(/confirm new password/i)).toHaveValue('');

@@ -59,7 +59,7 @@ func TestHTTPMetricsExcludesProbeAndMetricRoutes(t *testing.T) {
 	metrics := NewHTTPMetrics(registry)
 	router := chi.NewRouter()
 	router.Use(metrics.Middleware)
-	for _, path := range []string{"/healthz", "/readyz", "/health", "/health.json", "/api/v1/reads/stream", "/api/v1/mustering/stream"} {
+	for _, path := range []string{"/healthz", "/readyz", "/health", "/health.json", "/api/v1/reads/stream", "/api/v1/mustering/stream", "/api/v1/notification-inbox/stream"} {
 		router.Get(path, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 		router.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, path, nil))
 	}

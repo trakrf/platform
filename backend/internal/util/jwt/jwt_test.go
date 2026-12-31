@@ -49,7 +49,7 @@ func TestGenerate(t *testing.T) {
 	email := "test@example.com"
 	orgID := 5
 
-	token, err := Generate(userID, email, &orgID)
+	token, err := Generate(userID, email, &orgID, time.Time{})
 
 	if err != nil {
 		t.Fatalf("Generate failed: %v", err)
@@ -73,7 +73,7 @@ func TestValidate_Valid(t *testing.T) {
 	email := "test@example.com"
 	orgID := 5
 
-	token, err := Generate(userID, email, &orgID)
+	token, err := Generate(userID, email, &orgID, time.Time{})
 	if err != nil {
 		t.Fatalf("Generate failed: %v", err)
 	}
@@ -113,7 +113,7 @@ func TestValidate_Invalid(t *testing.T) {
 
 func TestValidate_WrongSecret(t *testing.T) {
 	os.Setenv("JWT_SECRET", "secret1")
-	token, _ := Generate(1, "test@example.com", nil)
+	token, _ := Generate(1, "test@example.com", nil, time.Time{})
 
 	os.Setenv("JWT_SECRET", "secret2")
 	_, err := Validate(token)

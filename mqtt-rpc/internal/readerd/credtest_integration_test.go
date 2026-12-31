@@ -80,6 +80,10 @@ type fileWriter struct {
 	login credential.Login
 }
 
+func (f *fileWriter) CurrentCredential() (credential.Login, error) { return f.saved(), nil }
+
+func (f *fileWriter) RestoreCredential(l credential.Login) error { return f.WriteCredential(l) }
+
 func (f *fileWriter) WriteCredential(l credential.Login) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -103,7 +107,7 @@ type itReader struct {
 func startReader(t *testing.T, broker string, l credential.Login, key *credential.Key, store credential.Store, w *fileWriter) *itReader {
 	t.Helper()
 	log := zerolog.New(zerolog.NewTestWriter(t))
-	cfg := Config{Broker: BrokerConfig{URL: itURL(broker, l), BaseTopic: itBase, RPCClientID: "it-reader-rpc"}}
+	cfg := Config{Broker: BrokerConfig{URL: itURL(broker, l), BaseTopic: itBase, ReadsTopic: itBase + "/reads", RPCClientID: "it-reader-rpc"}}
 	r := &itReader{restarts: make(chan struct{}, 1)}
 	r.d = New(cfg, &fakeAdapter{}, &log)
 	r.d.powerDelay = 50 * time.Millisecond
@@ -198,7 +202,16 @@ func TestIntegration_RotateCredential_EndToEnd(t *testing.T) {
 	waitRestart(t, onA)
 
 	onB := startReader(t, broker, w.saved(), &key, store, w)
+	// The reader's own app, publishing on B as the daemon is: its heartbeat.
+	b := itLogin("b")
+	app := mqtt.NewClient(mqtt.NewClientOptions().AddBroker(broker).SetClientID("it-reader-app").
+		SetUsername(b.Username).SetPassword(b.Password))
+	tok := app.Connect()
+	require.True(t, tok.WaitTimeout(10*time.Second))
+	require.NoError(t, tok.Error())
+	defer app.Disconnect(0)
 	require.Eventually(t, func() bool {
+		app.Publish(itBase+"/reads", 0, false, `{"heartbeat":true}`)
 		last, err := store.Last()
 		return err == nil && last != nil && last.State == readerrpc.CredentialStateConfirmed
 	}, 40*time.Second, 200*time.Millisecond, "the new login was never confirmed")

@@ -180,6 +180,12 @@ sql_has "app role gets read on the migration file history" "$grants_sql" \
 sql_has "app role gets no write on the migration file history" "$grants_sql" \
     "REVOKE INSERT, UPDATE, DELETE ON trakrf.schema_migration_files FROM %I', *:'app_role'"
 
+# The broker's login export returns every org's login hashes, so only the
+# broker may run it. The migration revokes the app role's EXECUTE, and the
+# blanket function grant above would hand it straight back.
+sql_has "app role cannot run the broker login export" "$grants_sql" \
+    "REVOKE EXECUTE ON FUNCTION trakrf\.mqtt_broker_logins\(\) FROM %I', *:'app_role'"
+
 # TRUNCATE is not DELETE: it is not filtered by RLS policies, so granting it
 # would hand the app role a policy-free way to empty another org's rows. Checked
 # across all three files — nothing in the bootstrap may hand these out.

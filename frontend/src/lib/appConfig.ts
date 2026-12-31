@@ -1,16 +1,24 @@
 // Runtime app config, published onto window.__APP_CONFIG__ by an inline script
 // the backend injects into index.html at serve time (TRA-853). This keeps
 // environment identity out of the build: one immutable bundle renders the
-// correct banner in any environment based on the pod's ENVIRONMENT_LABEL.
+// correct banner, and reports errors to the right place, in any environment
+// based on the pod's env.
 
 export interface AppConfig {
   environmentLabel: string;
+  // Frontend Sentry DSN. Empty turns error reporting off.
+  sentryDsn: string;
+  // Sentry environment tag: the backend's APP_ENV, so the frontend and backend
+  // events of one deploy share a name.
+  sentryEnvironment: string;
 }
 
 declare global {
   interface Window {
     __APP_CONFIG__?: {
       environmentLabel?: string;
+      sentryDsn?: string;
+      sentryEnvironment?: string;
     };
   }
 }
@@ -21,6 +29,8 @@ export function getAppConfig(): AppConfig {
   const raw = typeof window !== 'undefined' ? window.__APP_CONFIG__ : undefined;
   return {
     environmentLabel: raw?.environmentLabel ?? '',
+    sentryDsn: raw?.sentryDsn ?? '',
+    sentryEnvironment: raw?.sentryEnvironment ?? '',
   };
 }
 

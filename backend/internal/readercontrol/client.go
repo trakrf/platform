@@ -20,6 +20,7 @@ import (
 	mqtt "github.com/eclipse/paho.mqtt.golang"
 	"github.com/rs/zerolog"
 
+	"github.com/trakrf/platform/backend/internal/errtrack"
 	"github.com/trakrf/platform/backend/internal/ingest"
 	"github.com/trakrf/platform/backend/internal/readerrpc"
 )
@@ -114,6 +115,7 @@ func (c *Client) handleReply(topic string, payload []byte) {
 	defer func() {
 		if r := recover(); r != nil {
 			c.log.Error().Interface("panic", r).Str("topic", topic).Msg("recovered from panic in reply handler")
+			errtrack.CapturePanic(context.Background(), "readercontrol.reply", r, map[string]string{"topic": topic})
 		}
 	}()
 	c.deliver(payload)

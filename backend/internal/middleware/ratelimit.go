@@ -116,31 +116,40 @@ func RateLimit(lim *ratelimit.Limiter, allowTestBypass bool) func(http.Handler) 
 			writeRateLimitHeaders(w, d)
 
 			if !d.Allowed {
-				retrySec := int(math.Ceil(d.RetryAfter.Seconds()))
-				if retrySec < 1 {
-					retrySec = 1
-				}
-				w.Header().Set("Retry-After", strconv.Itoa(retrySec))
-
-				reqID := GetRequestID(r.Context())
 				logger.Get().Warn().
-					Str("request_id", reqID).
+					Str("request_id", GetRequestID(r.Context())).
 					Str("jti", p.JTI).
 					Int("org_id", p.OrgID).
 					Str("path", r.URL.Path).
 					Str("method", r.Method).
 					Msg("rate limit exceeded")
 
-				httputil.WriteJSONError(w, r, http.StatusTooManyRequests,
-					errors.ErrRateLimited,
-
-					fmt.Sprintf("Retry after %d seconds", retrySec),
-					reqID)
-
+				writeRateLimited(w, r, d)
 				return
 			}
 
 			next.ServeHTTP(w, r)
 		})
 	}
+}
+
+// writeRateLimited writes the 429 for a denied Decision: Retry-After in whole
+// seconds (at least 1) and the standard rate_limited error envelope.
+func writeRateLimited(w http.ResponseWriter, r *http.Request, d ratelimit.Decision) {
+	retrySec := retryAfterSeconds(d)
+	writeRateLimitedDetail(w, r, retrySec, fmt.Sprintf("Retry after %d seconds", retrySec))
+}
+
+func writeRateLimitedDetail(w http.ResponseWriter, r *http.Request, retrySec int, detail string) {
+	w.Header().Set("Retry-After", strconv.Itoa(retrySec))
+	httputil.WriteJSONError(w, r, http.StatusTooManyRequests,
+		errors.ErrRateLimited, detail, GetRequestID(r.Context()))
+}
+
+func retryAfterSeconds(d ratelimit.Decision) int {
+	retrySec := int(math.Ceil(d.RetryAfter.Seconds()))
+	if retrySec < 1 {
+		retrySec = 1
+	}
+	return retrySec
 }

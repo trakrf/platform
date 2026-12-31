@@ -15,7 +15,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { ShieldOff } from 'lucide-react';
 import { openReadStream } from '@/lib/readerfeed/stream';
 import { ageSeconds, gradientBackground } from '@/lib/readerfeed/store';
-import { API_BASE_URL } from '@/lib/api/client';
+import { API_BASE_URL, refreshSession } from '@/lib/api/client';
 import { useAuthStore } from '@/stores/authStore';
 import { useOrgStore } from '@/stores/orgStore';
 import { useMusterStore } from '@/stores';
@@ -118,7 +118,7 @@ export default function MusterLocate({ assetId }: MusterLocateProps) {
       baseURL: API_BASE_URL,
       getToken: () => useAuthStore.getState().token,
       onUnauthorized: async () => {
-        try { return await useAuthStore.getState().refresh(); }
+        try { return await refreshSession(); }
         catch { return false; }
       },
       callbacks: {

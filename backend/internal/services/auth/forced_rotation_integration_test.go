@@ -13,13 +13,14 @@ import (
 	"github.com/stretchr/testify/require"
 	authmodels "github.com/trakrf/platform/backend/internal/models/auth"
 	"github.com/trakrf/platform/backend/internal/testutil"
+	"github.com/trakrf/platform/backend/internal/util/jwt"
 	"github.com/trakrf/platform/backend/internal/util/password"
 )
 
 // TRA-1135: a forced-rotation flag is only useful if setting a new password
 // takes it off. Both routes to a new password — the authenticated change
 // (TRA-1130) and the emailed reset token — write through
-// storage.UpdateUserPassword, so the clear belongs there and both are asserted
+// storage.updateUserPassword, so the clear belongs there and both are asserted
 // here to keep it that way.
 
 // seedFlaggedUser inserts a user already held at the change-password screen,
@@ -61,17 +62,18 @@ func TestChangePasswordClearsForcedRotation(t *testing.T) {
 
 	// A refused attempt must leave the user exactly where they were — still
 	// gated. Otherwise a wrong guess would open the app.
-	err := svc.ChangePassword(ctx, userID, authmodels.ChangePasswordRequest{
+	_, err := svc.ChangePassword(ctx, userID, nil, authmodels.ChangePasswordRequest{
 		CurrentPassword: "not-the-password",
 		NewPassword:     "chosen-pass1",
-	}, password.Compare, password.Hash)
+	}, "", "", password.Compare, password.Hash, jwt.Generate)
 	require.ErrorIs(t, err, ErrInvalidCurrentPassword)
 	assert.True(t, mustChangePassword(t, pool, userID), "a refused change must not clear the flag")
 
-	require.NoError(t, svc.ChangePassword(ctx, userID, authmodels.ChangePasswordRequest{
+	_, err = svc.ChangePassword(ctx, userID, nil, authmodels.ChangePasswordRequest{
 		CurrentPassword: "bootstrap1",
 		NewPassword:     "chosen-pass1",
-	}, password.Compare, password.Hash))
+	}, "", "", password.Compare, password.Hash, jwt.Generate)
+	require.NoError(t, err)
 	assert.False(t, mustChangePassword(t, pool, userID), "a successful change must clear the flag")
 }
 
@@ -87,10 +89,10 @@ func TestResetPasswordClearsForcedRotation(t *testing.T) {
 	// 64 hex chars, matching what generateResetToken emits — the column is
 	// varchar(64) and rejects anything longer.
 	const token = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-	require.NoError(t, store.CreatePasswordResetToken(ctx, userID, token, time.Now().Add(time.Hour)))
+	require.NoError(t, store.CreatePasswordResetToken(ctx, userID, "forced-rotation-reset@example.com", token, time.Now().Add(time.Hour)))
 
 	svc := NewService(pool, store, nil)
-	require.NoError(t, svc.ResetPassword(ctx, token, "chosen-pass1", password.Hash))
+	require.NoError(t, svc.ResetPassword(ctx, token, "chosen-pass1", password.Compare, password.Hash))
 
 	assert.False(t, mustChangePassword(t, pool, userID),
 		"reset-via-email must clear the flag too — it is a password the user chose")

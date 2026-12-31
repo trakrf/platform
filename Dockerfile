@@ -49,11 +49,9 @@ RUN set -eu; \
 FROM node:24-alpine AS frontend-builder
 WORKDIR /app
 
-# Build-time args for Vite (must be available when frontend builds)
-# NOTE: the environment banner is no longer baked at build time — it's
-# runtime-driven from the backend's ENVIRONMENT_LABEL env var (TRA-853).
-ARG VITE_SENTRY_DSN
-ENV VITE_SENTRY_DSN=$VITE_SENTRY_DSN
+# No environment-specific build args: the banner label and the Sentry DSN are
+# runtime config the backend injects into index.html, so one image serves
+# every environment.
 
 # Build metadata — same values passed to the backend stage. Exposed as VITE_*
 # so the Vite plugin can emit dist/version.json for curl-able drift detection

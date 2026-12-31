@@ -25,6 +25,10 @@ Every command here is `mqtt-rpcctl` with the broker URL in `MQTT_URL` (§8).
 | `offline (reboot)` / `offline (shutdown)` | someone asked for it over RPC | for a shutdown, power-cycle on site |
 | `offline` alone | the broker's Last Will: the daemon died or lost its link | check power and network |
 | `cloudserver_fault="…"` | the reader's own publishing entry is wrong; reads have stopped or will | "CloudServer faults" below |
+| `ANTENNA_FAULT="antenna N: 0309 …"` | the reader shut antenna N off: too much power is coming back. The others keep reading | check the antenna, its cable and both connectors. The daemon tries it once more, then lowers its power |
+| `READER_ERROR="0316 …"` | an error the reader ties to no antenna. It stays listed until the vendor app restarts | if the reads look right, nothing. If not, reboot the reader and see whether it comes back |
+| `power_reduced="antenna N: 30 to 27 dBm"` | antenna N faulted at 30 dBm and runs at 27 | "Reduced power" below |
+| `antenna_check_error="…"` | the daemon could not ask the reader about its antennas, twice running, or could not recover a faulted one. The text says which | if it stays on "busy", someone may be logged in as the daemon's user. If it says "not recovering", the daemon will not lower that antenna: fix the cable, or set the power by hand |
 
 **`golden=pending` with a healthy API.** `-watch` leaves the detail out while
 the API is healthy. Read the whole document with `mqtt-rpcctl status -base
@@ -54,6 +58,22 @@ credits the hardware RNG to the kernel at start. The vendor app's own MQTT
 client, which carries the reads, follows within seconds of `/API` serving,
 about 2 minutes into a healthy boot. The image has no `ss`; use
 `netstat -tn | grep 8883` on the reader to see both connections.
+
+## Reduced power
+
+The daemon lowers a faulted antenna 3 dB every 30 s until it runs, and stops at
+20 dBm. It never raises it again. An antenna that still shows `ANTENNA_FAULT` at
+20 dBm is off. The daemon tries it again every 10 minutes.
+
+- **A small reduction** (30 to 27) is an antenna or cable that is a marginal
+  match. It reads, at a shorter range.
+- **A reduction to 21 dBm or less** usually means nothing is connected, or the cable is
+  broken. The antenna no longer faults there, and very likely reads nothing.
+
+Fix the cause, then set the power again (`Reader.SetOperProfile`, or the
+antenna's setting in the platform). That clears the entry. If the antenna faults
+again, the reduction comes back within a few minutes. If a port is not in
+use, turn it off.
 
 ## CloudServer faults
 

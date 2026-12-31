@@ -11,6 +11,7 @@ import (
 	dto "github.com/prometheus/client_model/go"
 
 	"github.com/trakrf/platform/backend/internal/detection"
+	"github.com/trakrf/platform/backend/internal/errtrack/errtracktest"
 	"github.com/trakrf/platform/backend/internal/models/organization"
 	"github.com/trakrf/platform/backend/internal/models/outputdevice"
 	"github.com/trakrf/platform/backend/internal/storage"
@@ -449,5 +450,22 @@ func TestStage_PresenceRefreshSentOnCommitAndRollback(t *testing.T) {
 	again.OnCommit(true)
 	if r.driver.onCount() != 3 {
 		t.Fatalf("a committed scan must send the refresh, got %d drives", r.driver.onCount())
+	}
+}
+
+func TestStage_WritePanicIsReportedToSentry(t *testing.T) {
+	sent := errtracktest.Record(t)
+	r := newStageRig(t, dev(11, nil))
+	r.alarms.panicAt = 1
+
+	if _, err := r.stage.Detect(context.Background(), nil, detectInput(stageAt, read("EPC1", -50))); err == nil {
+		t.Fatal("a panic must return an error")
+	}
+
+	if got := len(sent.Events()); got != 1 {
+		t.Fatalf("want 1 Sentry event, got %d", got)
+	}
+	if site := sent.Events()[0].Tags["site"]; site != "geofence.alarm_write" {
+		t.Fatalf("site tag = %q", site)
 	}
 }

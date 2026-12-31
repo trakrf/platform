@@ -203,6 +203,12 @@ type OrgMember struct {
 	JoinedAt time.Time `json:"joined_at"`
 }
 
+// AddMemberRequest for POST /api/v1/orgs/:id/members
+type AddMemberRequest struct {
+	Email string `json:"email" validate:"required,email"`
+	Role  string `json:"role" validate:"required,oneof=viewer operator manager admin"`
+}
+
 // UpdateMemberRoleRequest for PUT /api/v1/orgs/:id/members/:userId
 type UpdateMemberRoleRequest struct {
 	Role string `json:"role" validate:"required,oneof=viewer operator manager admin"`

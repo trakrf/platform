@@ -1,4 +1,5 @@
 import { apiClient } from './client';
+import { TOKEN_TIMEOUT } from '@/lib/auth/tokenQueue';
 import type {
   UserProfile,
   Organization,
@@ -49,11 +50,15 @@ export const orgsApi = {
 
   // Org switching
   setCurrentOrg: (data: SetCurrentOrgRequest) =>
-    apiClient.post<SetCurrentOrgResponse>('/users/me/current-org', data),
+    apiClient.post<SetCurrentOrgResponse>('/users/me/current-org', data, TOKEN_TIMEOUT),
 
   // Members (Phase 3b)
   listMembers: (orgId: number) =>
     apiClient.get<{ data: OrgMember[] }>(`/orgs/${orgId}/members`),
+
+  // Superadmin-only: adds an existing account directly, no invitation email.
+  addMember: (orgId: number, email: string, role: string) =>
+    apiClient.post<MessageResponse>(`/orgs/${orgId}/members`, { email, role }),
 
   updateMemberRole: (orgId: number, userId: number, role: string) =>
     apiClient.put<MessageResponse>(`/orgs/${orgId}/members/${userId}`, { role }),

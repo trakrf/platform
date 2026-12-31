@@ -65,7 +65,7 @@ func setupTestRouter(t *testing.T, notificationRuntimes ...notification.RouteReg
 	readerConfigHandler := readerconfighandler.NewHandler(store, nil)
 	lookupHandler := lookuphandler.NewHandler(store)
 	healthHandler := healthhandler.NewHandler(nil, buildinfo.Info{Version: "test"}, time.Now())
-	frontendHandler := frontendhandler.NewHandler(fstest.MapFS{}, "frontend/dist", "")
+	frontendHandler := frontendhandler.NewHandler(fstest.MapFS{}, "frontend/dist", frontendhandler.AppConfig{})
 	readstreamHandler := readstreamhandler.NewHandler(readstreamsvc.New())
 	musterBC := mustering.NewBroadcaster()
 	musterEngine := mustering.NewEngine(store, musterBC, logger.Get())
@@ -110,6 +110,7 @@ func TestRouterRegistration(t *testing.T) {
 		{"GET", "/api/v1/orgs"},
 		{"POST", "/api/v1/orgs"},
 		{"GET", "/api/v1/orgs/1/members"},
+		{"POST", "/api/v1/orgs/1/members"},
 		{"PUT", "/api/v1/orgs/1/members/2"},
 		{"DELETE", "/api/v1/orgs/1/members/2"},
 		{"GET", "/api/v1/orgs/1/invitations"},
@@ -379,8 +380,8 @@ func TestRouter_AuditedStatic_405WithCorrectAllow(t *testing.T) {
 		// determination on the r.Route() sub-router mount.
 		{"/api/v1/orgs/abc", http.MethodPost, "GET, HEAD, PUT, DELETE"},
 		{"/api/v1/orgs/abc", http.MethodPatch, "GET, HEAD, PUT, DELETE"},
-		{"/api/v1/orgs/abc/members", http.MethodPost, "GET, HEAD"},
-		{"/api/v1/orgs/abc/members", http.MethodPut, "GET, HEAD"},
+		{"/api/v1/orgs/abc/members", http.MethodDelete, "GET, HEAD, POST"},
+		{"/api/v1/orgs/abc/members", http.MethodPut, "GET, HEAD, POST"},
 		{"/api/v1/orgs/abc/members/2", http.MethodGet, "PUT, DELETE"},
 		{"/api/v1/orgs/abc/members/2", http.MethodPatch, "PUT, DELETE"},
 		{"/api/v1/orgs/abc/invitations", http.MethodPut, "GET, HEAD, POST"},
@@ -446,6 +447,7 @@ func TestRouter_OrgsSubtree_RegisteredMethodsStill401(t *testing.T) {
 		{http.MethodPut, "/api/v1/orgs/abc"},
 		{http.MethodDelete, "/api/v1/orgs/abc"},
 		{http.MethodGet, "/api/v1/orgs/abc/members"},
+		{http.MethodPost, "/api/v1/orgs/abc/members"},
 		{http.MethodPut, "/api/v1/orgs/abc/members/2"},
 		{http.MethodDelete, "/api/v1/orgs/abc/members/2"},
 		{http.MethodGet, "/api/v1/orgs/abc/invitations"},

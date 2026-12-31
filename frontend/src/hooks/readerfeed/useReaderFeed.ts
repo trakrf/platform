@@ -15,7 +15,7 @@ import {
   BACKSTOP_TTL_SECONDS,
 } from '@/lib/readerfeed/store';
 import { openReadStream } from '@/lib/readerfeed/stream';
-import { API_BASE_URL } from '@/lib/api/client';
+import { API_BASE_URL, refreshSession } from '@/lib/api/client';
 import { useAuthStore } from '@/stores/authStore';
 import { useOrgStore } from '@/stores/orgStore';
 import type { ReaderFeedStatus, TagState } from '@/types/readerfeed';
@@ -94,7 +94,7 @@ export function useReaderFeed(filterReaderKey?: string, showAllAdverts = false):
       getToken: () => useAuthStore.getState().token,
       onUnauthorized: async () => {
         try {
-          return await useAuthStore.getState().refresh();
+          return await refreshSession();
         } catch {
           return false;
         }

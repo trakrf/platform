@@ -83,9 +83,13 @@ func main() {
 	client := cs463.New(baseURL, user, pass, 0)
 
 	adapter := cs463.NewAdapter(client, cs463.AdapterConfig{
+		Pinned:         !cfg.Reconcile,
 		AntennaCount:   cfg.AntennaCount,
 		DefaultAntenna: cfg.DefaultAntenna,
+		FirstAntenna:   cfg.FirstAntenna,
 		EventID:        cfg.EventID,
+		PowerStatePath: cs463.DefaultPowerStatePath,
+		ProfileFile:    cfg.ProfileFile,
 		Logger:         &logger,
 		// Every GPO off also goes through the kernel's GPIO lines, so it lands
 		// while the vendor app is wedged. Start and Stop drive all four off.
@@ -125,13 +129,27 @@ func main() {
 	d.SetUpdater(upd)
 	d.SetHost(host)
 	loadCredentialKey(d, &logger)
-	// Daemon.RotateCredential stays off, and unadvertised, until the reader has
-	// a readerd.CredentialWriter for its CloudServer login. It then takes
-	// readerd.NewBrokerTester(cfg.Broker, &logger), a credential.Store at
-	// credential.DefaultDir, and a restart that sends on the restart channel.
+	// Daemon.RotateCredential needs the broker login to come from the reader's
+	// CloudServer entry, where a new one can be saved. With READERD_BROKER_URL
+	// the login is in the environment: the method stays off and unadvertised.
+	if cfg.CloudServer != nil {
+		d.SetCredentialRotation(
+			readerd.CloudServerWriter{Source: *cfg.CloudServer, Set: func(ctx context.Context, id, user, pass string) error {
+				return adapter.WithSession(func() error { return client.SetCloudServerLogin(ctx, id, user, pass) })
+			}},
+			readerd.NewBrokerTester(cfg.Broker, &logger),
+			credential.Store{Dir: credential.DefaultDir},
+			func() {
+				select {
+				case restart <- struct{}{}:
+				default:
+				}
+			})
+	}
 	if err := d.Start(); err != nil {
 		logger.Fatal().Err(err).Msg("start daemon")
 	}
+	defer adapter.Close() // after d.Stop, which turns the outputs off first
 	defer d.Stop()
 
 	policy := readerd.DefaultHealthPolicy()
@@ -150,10 +168,15 @@ func main() {
 		CloudServer: func() string {
 			return d.CloudServerFault(cfg.CloudServer, time.Now())
 		},
-		Log: &logger,
+		Antennas:        adapter.CheckAntennas,
+		FaultRecovery:   adapter.EnsureFaultRecovery,
+		RecoverAntennas: adapter.RecoverAntennas,
+		Log:             &logger,
 	})
 	d.SetHealth(monitor.Health())
-	go monitor.Run(ctx)
+	mctx, stopMonitor := context.WithCancel(ctx)
+	defer stopMonitor() // first of the defers: Close waits for what it is doing
+	go monitor.Run(mctx)
 
 	logger.Info().
 		Str("base_topic", cfg.Broker.BaseTopic).

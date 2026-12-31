@@ -1,6 +1,8 @@
 package ratelimit
 
 import (
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -234,4 +236,138 @@ func TestLimiter_SweptKeyReturnsWithFullBucket(t *testing.T) {
 	d := lim.Allow("key-a")
 	require.True(t, d.Allowed)
 	require.Equal(t, 119, d.Remaining, "fresh bucket after eviction, one token consumed")
+}
+
+func TestLimiter_WindowedQuotaRefillsOverTheWindow(t *testing.T) {
+	clock := NewFakeClock(time.Date(2026, 4, 20, 12, 0, 0, 0, time.UTC))
+	lim := NewLimiter(Config{
+		Quota:         10,
+		Window:        24 * time.Hour,
+		Burst:         10,
+		IdleTTL:       24 * time.Hour,
+		SweepInterval: 24 * time.Hour,
+		Clock:         clock,
+	})
+	defer lim.Close()
+
+	for i := 0; i < 10; i++ {
+		require.Truef(t, lim.Allow("ip").Allowed, "request %d is within the daily quota", i+1)
+	}
+	d := lim.Allow("ip")
+	require.False(t, d.Allowed, "the 11th request in a day is denied")
+	require.Equal(t, 10, d.PolicyQuota)
+	require.Equal(t, 86400, d.PolicyWindowSec)
+	require.InDelta(t, (144 * time.Minute).Seconds(), d.RetryAfter.Seconds(), 1,
+		"one token refills every 24h/10 = 2h24m")
+
+	clock.Advance(144 * time.Minute)
+	require.True(t, lim.Allow("ip").Allowed, "one token is back after a tenth of the window")
+	require.False(t, lim.Allow("ip").Allowed)
+}
+
+func TestLimiter_RatePerMinuteStillAdvertisesSixtySecondWindow(t *testing.T) {
+	lim := NewLimiter(Config{RatePerMinute: 30, Burst: 5, SweepInterval: 0})
+	defer lim.Close()
+
+	d := lim.AnonDecision()
+	require.Equal(t, 30, d.PolicyQuota)
+	require.Equal(t, 60, d.PolicyWindowSec)
+}
+
+func TestLimiter_ChargeRefundGivesTheTokenBack(t *testing.T) {
+	clock := NewFakeClock(time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC))
+	lim := NewLimiter(Config{Quota: 2, Window: 24 * time.Hour, Burst: 2, Clock: clock})
+	defer lim.Close()
+
+	d, refund := lim.Charge("u")
+	require.True(t, d.Allowed)
+	require.Equal(t, 1, d.Remaining)
+	clock.Advance(200 * time.Millisecond) // the handler ran before the refund
+	refund()
+	refund() // a second call must not mint an extra token
+
+	d, _ = lim.Charge("u")
+	require.True(t, d.Allowed)
+	require.Equal(t, 1, d.Remaining, "the refunded token was returned exactly once")
+	d, _ = lim.Charge("u")
+	require.True(t, d.Allowed)
+
+	d, refund = lim.Charge("u")
+	require.False(t, d.Allowed, "quota spent")
+	require.Positive(t, d.RetryAfter)
+	refund()
+	d, _ = lim.Charge("u")
+	require.False(t, d.Allowed, "refunding a denied charge gives nothing back")
+}
+
+func TestLimiter_ChargeDeniedDoesNotDrainTheBucket(t *testing.T) {
+	clock := NewFakeClock(time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC))
+	lim := NewLimiter(Config{Quota: 1, Window: time.Hour, Burst: 1, Clock: clock})
+	defer lim.Close()
+
+	d, _ := lim.Charge("k")
+	require.True(t, d.Allowed)
+	for i := 0; i < 5; i++ {
+		d, _ = lim.Charge("k")
+		require.False(t, d.Allowed)
+	}
+	clock.Advance(time.Hour)
+	d, _ = lim.Charge("k")
+	require.True(t, d.Allowed, "denied charges must not push the refill further out")
+}
+
+// A charge denied while another is in flight must not eat the in-flight
+// one's refund: a double-click on the last attempt, where the first request
+// then fails, would otherwise lock the user out for hours.
+func TestLimiter_DeniedChargeDoesNotSpoilAnInFlightRefund(t *testing.T) {
+	clock := NewFakeClock(time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC))
+	lim := NewLimiter(Config{Quota: 3, Window: 24 * time.Hour, Burst: 3, Clock: clock})
+	defer lim.Close()
+
+	for i := 0; i < 2; i++ {
+		d, _ := lim.Charge("u")
+		require.True(t, d.Allowed)
+	}
+	last, refund := lim.Charge("u")
+	require.True(t, last.Allowed, "the last token")
+
+	clock.Advance(50 * time.Millisecond)
+	d, _ := lim.Charge("u")
+	require.False(t, d.Allowed, "the double-click is refused")
+
+	clock.Advance(50 * time.Millisecond)
+	refund() // the first request failed
+
+	d, _ = lim.Charge("u")
+	require.True(t, d.Allowed, "the refunded token is there for the retry")
+}
+
+// Concurrent denials on an empty bucket must leave it empty, not in debt.
+func TestLimiter_ConcurrentDenialsDoNotBuildDebt(t *testing.T) {
+	clock := NewFakeClock(time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC))
+	lim := NewLimiter(Config{Quota: 3, Window: 24 * time.Hour, Burst: 3, Clock: clock})
+	defer lim.Close()
+
+	for i := 0; i < 3; i++ {
+		d, _ := lim.Charge("ip")
+		require.True(t, d.Allowed)
+	}
+
+	var wg sync.WaitGroup
+	var allowed atomic.Int64
+	for i := 0; i < 2000; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if d, _ := lim.Charge("ip"); d.Allowed {
+				allowed.Add(1)
+			}
+		}()
+	}
+	wg.Wait()
+	require.Zero(t, allowed.Load())
+
+	clock.Advance(8 * time.Hour) // one token's refill at 3 per 24h
+	d, _ := lim.Charge("ip")
+	require.True(t, d.Allowed, "one refill period after the burst, a token is back")
 }

@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/trakrf/platform/backend/internal/detection"
+	"github.com/trakrf/platform/backend/internal/errtrack"
 	"github.com/trakrf/platform/backend/internal/storage"
 )
 
@@ -78,6 +79,7 @@ func (s *Stage) Detect(ctx context.Context, tx pgx.Tx, in storage.DetectInput) (
 	defer func() {
 		if p := recover(); p != nil {
 			metricEventWriteErrors.Inc()
+			errtrack.CapturePanic(ctx, "geofence.alarm_write", p, nil)
 			err = fmt.Errorf("alarm write panicked: %v\n%s", p, debug.Stack())
 		}
 	}()

@@ -4,7 +4,7 @@ import type { TabType } from '@/stores';
 import { ReaderState } from '@/worker/types/reader';
 import TabNavigation from '@/components/TabNavigation';
 import Header from '@/components/Header';
-import { Toaster } from 'react-hot-toast';
+import toast, { Toaster } from 'react-hot-toast';
 import { LoadingScreen, InventoryLoadingScreen, LocateLoadingScreen, HelpLoadingScreen, SettingsLoadingScreen } from '@/components/LoadingScreen';
 import { initOpenReplay, trackPageView } from '@/lib/openreplay';
 import { ErrorBoundary } from '@/components/ErrorBoundary';
@@ -67,10 +67,16 @@ export default function App() {
   // downloads the gated surface's chunk.
   const capabilityGate = useCapabilityRouteGate(activeTab);
   const isAuthenticated = useAuthStore((state) => state.isAuthenticated);
+  const takeovers = useAuthStore((state) => state.takeovers);
+  useEffect(() => {
+    if (takeovers) toast('Your account or organization changed in another tab, so this page was reloaded.');
+  }, [takeovers]);
   // Persisted token rehydrates synchronously, before the mount effect below
   // calls initialize() to flip isAuthenticated. Its presence on first paint
   // is the "answer not known yet" signal the auth gate needs (TRA-1057).
-  const hasPersistedToken = useAuthStore((state) => !!state.token);
+  // While the startup refresh is out the access token is already gone, but the
+  // answer is still not known.
+  const hasPersistedToken = useAuthStore((state) => !!state.token || state.isResumingSession);
   // TRA-1135 forced rotation. The profile is re-derived from the server on
   // every load, so it wins once it has landed; the persisted login user covers
   // the window before that. A session persisted before this field existed
@@ -347,9 +353,9 @@ export default function App() {
     return (
       <Suspense fallback={<LoadingComponent />}>
         {activeTab === 'reset-password' || activeTab === 'accept-invite' ? (
-          <Component token={token} />
+          <Component key={takeovers} token={token} />
         ) : (
-          <Component />
+          <Component key={takeovers} />
         )}
       </Suspense>
     );

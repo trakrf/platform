@@ -14,8 +14,19 @@ import (
 // runtime config has a home without re-plumbing the injection.
 const appConfigPlaceholder = "<!--__APP_CONFIG__-->"
 
-type appConfig struct {
+// AppConfig is the runtime config published to the SPA. Every field is read
+// from the pod's environment at the composition root, so one build serves
+// every environment.
+type AppConfig struct {
+	// EnvironmentLabel drives the banner and non-prod gates. Empty means
+	// production (no banner).
 	EnvironmentLabel string `json:"environmentLabel"`
+	// SentryDSN is the frontend Sentry project's DSN. Empty turns frontend
+	// error reporting off. A browser DSN is public by design.
+	SentryDSN string `json:"sentryDsn"`
+	// SentryEnvironment tags frontend events. It is the backend's APP_ENV, so
+	// both halves of one deploy report under the same environment name.
+	SentryEnvironment string `json:"sentryEnvironment"`
 }
 
 type Handler struct {
@@ -24,10 +35,9 @@ type Handler struct {
 	appConfigScript string
 }
 
-// NewHandler creates a new frontend handler instance. environmentLabel is the
-// runtime ENVIRONMENT_LABEL value (read at the composition root); it drives the
-// banner and non-prod gates in the SPA. Empty means production (no banner).
-func NewHandler(frontendFS fs.FS, distPath string, environmentLabel string) *Handler {
+// NewHandler creates a new frontend handler instance that injects cfg into
+// index.html.
+func NewHandler(frontendFS fs.FS, distPath string, cfg AppConfig) *Handler {
 	subFS, err := fs.Sub(frontendFS, distPath)
 	if err != nil {
 		panic("failed to create sub filesystem: " + err.Error())
@@ -38,7 +48,7 @@ func NewHandler(frontendFS fs.FS, distPath string, environmentLabel string) *Han
 	return &Handler{
 		fileServer:      cacheControlMiddleware(fileServer),
 		frontendFS:      frontendFS,
-		appConfigScript: buildAppConfigScript(environmentLabel),
+		appConfigScript: buildAppConfigScript(cfg),
 	}
 }
 
@@ -46,8 +56,8 @@ func NewHandler(frontendFS fs.FS, distPath string, environmentLabel string) *Han
 // onto window.__APP_CONFIG__. json.Marshal HTML-escapes '<' '>' '&' by default,
 // so any value containing "</script>" becomes "</script>" and cannot
 // break out of the inline <script> tag.
-func buildAppConfigScript(environmentLabel string) string {
-	b, err := json.Marshal(appConfig{EnvironmentLabel: environmentLabel})
+func buildAppConfigScript(cfg AppConfig) string {
+	b, err := json.Marshal(cfg)
 	if err != nil {
 		b = []byte(`{"environmentLabel":""}`)
 	}

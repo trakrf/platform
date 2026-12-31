@@ -21,6 +21,9 @@ import { jwtDecode } from 'jwt-decode';
 import { getTokenOrgId, ensureOrgContext } from './orgContext';
 import { useAuthStore } from '@/stores/authStore';
 import { orgsApi } from '@/lib/api/orgs';
+import { QueryObserver } from '@tanstack/react-query';
+import { queryClient } from '@/lib/queryClient';
+import { SESSION_CHANGED } from './tokenOrg';
 
 describe('getTokenOrgId', () => {
   beforeEach(() => {
@@ -132,6 +135,25 @@ describe('ensureOrgContext drift detection (TRA-812)', () => {
     const orgId = await ensureOrgContext();
     expect(orgId).toBe(42);
     expect(orgsApi.setCurrentOrg).not.toHaveBeenCalled();
+  });
+
+  it('asks again for lists that were requested with the token of the other org', async () => {
+    tokenWithOrg(7);
+    setProfileWithOrg(42);
+    let refuse!: (err: Error) => void;
+    const queryFn = vi
+      .fn()
+      .mockImplementationOnce(() => new Promise((_, reject) => (refuse = reject)))
+      .mockResolvedValue(['row of org 42']);
+    const list = new QueryObserver(queryClient, { queryKey: ['locations', 42], queryFn });
+    const stop = list.subscribe(() => {});
+
+    await ensureOrgContext();
+    refuse(new Error(SESSION_CHANGED));
+    await vi.waitFor(() => expect(list.getCurrentResult().data).toEqual(['row of org 42']));
+    expect(list.getCurrentResult().error).toBeNull();
+    stop();
+    queryClient.clear();
   });
 
   it('refreshes the token when JWT and profile disagree on org', async () => {

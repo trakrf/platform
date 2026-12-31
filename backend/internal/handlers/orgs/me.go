@@ -16,6 +16,7 @@ import (
 	"github.com/trakrf/platform/backend/internal/models/organization"
 	"github.com/trakrf/platform/backend/internal/models/user"
 	"github.com/trakrf/platform/backend/internal/storage"
+	"github.com/trakrf/platform/backend/internal/util/clientip"
 	"github.com/trakrf/platform/backend/internal/util/emailcheck"
 	"github.com/trakrf/platform/backend/internal/util/httputil"
 	"github.com/trakrf/platform/backend/internal/util/jwt"
@@ -128,8 +129,13 @@ func (h *Handler) SetCurrentOrg(w http.ResponseWriter, r *http.Request) {
 	// not worth the round-trip. The new pair supersedes for new requests.
 	accessToken, refreshToken, expiresIn, err := h.minter.MintTokenPair(
 		r.Context(), claims.UserID, claims.Email, &request.OrgID,
-		r.UserAgent(), clientIP(r), jwt.Generate,
+		r.UserAgent(), clientip.FromRequest(r),
+		storage.SessionProof{IssuedAt: claims.IssuedAtTime()}, jwt.Generate,
 	)
+	if errors.Is(err, storage.ErrStaleCredential) {
+		httputil.Respond401(w, r, middleware.Detail401InvalidOrExpiredToken, middleware.GetRequestID(r.Context()))
+		return
+	}
 	if err != nil {
 		httputil.WriteJSONError(w, r, http.StatusInternalServerError, modelerrors.ErrInternal,
 			"Failed to generate token", middleware.GetRequestID(r.Context()))
@@ -229,10 +235,14 @@ func (h *Handler) UpdateMe(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// Only a superadmin sets this. A user who could clear it would keep the
+	// password it exists to replace.
+	request.MustChangePassword = nil
+
 	// claims.UserID is the whole authorization story: there is no path param
 	// and no id in the body, so a caller can only ever edit themselves. That
 	// is the difference between this and the id-keyed PUT /users/{id}.
-	updated, err := h.storage.UpdateUser(r.Context(), claims.UserID, request)
+	updated, err := h.storage.UpdateOwnUser(r.Context(), claims.UserID, request, claims.IssuedAtTime())
 	if err != nil {
 		if errors.Is(err, modelerrors.ErrUserDuplicateEmail) {
 			httputil.WriteJSONError(w, r, http.StatusConflict, modelerrors.ErrConflict,
@@ -246,8 +256,8 @@ func (h *Handler) UpdateMe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if updated == nil {
-		// A valid session for a user that no longer exists — soft-deleted
-		// mid-session. There is no profile to return and nothing to re-auth as.
+		// The user was soft-deleted mid-session, or changed their password
+		// after this token was issued. Either way the session is over.
 		httputil.Respond401(w, r, "Session authentication required", middleware.GetRequestID(r.Context()))
 		return
 	}
@@ -273,29 +283,10 @@ func (h *Handler) UpdateMe(w http.ResponseWriter, r *http.Request) {
 	httputil.WriteJSON(w, http.StatusOK, map[string]any{"data": profile})
 }
 
-// clientIP returns the originating client IP for a request, preferring
-// X-Forwarded-For when proxied.
-func clientIP(r *http.Request) string {
-	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-		for i, c := range xff {
-			if c == ',' {
-				return xff[:i]
-			}
-		}
-		return xff
-	}
-	addr := r.RemoteAddr
-	for i := len(addr) - 1; i >= 0; i-- {
-		if addr[i] == ':' {
-			return addr[:i]
-		}
-	}
-	return addr
-}
-
 // RegisterMeRoutes registers /users/me endpoints.
 func (h *Handler) RegisterMeRoutes(r chi.Router) {
 	r.Get("/api/v1/users/me", h.GetMe)
 	r.Patch("/api/v1/users/me", h.UpdateMe)
-	r.Post("/api/v1/users/me/current-org", h.SetCurrentOrg)
+	// Before the handler, which saves the org before it issues the new tokens.
+	r.With(middleware.RequireFreshSession(h.storage)).Post("/api/v1/users/me/current-org", h.SetCurrentOrg)
 }
