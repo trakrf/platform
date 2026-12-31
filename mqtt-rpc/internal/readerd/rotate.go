@@ -171,7 +171,7 @@ func (d *Daemon) rotateCredential(ctx context.Context, req readerrpc.Request) re
 		// The kept-aside login refuses other rotations and updates meanwhile.
 		d.AbortGoingDown(rotationClaim)
 		log.Error().Err(err).Msg("credential rotation failed with the reader's login in doubt; putting the old one back")
-		d.after(d.powerDelay, func() { d.rollBack(&pending, "the new login could not be saved cleanly") })
+		d.after(d.powerDelay, func() { d.rollBack(&pending, "the new login could not be saved cleanly", false) })
 		return refuseRotation(req, "the new login could not be saved cleanly; the reader is putting the old one back, see its status")
 	}
 	if err != nil {
