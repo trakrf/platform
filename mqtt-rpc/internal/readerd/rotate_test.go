@@ -186,6 +186,12 @@ func TestRotate_ALoginInDoubtIsPutBackBeforeTheRestart(t *testing.T) {
 	assert.Equal(t, []credential.Login{r.d.currentLogin()}, r.writer.written())
 	assert.Equal(t, 1, r.restarted(), "restarts once the old login is in place")
 	assert.True(t, r.d.goingDown() != "", "no update starts before the restart")
+	// Nothing was waited for here, so neither text may name a time limit.
+	var doc readerrpc.StatusDoc
+	require.NoError(t, json.Unmarshal(r.d.statusDoc(true), &doc))
+	require.NotNil(t, doc.Credential)
+	assert.Equal(t, "the new login could not be saved cleanly", doc.Credential.Error)
+	assert.NotContains(t, r.logs.String(), "not proven in time")
 }
 
 // notDurableStore saves the pending rotation, then reports that the directory

@@ -129,7 +129,7 @@ func TestCredentialProbation_NoAnswerInTimeRollsBack(t *testing.T) {
 	assert.Nil(t, r.pending(t))
 	require.NotNil(t, r.status(t))
 	assert.Equal(t, readerrpc.CredentialStateRolledBack, r.status(t).State)
-	assert.NotEmpty(t, r.status(t).Error)
+	assert.Equal(t, "no rpc answered on the new login within 1m0s", r.status(t).Error)
 	assert.Equal(t, 1, r.restarts, "restart onto the old login")
 
 	r.d.answered()
