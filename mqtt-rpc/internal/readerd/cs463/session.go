@@ -11,6 +11,10 @@ import (
 // session too, so it must not repeat on every retry.
 const ownClearEvery = 5 * time.Minute
 
+// ownClearRetry is that time when the forced logout, or the login after it, gave
+// an error. One more can free the reader, so the wait is short.
+const ownClearRetry = time.Minute
+
 // refused keeps the holder for the status and returns the busy error.
 func (a *Adapter) refused(h Holder) error {
 	a.lockedOut.Store(&h.IP)
@@ -40,12 +44,16 @@ func (a *Adapter) login(ctx context.Context, force bool) (string, error) {
 		return "", err
 	}
 	if session == "" {
+		// Stored now: the forced logout below can fail, and the status must still
+		// show the lockout.
+		busy := a.refused(holder)
 		own := holder.Own && time.Since(a.ownCleared) >= ownClearEvery
 		if !force && !a.disarmed && !own {
-			return "", a.refused(holder)
+			return "", busy
 		}
 		if own {
-			a.ownCleared = time.Now()
+			// The short wait, until the reader answers that the clear did not help.
+			a.ownCleared = time.Now().Add(ownClearRetry - ownClearEvery)
 		}
 		// forceLogout is not per-user: it ends ALL reader sessions, a person in the
 		// vendor UI included. So it is never silent. Waiting out the session timeout
@@ -59,6 +67,9 @@ func (a *Adapter) login(ctx context.Context, force bool) (string, error) {
 			return "", err
 		}
 		if session == "" {
+			if own {
+				a.ownCleared = time.Now()
+			}
 			return "", a.refused(holder)
 		}
 	}
