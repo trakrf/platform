@@ -437,7 +437,8 @@ After a reboot the daemon is back on the broker in about half a minute (see
             "antenna_faults": [{"antenna": 3, "code": "0309", "detail": "Reverse Power Too High – may be antenna mismatch",
                                 "reflected_dbm": 31.7, "threshold_dbm": 24}],               // absent when none
             "power_reduced": [{"antenna": 4, "requested_dbm": 30, "applied_dbm": 27}],     // absent when none
-            "antenna_check_error": "reader busy"}}  // the check failed twice running; the two lists are the last known
+            "antenna_check_error": "reader busy",  // the check failed twice running; the two lists are the last known
+            "session": "locked_out", "session_held_by": "127.0.0.1"}}  // absent after a good login
 // before a planned outage, and after it via Stop. reason is "auto-recovery"
 // (the daemon's own), or "reboot" / "shutdown" (Reader.Reboot / Reader.Shutdown):
 {"online": false, "reason": "auto-recovery", "version": "…", "health": {…}}
@@ -451,6 +452,19 @@ from qos 0, cleanSession or TLSv1.2 is listed too. The rules and the reasons
 for them are in `deploy/edge/mqtt-rpc/README.md` ("The golden CloudServer").
 The entry is re-checked on every probe, independently of `/API`, and the chain
 on every broker handshake.
+
+`session` is `locked_out` while the reader refuses the daemon's login because a
+session of its user is held: the reader allows one session for each user.
+`session_held_by` is the address that holds it. Nothing that needs a session
+works during that time: the reconcile, the heartbeat step, a profile write.
+Reads and the outputs continue. If the holder is the daemon's own user at the
+reader itself, the session is one the daemon lost (its login timed out and the
+reader completed it later). The daemon then forces a logout, which ends every
+user's session, and logs in again. If that does not help, it waits 5 minutes
+before the next forced logout. It does not log out a session from another
+address, unless the daemon has the inventory event stopped: the holder logs
+out, or an operator sends `"force": true` with `Reader.GetOperProfile` or
+`Reader.SetOperProfile`.
 
 It is published when the health changes and on every reconnect, and not on
 every probe. To read it: `MQTT_URL=… mqtt-rpcctl status -base <base topic>`

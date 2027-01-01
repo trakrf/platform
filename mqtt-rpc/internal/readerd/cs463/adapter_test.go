@@ -20,7 +20,10 @@ import (
 type fakeOps struct {
 	session  string
 	holderIP string
-	loginErr error
+	// holderOwn: the held session is the daemon's lost one. stuck: a forced
+	// logout does not free it.
+	holderOwn, stuck bool
+	loginErr         error
 
 	profiles []Profile // returned in order across GetActiveProfile calls; last repeats
 	profErr  error
@@ -87,19 +90,19 @@ type fakeOps struct {
 	callOrder []string
 }
 
-func (f *fakeOps) Login(ctx context.Context) (session, holderIP string, err error) {
+func (f *fakeOps) Login(ctx context.Context) (session string, holder Holder, err error) {
 	f.callOrder = append(f.callOrder, "Login")
 	if f.loginErr != nil {
-		return "", "", f.loginErr
+		return "", Holder{}, f.loginErr
 	}
 	if f.holderIP != "" {
-		return "", f.holderIP, nil
+		return "", Holder{IP: f.holderIP, Own: f.holderOwn}, nil
 	}
 	s := f.session
 	if s == "" {
 		s = "sess1"
 	}
-	return s, "", nil
+	return s, Holder{}, nil
 }
 
 func (f *fakeOps) Logout(ctx context.Context, session string) error {
@@ -110,7 +113,9 @@ func (f *fakeOps) Logout(ctx context.Context, session string) error {
 
 func (f *fakeOps) ForceLogout(ctx context.Context) error {
 	f.forced = true
-	f.holderIP = "" // a forced logout frees the held session
+	if !f.stuck {
+		f.holderIP = "" // a forced logout frees the held session
+	}
 	return nil
 }
 
