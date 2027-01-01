@@ -140,6 +140,40 @@ func TestListCurrentLocations_SeenBounds_CopiedFromResponse(t *testing.T) {
 	}
 }
 
+// The bounds apply to the newest scan of each asset. An asset that moved after
+// seen_before must not come back at the place it was before.
+func TestListCurrentLocations_SeenBefore_AppliesToLatestScan(t *testing.T) {
+	store, cleanup := testutil.SetupTestDB(t)
+	defer cleanup()
+	pool := store.Pool().(*pgxpool.Pool)
+	orgID := testutil.CreateTestAccount(t, pool)
+	defer testutil.CleanupTestAccounts(t, pool)
+
+	now := time.Now().UTC().Truncate(time.Minute)
+	older := now.Add(-3 * time.Hour)
+	bound := now.Add(-2 * time.Hour)
+	newer := now.Add(-time.Hour)
+
+	oldLoc := seedLocationForReports(t, pool, orgID, "MOVED-OLD", older.Add(-time.Hour), nil)
+	newLoc := seedLocationForReports(t, pool, orgID, "MOVED-NEW", older.Add(-time.Hour), nil)
+	asset := seedAssetForReports(t, pool, orgID, "MOVED", older.Add(-time.Hour), nil)
+	seedScan(t, pool, orgID, asset, oldLoc, older)
+	seedScan(t, pool, orgID, asset, newLoc, newer)
+	testutil.RefreshAssetScanLatest(t, pool)
+	handler := NewHandler(store)
+
+	code, resp := doListCurrent(t, handler, orgID, "")
+	require.Equal(t, http.StatusOK, code)
+	require.Len(t, resp.Data, 1)
+	require.NotNil(t, resp.Data[0].LocationExternalKey)
+	require.Equal(t, "MOVED-NEW", *resp.Data[0].LocationExternalKey)
+
+	code, resp = doListCurrent(t, handler, orgID, seenQuery(nil, &bound, ""))
+	require.Equal(t, http.StatusOK, code)
+	assert.Empty(t, resp.Data)
+	assert.Equal(t, 0, resp.TotalCount)
+}
+
 func TestListCurrentLocations_SeenBounds_InvalidTimestamp400(t *testing.T) {
 	store, cleanup := testutil.SetupTestDB(t)
 	defer cleanup()
