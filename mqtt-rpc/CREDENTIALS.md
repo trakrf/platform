@@ -168,7 +168,8 @@ the rotation by hand over SSH (these steps are not tested on a reader):
 3. Delete `/opt/trakrf/credential/previous`.
 4. Start the daemon: `systemctl start mqtt-rpcd`.
 
-The status document then shows the `pending` state until the next rotation.
+If you did step 3, the status document then shows the `pending` state until
+the next rotation.
 
 A rollback puts the old login back by a path of its own. It never writes the
 failed login again, another changed field does not undo it, and it sends the
