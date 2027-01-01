@@ -379,6 +379,31 @@ func TestCredentialProbation_NewLoginNeverSaved_ALoginSetByHandMeanwhileStays(t 
 	}
 }
 
+// The first try is checked too: the login can change right after the start.
+func TestCredentialProbation_NewLoginNeverSaved_ALoginSetByHandBeforeTheFirstTryStays(t *testing.T) {
+	r := newProbationRig(t, oldLogin, savedRotation())
+	r.d.startCredentialProbation()
+	r.writer.current = credential.Login{Username: "rdr-c", Password: "by-hand"}
+
+	r.fire()
+
+	assert.Empty(t, r.writer.written(), "the login set by hand is not replaced")
+	assert.Nil(t, r.pending(t), "the rotation is over")
+	assert.Equal(t, readerrpc.CredentialStateRolledBack, r.status(t).State)
+	assert.Equal(t, "the reader's login was changed outside the rotation", r.status(t).Error)
+}
+
+// Accepted limit: the new password is not kept, so in a rotation that keeps the
+// username a password set by hand looks like the new login, and is replaced.
+func TestCredentialProbation_NewLoginNeverSaved_SameUsernameByHandIsReplaced(t *testing.T) {
+	r := newProbationRig(t, oldLogin, &credential.Pending{From: oldLogin, To: oldLogin.Username})
+	r.d.startCredentialProbation()
+	r.writer.current = credential.Login{Username: oldLogin.Username, Password: "by-hand"}
+	r.fire()
+	assert.Equal(t, []credential.Login{oldLogin}, r.writer.written())
+	assert.Nil(t, r.pending(t))
+}
+
 // Only a login that is surely someone else's stops the save.
 func TestCredentialProbation_NewLoginNeverSaved_TheNextTrySavesTheOldLogin(t *testing.T) {
 	for name, entry := range map[string]struct {
