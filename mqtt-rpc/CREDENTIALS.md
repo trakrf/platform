@@ -149,10 +149,13 @@ If the daemon stops after it kept the old login aside, and starts again on the
 old login, it did not see the new login saved. The reader's app may still
 complete that save. So, 2 s after its start, the daemon saves the old login
 again, and forgets the kept-aside login only once that save is done. If the
-save fails, it tries again every 60 s (the switch timeout). Until then the
-status document stays `pending` with an `error`, and another rotation or a
-`Daemon.Update` is refused. It does not restart: it is on the old login
-already.
+save fails, it tries again every 60 s (the switch timeout). Before each try it
+reads the entry. If the entry shows a login that is neither the old nor the new
+one, the daemon leaves it there and ends the rotation: the status is
+`rolled_back`, and `error` says the login was changed outside the rotation.
+Until then the status document stays `pending` with an `error`, and another
+rotation or a `Daemon.Update` is refused. It does not restart: it is on the old
+login already.
 
 That save can fail for ever, for example when the web user lost the
 `CloudServer=3` right. Correct the cause first. If that is not possible, end
@@ -161,7 +164,7 @@ the rotation by hand over SSH (these steps are not tested on a reader):
 1. Stop the daemon: `systemctl stop mqtt-rpcd`. While it runs, its next try
    can undo a rotation that starts after step 3.
 2. Check that the entry in `/opt/EmbeddedGlassFish/config/CloudServer` shows
-   the old login.
+   the old login. If it does not, skip step 3.
 3. Delete `/opt/trakrf/credential/previous`.
 4. Start the daemon: `systemctl start mqtt-rpcd`.
 
