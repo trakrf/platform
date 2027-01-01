@@ -20,6 +20,8 @@ func TestSummarizeStatus(t *testing.T) {
 			`online v1 api=healthy golden=applied READER_ERROR="0316"`},
 		{"antenna fault", `{"online":true,"version":"v1","health":{"api":"healthy","golden_config":"applied","antenna_faults":[{"antenna":3,"code":"0309","detail":"Reverse Power Too High"}],"power_reduced":[{"antenna":4,"requested_dbm":30,"applied_dbm":27}],"antenna_check_error":"reader busy"}}`,
 			`online v1 api=healthy golden=applied ANTENNA_FAULT="antenna 3: 0309 Reverse Power Too High" power_reduced="antenna 4: 30 to 27 dBm" antenna_check_error="reader busy"`},
+		{"session locked out", `{"online":true,"version":"v1","health":{"api":"healthy","golden_config":"applied","session":"locked_out","session_held_by":"127.0.0.1"}}`,
+			"online v1 api=healthy golden=applied session=locked_out held_by=127.0.0.1"},
 		{"planned offline", `{"online":false,"reason":"auto-recovery","version":"v1"}`,
 			"offline (auto-recovery) v1"},
 		{"operator reboot", `{"online":false,"reason":"reboot","version":"v1"}`,

@@ -203,18 +203,20 @@ func (d *Daemon) credentialTimedOut() {
 		// Judged: a later read proves nothing, and rollBack can go on for long.
 		d.client.Unsubscribe(d.cfg.Broker.ReadsTopic)
 	}
-	d.rollBack(p, missing)
+	d.rollBack(p, missing, true)
 }
 
 // rollBack puts the old login back and restarts onto it. p is the probation
-// its caller took, and missing the proof that did not come.
+// its caller took, and missing the proof that did not come. timedOut says the
+// caller waited the switch timeout for that proof; a save that failed waited
+// for nothing, and its texts name no time limit.
 //
 // If the old login cannot be saved, it tries again from this process, one
 // switch timeout later, for as long as it takes. It does not restart to try
 // again: the write fails while the reader's app is down, and a restart then
 // could leave the app stopped halfway through the monitor's restart of it. The
 // old login stays kept aside meanwhile, which also refuses another rotation.
-func (d *Daemon) rollBack(p *credential.Pending, missing string) {
+func (d *Daemon) rollBack(p *credential.Pending, missing string, timedOut bool) {
 	to := p.To
 	log := d.log.With().Str("from", p.From.Username).Str("to", to).Logger()
 	if err := d.rot.writer.RestoreCredential(p.From); err != nil {
@@ -228,7 +230,7 @@ func (d *Daemon) rollBack(p *credential.Pending, missing string) {
 			d.setCredentialInfo(readerrpc.CredentialInfo{Username: to, State: readerrpc.CredentialStatePending,
 				At: p.At.UTC().Format(time.RFC3339), Error: stuck})
 		}
-		d.after(wait, func() { d.rollBack(p, missing) })
+		d.after(wait, func() { d.rollBack(p, missing, timedOut) })
 		return
 	}
 	// Before the pending record goes: from here to the restart no update may start.
@@ -236,8 +238,13 @@ func (d *Daemon) rollBack(p *credential.Pending, missing string) {
 	if err := d.rot.store.ClearPending(); err != nil {
 		log.Error().Err(err).Msg("clear pending rotation failed")
 	}
-	log.Error().Dur("timeout", d.credentialSwitchTimeout()).Str("missing", missing).Msg("new broker login not proven in time; old login restored, restarting onto it")
+	if timedOut {
+		log.Error().Dur("timeout", d.credentialSwitchTimeout()).Str("missing", missing).Msg("new broker login not proven in time; old login restored, restarting onto it")
+		missing += " within " + d.credentialSwitchTimeout().String()
+	} else {
+		log.Error().Msg("new broker login could not be saved cleanly; old login restored, restarting onto it")
+	}
 	d.setCredentialInfo(readerrpc.CredentialInfo{Username: to, State: readerrpc.CredentialStateRolledBack,
-		At: d.now().UTC().Format(time.RFC3339), Error: missing + " within " + d.credentialSwitchTimeout().String()})
+		At: d.now().UTC().Format(time.RFC3339), Error: missing})
 	d.after(d.powerDelay, d.rot.restart)
 }

@@ -128,6 +128,11 @@ file decides both times, not the reader's reply: a write whose reply was lost
 still counts once the file shows it, and a put-back that was acknowledged does
 not count until the file shows the old login.
 
+One other change counts as none: an empty `region` on that entry that comes back
+with a value. `commission.sh` creates the entry with no region, and the form has
+no empty choice, so the first save sends its first one (`af-south-1`). A region
+that was set must still not change.
+
 A save that got no answer is not a refused one: the reader's app may still
 apply it later. With the file unchanged, it counts as refused only once the app
 has answered the put-back.

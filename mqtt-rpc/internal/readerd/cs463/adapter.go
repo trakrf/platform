@@ -22,7 +22,7 @@ import (
 // *Client satisfies it; tests inject a fake. Keeping it small keeps the adapter
 // testable without an HTTP round-trip.
 type readerOps interface {
-	Login(ctx context.Context) (session, holderIP string, err error)
+	Login(ctx context.Context) (session string, holder Holder, err error)
 	Logout(ctx context.Context, session string) error
 	ForceLogout(ctx context.Context) error
 	GetActiveProfile(ctx context.Context, session string) (Profile, error)
@@ -77,7 +77,6 @@ type AdapterConfig struct {
 // SetOperProfile's fake does not have to implement the whole entity surface.
 type reconcileOps interface {
 	entityOps
-	Login(ctx context.Context) (session, holderIP string, err error)
 	Logout(ctx context.Context, session string) error
 	EnableEvent(ctx context.Context, session, eventID string, enable bool) error
 }
@@ -98,6 +97,10 @@ type Adapter struct {
 	disarmed   bool // the inventory event was stopped and not yet started again
 	stopUnsure bool // a stop failed, so it may still land (see currentProfile)
 	reduced    []readerrpc.PowerReduction
+	ownCleared time.Time // see login; zero after a good login
+	// lockedOut is the holder's address while the reader refuses the daemon's
+	// login. A good login sets it to nil.
+	lockedOut atomic.Pointer[string]
 
 	// gpoPortsMu guards ONLY the gpoPorts map's lookup/lazy-create step — it is
 	// never held across a reader HTTP call. Each port gets its OWN portGPO
@@ -164,12 +167,9 @@ func (a *Adapter) ports() []int {
 // before the next, per the single-session lock).
 func (a *Adapter) ensureProfile(ctx context.Context) error {
 	// Phase A (/API): does our profile already exist?
-	session, holderIP, err := a.ops.Login(ctx)
+	session, err := a.login(ctx, false)
 	if err != nil {
 		return err
-	}
-	if session == "" {
-		return busyErr(holderIP)
 	}
 	profiles, err := a.rec.ListProfileIDs(ctx, session)
 	if err != nil {
@@ -514,12 +514,9 @@ func (a *Adapter) GetStatus(ctx context.Context) (readerrpc.Status, error) {
 		return readerrpc.Status{}, err
 	}
 	defer unlock()
-	session, holderIP, err := a.ops.Login(ctx)
+	session, err := a.login(ctx, false)
 	if err != nil {
 		return readerrpc.Status{}, err
-	}
-	if session == "" {
-		return readerrpc.Status{}, busyErr(holderIP)
 	}
 	defer func() { _ = a.ops.Logout(ctx, session) }()
 
@@ -550,41 +547,6 @@ func (a *Adapter) WithSession(f func() error) error {
 
 func busyErr(holderIP string) error {
 	return &readerrpc.BusyError{HeldBy: holderIP}
-}
-
-// login opens an /API session, force-logging-out a held session first when force
-// is set. On a busy reader without force it returns a *readerrpc.BusyError. It
-// always forces while the daemon has the inventory event stopped: whoever took the
-// slot would otherwise keep the reader silent until they log out.
-func (a *Adapter) login(ctx context.Context, force bool) (string, error) {
-	session, holderIP, err := a.ops.Login(ctx)
-	if err != nil {
-		return "", err
-	}
-	if session != "" {
-		return session, nil
-	}
-	if !force && !a.disarmed {
-		return "", busyErr(holderIP)
-	}
-	// The daemon logs in as its own reader user, so a held slot for that user
-	// is normally the daemon's own leftover session. But forceLogout is not
-	// per-user: it ends ALL reader sessions, a person in the vendor UI included.
-	// It stays the last resort, operator-confirmed (force=true) or to start reads
-	// again, and is never silent. Waiting out the session timeout instead does not fit the 10 s RPC
-	// budget, so it is not attempted.
-	a.log.Warn().Str("held_by", holderIP).Bool("force", force).Bool("reads_stopped", a.disarmed).Msg("reader session held; forcing logout of all reader sessions (vendor UI included)")
-	if err := a.ops.ForceLogout(ctx); err != nil {
-		return "", fmt.Errorf("cs463: force logout: %w", err)
-	}
-	session, holderIP, err = a.ops.Login(ctx)
-	if err != nil {
-		return "", err
-	}
-	if session == "" {
-		return "", busyErr(holderIP)
-	}
-	return session, nil
 }
 
 // antennaConfigs builds per-antenna enabled+power for ports 1..count, sorted by

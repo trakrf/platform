@@ -168,6 +168,7 @@ func main() {
 		CloudServer: func() string {
 			return d.CloudServerFault(cfg.CloudServer, time.Now())
 		},
+		Session:         adapter.SessionLock,
 		Antennas:        adapter.CheckAntennas,
 		FaultRecovery:   adapter.EnsureFaultRecovery,
 		RecoverAntennas: adapter.RecoverAntennas,

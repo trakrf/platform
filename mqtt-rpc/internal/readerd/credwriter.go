@@ -25,7 +25,8 @@ const credentialSettle = 5 * time.Second
 // daemon reads it from the same file at start. Set changes the login through
 // the reader's app (cs463.Client.SetCloudServerLogin); the file is then read
 // back, and the write counts only if the entry carries the new login and
-// nothing else in the file changed.
+// nothing else in the file changed, but for an empty region that the reader's
+// form filled in (see loginChange).
 //
 // No error from here carries a password.
 type CloudServerWriter struct {
@@ -203,7 +204,14 @@ func loginChange(before, after []byte, serverID string) (l credential.Login, dif
 			if target && (k == "username" || k == "password") {
 				continue
 			}
-			if old, ok := was[i][k]; !ok || !bytes.Equal(old, v) {
+			old, ok := was[i][k]
+			if target && k == "region" && string(old) == `""` {
+				// The reader's Modify form has no empty region to send back,
+				// so the first save of an entry made without one fills in
+				// the form's first. A region that was set must not change.
+				continue
+			}
+			if !ok || !bytes.Equal(old, v) {
 				differs = fmt.Errorf("CloudServer entry %d: %q changed", i, k)
 				break
 			}

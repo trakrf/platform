@@ -94,6 +94,9 @@ type MonitorDeps struct {
 	// every tick so an operator's fix, or a firmware update reverting one,
 	// shows without a daemon restart. nil checks nothing.
 	CloudServer func() string
+	// Session reports whether the reader refused the adapter's last login, and
+	// the address that held the session. nil checks nothing.
+	Session func() (heldBy string, locked bool)
 	// Antennas returns the antennas the reader has shut off and the ones running
 	// lowered. It is called every tick /API is healthy and the config is not
 	// pending. RecoverAntennas tries the faulted ones again, given how many checks,
@@ -223,6 +226,7 @@ func (m *Monitor) Tick(ctx context.Context) {
 	default:
 		m.unhealthy(ctx, now, &h)
 	}
+	m.checkSession(&h) // last: the steps above log in
 	m.set(h)
 }
 

@@ -17,6 +17,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/cookiejar"
 	"net/url"
@@ -76,9 +77,19 @@ type Profile struct {
 // --- XML wire types -------------------------------------------------------
 
 type xmlError struct {
-	Code           string `xml:"code,attr"`
-	Msg            string `xml:"msg,attr"`
-	AlreadyLoginIP string `xml:"alreadyLoginIP,attr"`
+	Code             string `xml:"code,attr"`
+	Msg              string `xml:"msg,attr"`
+	AlreadyLoginIP   string `xml:"alreadyLoginIP,attr"`
+	AlreadyLoginUser string `xml:"alreadyLoginUser,attr"`
+}
+
+// Holder is who holds the reader's session when a login is refused.
+type Holder struct {
+	IP string
+	// Own: the daemon's own user holds it, from the reader itself. That is a
+	// session the daemon lost: its login timed out, and the reader completed it
+	// afterwards. A person's session comes from a workstation address.
+	Own bool
 }
 
 type xmlAck struct {
@@ -128,25 +139,26 @@ func (c *Client) do(ctx context.Context, params url.Values, out any) error {
 // --- session ops ----------------------------------------------------------
 
 // Login authenticates and returns a session id. On the single-session lock
-// (code -10) it returns session=="" and holderIP set (not an error) so callers
+// (code -10) it returns session=="" and the holder (not an error) so callers
 // can surface a "busy" state and optionally force.
-func (c *Client) Login(ctx context.Context) (session, holderIP string, err error) {
+func (c *Client) Login(ctx context.Context) (session string, holder Holder, err error) {
 	params := url.Values{"command": {"login"}, "username": {c.user}, "password": {c.pass}}
 	var ack xmlAck
 	if err := c.do(ctx, params, &ack); err != nil {
-		return "", "", err
+		return "", Holder{}, err
 	}
-	if ack.Error != nil {
-		if ack.Error.Code == "-10" {
-			return "", ack.Error.AlreadyLoginIP, nil // busy, not an error
+	if e := ack.Error; e != nil {
+		if e.Code == "-10" {
+			own := e.AlreadyLoginUser == c.user && net.ParseIP(e.AlreadyLoginIP).IsLoopback()
+			return "", Holder{IP: e.AlreadyLoginIP, Own: own}, nil // busy, not an error
 		}
-		return "", "", fmt.Errorf("cs463: login failed: %s", ack.Error.Msg)
+		return "", Holder{}, fmt.Errorf("cs463: login failed: %s", e.Msg)
 	}
 	session = parseSessionID(ack.Ack)
 	if session == "" {
-		return "", "", fmt.Errorf("cs463: login ok but no session_id in %q", ack.Ack)
+		return "", Holder{}, fmt.Errorf("cs463: login ok but no session_id in %q", ack.Ack)
 	}
-	return session, "", nil
+	return session, Holder{}, nil
 }
 
 // LoginServlet performs the reader's web-UI form login (POST /Login) so the
@@ -205,8 +217,8 @@ func (c *Client) LogoutServlet(ctx context.Context) error {
 }
 
 // ForceLogout clears every held reader session, for ALL users — a person in the
-// vendor UI included. It needs no root: the daemon's own user can issue it. It is
-// invoked only on an operator-confirmed force, and the adapter logs it at warn.
+// vendor UI included. It needs no root: the daemon's own user can issue it. The
+// adapter decides when (see Adapter.login) and logs it at warn.
 func (c *Client) ForceLogout(ctx context.Context) error {
 	params := url.Values{"command": {"forceLogout"}, "username": {c.user}, "password": {c.pass}}
 	var ack xmlAck

@@ -47,12 +47,9 @@ func (a *Adapter) reconcile(ctx context.Context) error {
 		return err
 	}
 
-	session, holderIP, err := a.rec.Login(ctx)
+	session, err := a.login(ctx, false)
 	if err != nil {
 		return err
-	}
-	if session == "" {
-		return busyErr(holderIP)
 	}
 	defer func() { _ = a.rec.Logout(ctx, session) }()
 
@@ -93,12 +90,9 @@ func (a *Adapter) ReconcileHeartbeat(ctx context.Context) error {
 		return err
 	}
 	defer unlock()
-	session, holderIP, err := a.rec.Login(ctx)
+	session, err := a.login(ctx, false)
 	if err != nil {
 		return err
-	}
-	if session == "" {
-		return busyErr(holderIP)
 	}
 	defer func() { _ = a.rec.Logout(ctx, session) }()
 

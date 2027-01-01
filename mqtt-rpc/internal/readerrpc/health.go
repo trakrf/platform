@@ -22,6 +22,9 @@ const (
 	APIUnreachable = "unreachable"
 )
 
+// SessionLockedOut is Health.Session while the reader refuses the daemon's login.
+const SessionLockedOut = "locked_out"
+
 // Recovery actions the daemon takes on a wedged reader, in ladder order.
 const (
 	RecoveryAppRestart = "app_restart"
@@ -82,6 +85,12 @@ type Health struct {
 	// AntennaCheckError says why the antennas could not be checked. While it is
 	// set, the two lists above are the last known ones.
 	AntennaCheckError string `json:"antenna_check_error,omitempty"`
+	// Session is SessionLockedOut while the reader refuses the daemon's login
+	// because a session of its user is held, and SessionHeldBy is the address
+	// that holds it. Nothing that needs a session works until the holder logs
+	// out. Both are absent after a good login.
+	Session       string `json:"session,omitempty"`
+	SessionHeldBy string `json:"session_held_by,omitempty"`
 }
 
 // StatusDoc is the retained document on <base>/status. The daemon's MQTT Last

@@ -2,6 +2,7 @@ package cs463
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -135,20 +136,24 @@ func TestSetCloudServerLogin_LogsOutAfterTheCallersDeadline(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	f.srv.Config.Handler = cancelAfterPost(f.srv.Config.Handler, cancel)
 
-	if err := New(f.srv.URL, "trakrf", "pw", 0).SetCloudServerLogin(ctx, "TrakRF mqtt-rpc MQTT Server", "new-user", "new-secret"); err == nil {
-		t.Fatal("want an error: the caller's context ended mid-write")
+	// The reply is held, so some error always comes: it must be the cancel.
+	if err := New(f.srv.URL, "trakrf", "pw", 0).SetCloudServerLogin(ctx, "TrakRF mqtt-rpc MQTT Server", "new-user", "new-secret"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want the caller's context ending mid-write", err)
 	}
 	if !f.loggedOut {
 		t.Error("the web session was left held")
 	}
 }
 
-// cancelAfterPost ends the caller's context once the form has been posted.
+// cancelAfterPost ends the caller's context once the form has been posted, and
+// holds the reply until the caller has given up: the reply must not beat the
+// cancel.
 func cancelAfterPost(next http.Handler, cancel context.CancelFunc) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		next.ServeHTTP(w, r)
 		if r.URL.Path == "/CloudServerDetail" && r.Method == http.MethodPost {
 			cancel()
+			<-r.Context().Done()
 		}
 	})
 }
