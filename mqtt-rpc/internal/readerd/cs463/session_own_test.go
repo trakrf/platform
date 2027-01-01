@@ -221,3 +221,41 @@ func TestOwnClearThatDoesNotHelpKeepsTheFullWait(t *testing.T) {
 		t.Fatal("a second forced logout after 4 minutes")
 	}
 }
+
+// Every forced logout that does not help starts the full wait, an operator's
+// too: the daemon does not force one more 30 s after it.
+func TestOperatorForceThatDoesNotHelpStartsTheFullWait(t *testing.T) {
+	f := &fakeOps{holderIP: "127.0.0.1", holderOwn: true, stuck: true, forceErr: errors.New("no answer")}
+	a, _ := ownRig(f)
+	if _, err := a.GetStatus(context.Background()); err == nil || !f.forced {
+		t.Fatalf("err %v, forced %v; want a forced logout and an error", err, f.forced)
+	}
+
+	f.forced, f.forceErr = false, nil
+	a.ownCleared = a.ownCleared.Add(-30 * time.Second) // 30 s go by
+	_, err := a.GetOperProfile(context.Background(), true)
+	wantBusy(t, err, "127.0.0.1")
+	if !f.forced {
+		t.Fatal("the operator's force did not force a logout")
+	}
+
+	f.forced = false
+	a.ownCleared = a.ownCleared.Add(-30 * time.Second)
+	_, err = a.GetStatus(context.Background())
+	wantBusy(t, err, "127.0.0.1")
+	if f.forced {
+		t.Fatal("an automatic forced logout 30 s after the operator's")
+	}
+}
+
+// A person can log in between the forced logout and the login after it. The
+// status then shows the person's address, not the lost session's.
+func TestLockoutShowsWhoTookTheSlotAfterTheClear(t *testing.T) {
+	f := &fakeOps{holderIP: "127.0.0.1", holderOwn: true, nextHolder: "192.168.50.203"}
+	a, _ := ownRig(f)
+	_, err := a.GetStatus(context.Background())
+	wantBusy(t, err, "192.168.50.203")
+	if heldBy, locked := a.SessionLock(); !locked || heldBy != "192.168.50.203" {
+		t.Errorf("SessionLock = %q, %v; want locked, held by 192.168.50.203", heldBy, locked)
+	}
+}

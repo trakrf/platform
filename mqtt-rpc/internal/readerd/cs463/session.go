@@ -47,13 +47,13 @@ func (a *Adapter) login(ctx context.Context, force bool) (string, error) {
 		// Stored now: the forced logout below can fail, and the status must still
 		// show the lockout.
 		busy := a.refused(holder)
-		own := holder.Own && time.Since(a.ownCleared) >= ownClearEvery
+		own := holder.Own && time.Since(a.ownCleared) >= a.ownWait
 		if !force && !a.disarmed && !own {
 			return "", busy
 		}
 		if own {
 			// The short wait, until the reader answers that the clear did not help.
-			a.ownCleared = time.Now().Add(ownClearRetry - ownClearEvery)
+			a.ownCleared, a.ownWait = time.Now(), ownClearRetry
 		}
 		// forceLogout is not per-user: it ends ALL reader sessions, a person in the
 		// vendor UI included. So it is never silent. Waiting out the session timeout
@@ -67,13 +67,13 @@ func (a *Adapter) login(ctx context.Context, force bool) (string, error) {
 			return "", err
 		}
 		if session == "" {
-			if own {
-				a.ownCleared = time.Now()
-			}
+			// For every forced logout: a refused force, or one with the reads stopped,
+			// also holds back the automatic clear of a lost session.
+			a.ownCleared, a.ownWait = time.Now(), ownClearEvery
 			return "", a.refused(holder)
 		}
 	}
-	a.ownCleared = time.Time{}
+	a.ownCleared, a.ownWait = time.Time{}, 0
 	a.lockedOut.Store(nil)
 	return session, nil
 }
