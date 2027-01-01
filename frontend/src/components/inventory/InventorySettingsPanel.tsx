@@ -1,4 +1,5 @@
-import { Settings } from 'lucide-react';
+import { useEffect, useRef } from 'react';
+import { X } from 'lucide-react';
 import { TX_POWER_MIN_DBM, TX_POWER_MAX_DBM, TX_POWER_RANGE_DBM } from '@/utils/settingsValidation';
 
 interface InventorySettingsPanelProps {
@@ -10,6 +11,8 @@ interface InventorySettingsPanelProps {
   onShowLeadingZerosChange: (show: boolean) => void;
   autoClearOnSave: boolean;
   onAutoClearOnSaveChange: (enabled: boolean) => void;
+  /** Where focus goes when the panel closes: the button that opened it. */
+  returnFocusTo?: HTMLElement | null;
 }
 
 export function InventorySettingsPanel({
@@ -21,20 +24,64 @@ export function InventorySettingsPanel({
   onShowLeadingZerosChange,
   autoClearOnSave,
   onAutoClearOnSaveChange,
+  returnFocusTo = null,
 }: InventorySettingsPanelProps) {
-  return (
-    <div className="fixed bottom-4 right-4 z-50">
-      <button
-        onClick={onToggle}
-        className="p-3 md:p-3 lg:p-3 bg-gray-800 dark:bg-gray-700 hover:bg-gray-700 dark:hover:bg-gray-600 text-white rounded-full shadow-lg transition-all duration-200"
-        aria-label="Toggle settings panel"
-      >
-        <Settings className="w-6 h-6 md:w-5 md:h-5" />
-      </button>
+  const closeRef = useRef<HTMLButtonElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
+  const returnFocusRef = useRef(returnFocusTo);
+  returnFocusRef.current = returnFocusTo;
+  // Closed by a tap elsewhere: focus stays where that tap put it.
+  const closedByOutsideTapRef = useRef(false);
+  const onToggleRef = useRef(onToggle);
+  onToggleRef.current = onToggle;
 
-      {isOpen && (
-        <div className="absolute bottom-14 md:bottom-16 right-0 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg shadow-xl p-4 w-72 sm:w-80">
-          <h3 className="text-sm font-semibold text-gray-900 dark:text-gray-100 mb-4">Quick Settings</h3>
+  // It opens from the toolbar's ⋯ menu, far from here in the page, so keyboard
+  // focus moves in when it opens and goes back when it closes.
+  useEffect(() => {
+    if (!isOpen) return;
+    const focusedAtOpen = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    closeRef.current?.focus();
+    closedByOutsideTapRef.current = false;
+    const onPointerDown = (e: PointerEvent) => {
+      if (panelRef.current && e.target instanceof Node && !panelRef.current.contains(e.target)) {
+        closedByOutsideTapRef.current = true;
+        onToggleRef.current();
+      }
+    };
+    document.addEventListener('pointerdown', onPointerDown);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown);
+      if (closedByOutsideTapRef.current) return;
+      // The menu item that was focused at opening is gone once its menu closes.
+      const target = [returnFocusRef.current, focusedAtOpen].find((el) => el?.isConnected);
+      target?.focus();
+    };
+  }, [isOpen]);
+
+  // Above the phone's bottom bar and its round Scan button, so it never covers them.
+  if (!isOpen) return null;
+
+  return (
+    <div
+      ref={panelRef}
+      className="fixed bottom-32 right-3 md:bottom-6 md:right-6 z-50"
+      onKeyDown={(e) => {
+        if (e.key === 'Escape') onToggle();
+      }}
+    >
+        {/* On a phone held sideways it can be taller than the room above the bottom bar. */}
+        <div className="bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg shadow-xl p-4 w-72 sm:w-80 max-h-[calc(100dvh-9rem)] md:max-h-[calc(100dvh-3rem)] overflow-y-auto">
+          <div className="flex items-center justify-between mb-4">
+            <h3 className="text-sm font-semibold text-gray-900 dark:text-gray-100">Quick Settings</h3>
+            <button
+              ref={closeRef}
+              onClick={onToggle}
+              aria-label="Close settings"
+              className="p-1 -m-1 rounded text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
 
           <div className="mb-4">
             <label className="text-sm font-medium text-gray-700 dark:text-gray-300 flex items-center justify-between mb-2">
@@ -80,7 +127,6 @@ export function InventorySettingsPanel({
             <span className="ml-2 text-sm text-gray-700 dark:text-gray-300">Auto-clear after Save</span>
           </label>
         </div>
-      )}
     </div>
   );
 }

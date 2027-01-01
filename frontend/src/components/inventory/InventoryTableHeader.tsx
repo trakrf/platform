@@ -14,9 +14,9 @@ interface InventoryTableHeaderProps {
 export function InventoryTableHeader({ sortColumn, sortDirection, onSort, hasReconciliation }: InventoryTableHeaderProps) {
   return (
     <div className="hidden md:block bg-gray-50 dark:bg-gray-700 border-b border-gray-200 dark:border-gray-600">
-      <div className="px-6 py-3 flex text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider items-center">
+      <div className="px-4 lg:px-6 py-3 flex text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider items-center">
         {hasReconciliation && (
-          <div className="w-32">
+          <div className="w-24 lg:w-32 flex-shrink-0">
             <React.Suspense fallback={<SkeletonBase className="w-20 h-4" />}>
               <SortableHeader
                 column="reconciled"
@@ -28,7 +28,7 @@ export function InventoryTableHeader({ sortColumn, sortDirection, onSort, hasRec
             </React.Suspense>
           </div>
         )}
-        <div className="flex-1">
+        <div className="flex-1 min-w-0">
           <React.Suspense fallback={<SkeletonBase className="w-20 h-4" />}>
             <SortableHeader
               column="epc"
@@ -39,7 +39,7 @@ export function InventoryTableHeader({ sortColumn, sortDirection, onSort, hasRec
             />
           </React.Suspense>
         </div>
-        <div className="w-32">
+        <div className="w-24 lg:w-32 flex-shrink-0">
           <React.Suspense fallback={<SkeletonBase className="w-20 h-4 mx-auto" />}>
             <SortableHeader
               column="rssi"
@@ -51,7 +51,7 @@ export function InventoryTableHeader({ sortColumn, sortDirection, onSort, hasRec
             />
           </React.Suspense>
         </div>
-        <div className="w-20">
+        <div className="w-20 flex-shrink-0">
           <React.Suspense fallback={<SkeletonBase className="w-16 h-4 mx-auto" />}>
             <SortableHeader
               column="count"
@@ -63,7 +63,7 @@ export function InventoryTableHeader({ sortColumn, sortDirection, onSort, hasRec
             />
           </React.Suspense>
         </div>
-        <div className="w-40">
+        <div className="w-28 lg:w-40 flex-shrink-0">
           <React.Suspense fallback={<SkeletonBase className="w-20 h-4 mx-auto" />}>
             <SortableHeader
               column="timestamp"
@@ -75,7 +75,7 @@ export function InventoryTableHeader({ sortColumn, sortDirection, onSort, hasRec
             />
           </React.Suspense>
         </div>
-        <div className="w-32 text-center">Actions</div>
+        <div className="w-28 lg:w-32 flex-shrink-0 text-center">Actions</div>
       </div>
     </div>
   );

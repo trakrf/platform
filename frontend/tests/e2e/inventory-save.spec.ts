@@ -391,12 +391,12 @@ test.describe('Inventory Save Flow', () => {
     console.log(`[Test] Toast message: ${toastText}`);
     expect(toastText).toContain('saved');
 
-    // Verify Clear button has pulse animation after save
-    const clearButton = sharedPage.locator('button:has-text("Clear")');
-    const hasPulse = await clearButton.evaluate((el) =>
+    // After a save, the More actions menu (where Clear lives) pulses
+    const moreMenu = sharedPage.getByTestId('scan-more-menu');
+    const hasPulse = await moreMenu.evaluate((el) =>
       el.classList.contains('pulse-attention')
     );
-    console.log(`[Test] Clear button has pulse: ${hasPulse}`);
+    console.log(`[Test] More actions menu has pulse: ${hasPulse}`);
   });
 
   test('3. switching orgs clears tag store entirely', async () => {

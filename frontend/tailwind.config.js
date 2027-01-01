@@ -7,6 +7,10 @@ export default {
   darkMode: 'class',
   theme: {
     extend: {
+      screens: {
+        // A phone held sideways. Matches useMediaQuery('(max-height: 500px)') on the Scan page.
+        short: { raw: '(max-height: 500px)' },
+      },
       fontFamily: {
         'sans': ['Geist Sans', 'Inter', '-apple-system', 'BlinkMacSystemFont', 'Segoe UI', 'Roboto', 'sans-serif'],
         'geist': ['Geist Sans', 'sans-serif'],

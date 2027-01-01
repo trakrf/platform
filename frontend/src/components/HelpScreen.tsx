@@ -100,7 +100,7 @@ ${recommendation.note}${recommendation.links.map((link) => `\n\n${link.label}: $
           answer: `1. First connect your scanner (see above)
 2. Click "Scan" on the left menu
 3. Point scanner at your tags
-4. Hold down the trigger button - or click "Start" in the toolbar
+4. Hold down the trigger button - or click "Start" (on a phone, the round "Scan" button at the bottom)
 5. Items appear on screen instantly!`
         },
         {
@@ -119,7 +119,7 @@ ${recommendation.note}${recommendation.links.map((link) => `\n\n${link.label}: $
       items: [
         {
           question: 'What do the tiles at the top mean?',
-          answer: `• Scans (blue) = every tag you've read
+          answer: `• All reads (blue) = every tag you've read
 • Assets (purple) = reads matched to an asset in your organization
 
 Upload a list and three more appear:
@@ -127,11 +127,11 @@ Upload a list and three more appear:
 • Missing (red) = on your list but not read
 • Extra (gray) = read but not on your list
 
-Click any tile to show only those items. Click "Scans" to clear the filter.`
+Click any tile to show only those items. To clear the filter, click "All reads" or "Show all", or click the chosen tile again.`
         },
         {
           question: 'How do I check what\'s missing?',
-          answer: `1. Click "Reconcile" in the toolbar
+          answer: `1. Click "Reconcile" in the toolbar (on a phone, it's in the ⋯ menu)
 2. Upload your list (Excel file saved as CSV)
 3. Scan your area
 4. Red items are missing!`
@@ -140,7 +140,7 @@ Click any tile to show only those items. Click "Scans" to clear the filter.`
           question: 'How do I save my scanned items?',
           answer: `"Save" records the matched assets in your organization - sign in first.
 
-"Share" downloads the list instead: PDF Report, Excel Spreadsheet, or CSV File.`
+"Share" downloads the list instead: PDF Report, Excel Spreadsheet, or CSV File. On a phone, Share is in the ⋯ menu.`
         },
         {
           question: 'How do I find a specific item?',
@@ -202,22 +202,22 @@ Takes you straight to the finder!`
       items: [
         {
           question: 'How do I make it scan further?',
-          answer: `On the Scan screen, click the gear icon (bottom right).
+          answer: `On the Scan screen, open the ⋯ menu and choose "Scan settings".
 Slide "RF Power" to the right for more range.`
         },
         {
           question: 'How do I turn off the beeping?',
-          answer: `Click the speaker button in the Scan toolbar.
-It shows what the next click will do: "Off" mutes, "On" turns sound back on.`
+          answer: `On the Scan screen, open the ⋯ menu and choose "Mute sound".
+Choose "Turn sound on" there to bring it back.`
         },
         {
           question: 'The item numbers are too long!',
-          answer: `On the Scan screen, click the gear icon (bottom right).
+          answer: `On the Scan screen, open the ⋯ menu and choose "Scan settings".
 Turn OFF "Show Leading Zeros" to shorten them.`
         },
         {
           question: 'How do I stop re-scanning what I just saved?',
-          answer: `On the Scan screen, click the gear icon (bottom right).
+          answer: `On the Scan screen, open the ⋯ menu and choose "Scan settings".
 Turn ON "Auto-clear after Save" and the list empties each time you save.`
         }
       ]
@@ -237,7 +237,7 @@ Turn ON "Auto-clear after Save" and the list empties each time you save.`
           question: 'Not finding any items',
           answer: `1. Is scanner connected? (green "Connected")
 2. Are you holding the trigger, or did you click "Start"?
-3. Try the gear icon → slide RF Power right`
+3. Try ⋯ → Scan settings → slide RF Power right`
         },
         {
           question: 'Connection keeps dropping',

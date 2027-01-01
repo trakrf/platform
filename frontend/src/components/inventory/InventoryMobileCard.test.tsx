@@ -79,3 +79,27 @@ describe('InventoryMobileCard - creating an asset from a scanned tag', () => {
     expect(screen.queryByText('Create New Asset')).not.toBeInTheDocument();
   });
 });
+
+describe('InventoryMobileCard - the New marker', () => {
+  const base: TagInfo = {
+    epc: '000000000000000000010099',
+    displayEpc: '10099',
+    count: 1,
+    timestamp: Date.now(),
+    rssi: -50,
+    source: 'rfid',
+    type: 'unknown',
+  };
+
+  afterEach(() => cleanup());
+
+  it('marks a tag that just appeared', () => {
+    renderWithQueryClient(<InventoryMobileCard tag={{ ...base, firstSeenTime: Date.now() }} hasReconciliation={false} />);
+    expect(screen.getByText('New')).toBeInTheDocument();
+  });
+
+  it('does not mark a tag first seen a while ago', () => {
+    renderWithQueryClient(<InventoryMobileCard tag={{ ...base, firstSeenTime: Date.now() - 60_000 }} hasReconciliation={false} />);
+    expect(screen.queryByText('New')).not.toBeInTheDocument();
+  });
+});

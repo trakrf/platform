@@ -380,6 +380,19 @@ describe('TagStore - mergeReconciliationTags', () => {
     expect(after?.description).toBe('Laptop');
   });
 
+  it('records when a CSV-only tag is first read, so the Scan list can mark it new', () => {
+    useTagStore.getState().mergeReconciliationTags([
+      { epc: 'CAFE7731', count: 0, found: false, description: 'Monitor' },
+    ]);
+    expect(useTagStore.getState().tags.find(t => t.epc === 'CAFE7731')?.firstSeenTime).toBeUndefined();
+
+    const before = Date.now();
+    useTagStore.getState().addTag({ epc: 'CAFE7731', rssi: -60 });
+
+    const read = useTagStore.getState().tags.find(t => t.epc === 'CAFE7731');
+    expect(read?.firstSeenTime).toBeGreaterThanOrEqual(before);
+  });
+
   it('should leave reconciliation-only tags as reconciled: false', () => {
     // Merge a tag that was NOT previously scanned
     useTagStore.getState().mergeReconciliationTags([

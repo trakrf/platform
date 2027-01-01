@@ -48,10 +48,11 @@ const mockTags = (): SeedTag[] =>
   });
 
 /**
- * The labelled Share control from the desktop header. InventoryHeader also
- * renders a compact `share-button-compact` inside a `md:hidden` block; at the
- * project's 1280x720 viewport that one is hidden, and asserting visibility here
- * keeps a viewport change from silently selecting the wrong element.
+ * The labelled Share control in the Scan toolbar. Below 1024 px the toolbar
+ * shows the compact `share-button-compact` instead, and phones keep Share in
+ * the More actions menu; at the project's 1280x720 viewport it is this one, and
+ * asserting visibility here keeps a viewport change from silently selecting the
+ * wrong element.
  */
 function shareButton(page: Page) {
   return page.getByTestId('share-button');

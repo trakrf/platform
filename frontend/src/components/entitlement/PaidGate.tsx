@@ -13,6 +13,8 @@ interface PaidGateProps {
    */
   silentImpression?: boolean;
   className?: string;
+  /** Where the prompt opens; below the control by default. */
+  popoverClassName?: string;
   children: React.ReactNode;
 }
 
@@ -28,6 +30,7 @@ export function PaidGate({
   panel = false,
   silentImpression = false,
   className = '',
+  popoverClassName,
   children,
 }: PaidGateProps) {
   const { locked, open, copy, onGatedClick, onCta } = usePaidGate(surface, { silentImpression });
@@ -48,7 +51,7 @@ export function PaidGate({
           panel ? 'flex items-center justify-center' : ''
         }`}
       />
-      {open && <UpsellPopover copy={copy} onCta={onCta} />}
+      {open && <UpsellPopover copy={copy} onCta={onCta} className={popoverClassName} />}
     </div>
   );
 }
