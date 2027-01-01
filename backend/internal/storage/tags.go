@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -441,37 +442,57 @@ type LookupResult struct {
 	Location   *location.Location `json:"location,omitempty"`
 }
 
-// normalizeEPC strips leading zeros from an EPC value for comparison
-func normalizeEPC(epc string) string {
-	return strings.TrimLeft(epc, "0")
+// tagMatchKeySQL is tagMatchKey over a tags row; the two must stay in step.
+// normalized_value drops every non-hex character, so it is only a safe key for
+// values that are hex to begin with: it would match barcode "LOC-12" to "C12".
+const tagMatchKeySQL = `CASE WHEN value ~ '^[ :-]*[0-9A-Fa-f][0-9A-Fa-f :-]*$'
+		THEN LTRIM(normalized_value, '0') ELSE LTRIM(value, '0') END`
+
+var hexTagValue = regexp.MustCompile(`^[ :-]*[0-9A-Fa-f][0-9A-Fa-f :-]*$`)
+
+var tagSeparators = strings.NewReplacer(" ", "", ":", "", "-", "")
+
+// tagMatchKey is the key two tag values share when they name the same tag.
+// Leading zeros never count. For hex values (EPCs, MACs) neither do letter case
+// and separators: readers emit bare uppercase hex, people type anything.
+func tagMatchKey(value string) string {
+	if hexTagValue.MatchString(value) {
+		value = strings.ToUpper(tagSeparators.Replace(value))
+	}
+	return trimLeadingZeros(value)
+}
+
+func trimLeadingZeros(value string) string {
+	return strings.TrimLeft(value, "0")
 }
 
 // LookupByTagValues finds assets/locations for multiple tag values (batch)
 // Returns a map of value -> LookupResult (nil if not found)
-// Note: Comparison is done with leading zeros stripped (normalized) to handle
-// cases where scanner returns EPCs with different leading zero counts than stored.
+// Values are compared by tagMatchKey, because the scanner's form of an EPC often
+// differs from the one stored.
 func (s *Storage) LookupByTagValues(ctx context.Context, orgID int, tagType string, values []string) (map[string]*LookupResult, error) {
 	if len(values) == 0 {
 		return make(map[string]*LookupResult), nil
 	}
 
-	// Build map of normalized EPC -> original input values
+	// Build map of match key -> original input values
 	// Multiple originals could normalize to the same value (e.g., "00ABC" and "ABC")
 	normalizedToOriginals := make(map[string][]string)
 	normalizedValues := make([]string, 0, len(values))
 	for _, v := range values {
-		norm := normalizeEPC(v)
+		norm := tagMatchKey(v)
 		if _, exists := normalizedToOriginals[norm]; !exists {
 			normalizedValues = append(normalizedValues, norm)
 		}
 		normalizedToOriginals[norm] = append(normalizedToOriginals[norm], v)
 	}
 
-	// Query using LTRIM to normalize stored values for comparison
 	query := `
 		SELECT value, asset_id, location_id
 		FROM trakrf.tags
-		WHERE org_id = $1 AND type = $2 AND LTRIM(value, '0') = ANY($3) AND deleted_at IS NULL
+		WHERE org_id = $1 AND type = $2 AND deleted_at IS NULL
+		  AND ` + tagMatchKeySQL + ` = ANY($3)
+		ORDER BY id
 	`
 
 	// Collect tag data with normalized value for mapping
@@ -495,7 +516,7 @@ func (s *Storage) LookupByTagValues(ctx context.Context, orgID int, tagType stri
 			if err := rows.Scan(&row.value, &row.assetID, &row.locationID); err != nil {
 				return fmt.Errorf("failed to scan tag row: %w", err)
 			}
-			row.normalized = normalizeEPC(row.value)
+			row.normalized = tagMatchKey(row.value)
 			tagRows = append(tagRows, row)
 		}
 		return rows.Err()
@@ -542,6 +563,7 @@ func (s *Storage) LookupByTagValues(ctx context.Context, orgID int, tagType stri
 
 	// Build result map keyed by ORIGINAL input values
 	result := make(map[string]*LookupResult)
+	hasClosest := make(map[string]bool)
 	for _, row := range tagRows {
 		var lookupResult *LookupResult
 
@@ -566,7 +588,15 @@ func (s *Storage) LookupByTagValues(ctx context.Context, orgID int, tagType stri
 		if lookupResult != nil {
 			// Map result to ALL original input values that normalize to this match
 			for _, originalValue := range normalizedToOriginals[row.normalized] {
+				// Two stored spellings can share a key. Prefer one that differs from
+				// the scanned value by leading zeros at most, then the lowest id.
+				// LookupByTagValue's ORDER BY makes the same choice.
+				closest := trimLeadingZeros(row.value) == trimLeadingZeros(originalValue)
+				if _, taken := result[originalValue]; taken && (!closest || hasClosest[originalValue]) {
+					continue
+				}
 				result[originalValue] = lookupResult
+				hasClosest[originalValue] = closest
 			}
 		}
 	}
@@ -575,20 +605,21 @@ func (s *Storage) LookupByTagValues(ctx context.Context, orgID int, tagType stri
 }
 
 // LookupByTagValue finds an asset or location by its tag value
-// Note: Comparison is done with leading zeros stripped (normalized)
+// Values are compared by tagMatchKey, as in LookupByTagValues.
 func (s *Storage) LookupByTagValue(ctx context.Context, orgID int, tagType, value string) (*LookupResult, error) {
-	normalizedValue := normalizeEPC(value)
-
 	query := `
 		SELECT asset_id, location_id
 		FROM trakrf.tags
-		WHERE org_id = $1 AND type = $2 AND LTRIM(value, '0') = $3 AND deleted_at IS NULL
+		WHERE org_id = $1 AND type = $2 AND deleted_at IS NULL
+		  AND ` + tagMatchKeySQL + ` = $3
+		ORDER BY LTRIM(value, '0') = $4 DESC, id
+		LIMIT 1
 	`
 
 	var assetID, locationID *int
 	found := false
 	err := s.WithOrgTx(ctx, orgID, func(tx pgx.Tx) error {
-		err := tx.QueryRow(ctx, query, orgID, tagType, normalizedValue).Scan(&assetID, &locationID)
+		err := tx.QueryRow(ctx, query, orgID, tagType, tagMatchKey(value), trimLeadingZeros(value)).Scan(&assetID, &locationID)
 		if err != nil {
 			if err.Error() == "no rows in result set" {
 				return nil

@@ -79,7 +79,6 @@ describe('Transforms', () => {
       const mockCache: LocationCache = {
         byId: new Map([[1, { id: 1, external_key: 'test' } as any]]),
         byExternalKey: new Map([['test', { id: 1, external_key: 'test' } as any]]),
-        byTagEpc: new Map(),
         byParentId: new Map([[null, new Set([1])]]),
         rootIds: new Set([1]),
         activeIds: new Set([1]),
@@ -106,7 +105,6 @@ describe('Transforms', () => {
       const emptyCache: LocationCache = {
         byId: new Map(),
         byExternalKey: new Map(),
-        byTagEpc: new Map(),
         byParentId: new Map(),
         rootIds: new Set(),
         activeIds: new Set(),
@@ -140,7 +138,6 @@ describe('Transforms', () => {
       const mockCache: LocationCache = {
         byId: new Map(),
         byExternalKey: new Map(),
-        byTagEpc: new Map(),
         byParentId: new Map(),
         rootIds: new Set(),
         activeIds: new Set(),
@@ -161,7 +158,6 @@ describe('Transforms', () => {
       const mockCache: LocationCache = {
         byId: new Map(),
         byExternalKey: new Map(),
-        byTagEpc: new Map(),
         byParentId: new Map([
           [null, new Set([1, 2])],
           [1, new Set([3, 4, 5])],
@@ -188,7 +184,6 @@ describe('Transforms', () => {
       const mockCache: LocationCache = {
         byId: new Map(),
         byExternalKey: new Map(),
-        byTagEpc: new Map(),
         byParentId: new Map(),
         rootIds: new Set(),
         activeIds: new Set(),

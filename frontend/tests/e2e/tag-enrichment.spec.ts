@@ -74,7 +74,7 @@ function getApiBaseUrl(): string {
 /**
  * EPCs chosen to match the shapes in the captured failing runs rather than to be
  * tidy: one heavily leading-zeroed, two vendor-prefixed. Leading zeros are load
- * bearing — the backend matches on `LTRIM(value, '0')` and this repo has a
+ * bearing — the backend ignores them when it matches and this repo has a
  * history of leading-zero defects (TRA-1108) — so a repro made only of
  * zero-free EPCs would not cover the reported case.
  */
