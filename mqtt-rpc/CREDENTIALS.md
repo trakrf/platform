@@ -158,10 +158,12 @@ That save can fail for ever, for example when the web user lost the
 `CloudServer=3` right. Correct the cause first. If that is not possible, end
 the rotation by hand over SSH (these steps are not tested on a reader):
 
-1. Check that the entry in `/opt/EmbeddedGlassFish/config/CloudServer` shows
+1. Stop the daemon: `systemctl stop mqtt-rpcd`. While it runs, its next try
+   can undo a rotation that starts after step 3.
+2. Check that the entry in `/opt/EmbeddedGlassFish/config/CloudServer` shows
    the old login.
-2. Delete `/opt/trakrf/credential/previous`.
-3. Restart the daemon: `systemctl restart mqtt-rpcd`.
+3. Delete `/opt/trakrf/credential/previous`.
+4. Start the daemon: `systemctl start mqtt-rpcd`.
 
 The status document then shows the `pending` state until the next rotation.
 
