@@ -54,14 +54,13 @@ func (d *Daemon) startCredentialProbation() {
 	log := d.log.With().Str("from", p.From.Username).Str("to", p.To).Logger()
 
 	if d.currentLogin() == p.From {
-		// Stopped after keeping the old login aside, before the new one was
-		// saved: still on the old login, so there is nothing to confirm.
-		if err := d.rot.store.ClearPending(); err != nil {
-			log.Error().Err(err).Msg("clear pending rotation failed")
-		}
-		log.Warn().Msg("credential rotation did not complete; still on the old login")
-		d.setCredentialInfo(readerrpc.CredentialInfo{Username: p.To, State: readerrpc.CredentialStateRolledBack,
-			At: d.now().UTC().Format(time.RFC3339), Error: "the new login was not saved before the daemon stopped"})
+		// Stopped after keeping the old login aside, and still on the old
+		// login: there is nothing to confirm. But the reader's app may still
+		// hold the save of the new login and complete it later, so the old
+		// login is saved again before it is forgotten. Not on the start path:
+		// one try takes as long as the app takes to answer.
+		log.Warn().Msg("credential rotation did not complete; saving the old login again")
+		d.after(d.powerDelay, func() { d.restoreAtStart(p) })
 		return
 	}
 
@@ -220,18 +219,8 @@ func (d *Daemon) credentialTimedOut() {
 func (d *Daemon) rollBack(p *credential.Pending, missing string, timedOut bool) {
 	to := p.To
 	log := d.log.With().Str("from", p.From.Username).Str("to", to).Logger()
-	if err := d.rot.writer.RestoreCredential(p.From); err != nil {
-		wait := d.credentialSwitchTimeout()
-		log.Error().Err(err).Dur("retry_in", wait).Msg("could not put the old broker login back; will try again")
-		stuck := missing + "; the old login could not be put back yet, the reader keeps trying"
-		d.statusMu.Lock()
-		told := d.credInfo != nil && d.credInfo.Error == stuck
-		d.statusMu.Unlock()
-		if !told { // once: each call saves the state and publishes the status
-			d.setCredentialInfo(readerrpc.CredentialInfo{Username: to, State: readerrpc.CredentialStatePending,
-				At: p.At.UTC().Format(time.RFC3339), Error: stuck})
-		}
-		d.after(wait, func() { d.rollBack(p, missing, timedOut) })
+	stuck := missing + "; the old login could not be put back yet, the reader keeps trying"
+	if !d.restoreOldLogin(p, stuck, func() { d.rollBack(p, missing, timedOut) }) {
 		return
 	}
 	// Before the pending record goes: from here to the restart no update may start.
@@ -248,4 +237,48 @@ func (d *Daemon) rollBack(p *credential.Pending, missing string, timedOut bool) 
 	d.setCredentialInfo(readerrpc.CredentialInfo{Username: to, State: readerrpc.CredentialStateRolledBack,
 		At: d.now().UTC().Format(time.RFC3339), Error: missing})
 	d.after(d.powerDelay, d.rot.restart)
+}
+
+// restoreOldLogin saves the old login and reports whether it is in place. If
+// it is not, the status says stuck and again runs one switch timeout later.
+func (d *Daemon) restoreOldLogin(p *credential.Pending, stuck string, again func()) bool {
+	err := d.rot.writer.RestoreCredential(p.From)
+	if err == nil {
+		return true
+	}
+	wait := d.credentialSwitchTimeout()
+	d.log.Error().Err(err).Str("from", p.From.Username).Str("to", p.To).Dur("retry_in", wait).Msg("could not put the old broker login back; will try again")
+	d.statusMu.Lock()
+	told := d.credInfo != nil && d.credInfo.Error == stuck
+	d.statusMu.Unlock()
+	if !told { // once: each call saves the state and publishes the status
+		d.setCredentialInfo(readerrpc.CredentialInfo{Username: p.To, State: readerrpc.CredentialStatePending,
+			At: p.At.UTC().Format(time.RFC3339), Error: stuck})
+	}
+	d.after(wait, again)
+	return false
+}
+
+// restoreAtStart ends a rotation that the daemon stopped in the middle of,
+// found at start with the daemon still on the old login. The kept-aside login
+// goes only after the old one is saved again: the app answers that save after
+// any save of the new login that it still held.
+//
+// It does not restart as rollBack does. The daemon is on the old login
+// already, and if the kept-aside login could not be cleared, each start would
+// save and restart again without end.
+func (d *Daemon) restoreAtStart(p *credential.Pending) {
+	const why = "the new login was not saved before the daemon stopped"
+	// The reader is on the old login, so "not put back" would be false here.
+	stuck := why + "; the old login is not confirmed yet, the reader keeps trying"
+	if !d.restoreOldLogin(p, stuck, func() { d.restoreAtStart(p) }) {
+		return
+	}
+	log := d.log.With().Str("from", p.From.Username).Str("to", p.To).Logger()
+	if err := d.rot.store.ClearPending(); err != nil {
+		log.Error().Err(err).Msg("clear pending rotation failed")
+	}
+	log.Warn().Msg("credential rotation did not complete; the old login is saved again")
+	d.setCredentialInfo(readerrpc.CredentialInfo{Username: p.To, State: readerrpc.CredentialStateRolledBack,
+		At: d.now().UTC().Format(time.RFC3339), Error: why})
 }
