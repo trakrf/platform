@@ -67,7 +67,7 @@ func TestLiveReconcile(t *testing.T) {
 			t.Fatalf("live login: %v", err)
 		}
 		if s == "" {
-			t.Fatalf("reader busy (held by %s)", holder)
+			t.Fatalf("reader busy (held by %s)", holder.IP)
 		}
 		defer func() { _ = c.Logout(sctx, s) }()
 		fn(s)

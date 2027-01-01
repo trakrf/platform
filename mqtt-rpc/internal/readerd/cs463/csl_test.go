@@ -66,15 +66,15 @@ func TestLogin_ParsesSession(t *testing.T) {
 	f := newFakeReader()
 	defer f.close()
 
-	session, holderIP, err := f.client().Login(context.Background())
+	session, holder, err := f.client().Login(context.Background())
 	if err != nil {
 		t.Fatalf("Login: %v", err)
 	}
 	if session != "abc123" {
 		t.Fatalf("session = %q, want abc123", session)
 	}
-	if holderIP != "" {
-		t.Fatalf("holderIP = %q, want empty", holderIP)
+	if holder != (Holder{}) {
+		t.Fatalf("holder = %+v, want empty", holder)
 	}
 }
 
@@ -83,15 +83,15 @@ func TestLogin_BusyReturnsHolderIP(t *testing.T) {
 	f.busy = true
 	defer f.close()
 
-	session, holderIP, err := f.client().Login(context.Background())
+	session, holder, err := f.client().Login(context.Background())
 	if err != nil {
 		t.Fatalf("Login (busy) must not error: %v", err)
 	}
 	if session != "" {
 		t.Fatalf("session = %q, want empty on busy", session)
 	}
-	if holderIP != "192.168.50.203" {
-		t.Fatalf("holderIP = %q, want 192.168.50.203", holderIP)
+	if holder != (Holder{IP: "192.168.50.203"}) {
+		t.Fatalf("holder = %+v, want 192.168.50.203 and not own", holder)
 	}
 }
 

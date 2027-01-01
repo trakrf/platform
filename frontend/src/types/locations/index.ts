@@ -114,7 +114,6 @@ export interface PaginationState {
 export interface LocationCache {
   byId: Map<number, Location>;
   byExternalKey: Map<string, Location>;
-  byTagEpc: Map<string, Location>;
   byParentId: Map<number | null, Set<number>>;
   rootIds: Set<number>;
   activeIds: Set<number>;

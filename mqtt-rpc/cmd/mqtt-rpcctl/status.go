@@ -103,6 +103,9 @@ func summarizeStatus(b []byte) string {
 		if h.AntennaCheckError != "" {
 			parts = append(parts, fmt.Sprintf("antenna_check_error=%q", h.AntennaCheckError))
 		}
+		if h.Session != "" {
+			parts = append(parts, "session="+h.Session, "held_by="+h.SessionHeldBy)
+		}
 		if h.Detail != "" && h.API != readerrpc.APIHealthy {
 			parts = append(parts, fmt.Sprintf("detail=%q", h.Detail))
 		}
