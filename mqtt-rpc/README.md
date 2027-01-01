@@ -381,14 +381,16 @@ A new daemon process reports `false` until its own reboot step is due again.
 **A daemon restart does not start the 6 min again.** At each unhealthy probe
 the daemon saves the start of the window and the step reached in
 `/run/mqtt-rpcd/episode.json`, and a new daemon process goes on from there. The
-time the daemon was down counts as unhealthy time. `/run` is RAM under
+time the daemon was down counts as unhealthy time, but the new process acts only
+after two failed probes of its own. `/run` is RAM under
 systemd, and the file carries the boot id for a reader where it is not, so a
 reboot always starts with a full window. Its times are seconds of uptime, not
 wall-clock time. The first healthy probe deletes it.
 A new process starts a new window instead when the file cannot be read, is from
-another boot, or has had no unhealthy probe for longer than
-`READERD_WEDGE_AFTER`. If the file cannot be written, recovery still runs, as
-long as the daemon stays up for it.
+another boot, or has had no unhealthy probe for longer than 90 s (3 probe
+intervals). An automatic restart is normally shorter. After a longer stop the
+step is dropped too, so recovery begins again with the app restart. If the file
+cannot be written, recovery still runs, as long as the daemon stays up for it.
 
 Every unhealthy → healthy transition (two or more failed probes) re-runs the
 golden-config reconcile, because an app restart stops inventory and the

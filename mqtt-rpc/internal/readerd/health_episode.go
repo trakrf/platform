@@ -4,7 +4,8 @@ package readerd
 // recovery step, carried from one daemon process to the next.
 
 // loadEpisode goes on with the episode an earlier process of this boot left
-// open. Nothing is done on it here: only an unhealthy probe acts.
+// open. Nothing is done on it here. The restored window can already be full, so
+// unhealthy acts only after outageProbes failed probes in this process.
 func (m *Monitor) loadEpisode() {
 	if m.deps.Episode == nil {
 		return

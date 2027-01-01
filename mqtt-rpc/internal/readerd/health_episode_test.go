@@ -23,11 +23,9 @@ func newEpisodeRig(t *testing.T, p HealthPolicy) *episodeRig {
 	t.Helper()
 	r := &episodeRig{rig: newRig(t, p, true)}
 	r.boot = r.now.Add(-time.Hour)
-	r.m.deps.Episode = &EpisodeStore{
-		Path:   filepath.Join(t.TempDir(), "mqtt-rpcd", "episode.json"),
-		MaxGap: p.WedgeAfter,
-		Boot:   func() (string, time.Duration, error) { return "boot-1", r.now.Sub(r.boot), nil },
-	}
+	r.m.deps.Episode = NewEpisodeStore(p.Interval) // the gap limit of the real store
+	r.m.deps.Episode.Path = filepath.Join(t.TempDir(), "mqtt-rpcd", "episode.json")
+	r.m.deps.Episode.Boot = func() (string, time.Duration, error) { return "boot-1", r.now.Sub(r.boot), nil }
 	r.restartDaemon()
 	return r
 }
@@ -114,6 +112,63 @@ func TestMonitor_KilledDuringAppRestartGoesOnToReboot(t *testing.T) {
 	r.run(D, p.WedgeAfter)
 	if r.count("restart") != 1 || r.count("reboot") != 1 {
 		t.Fatalf("events %q, want the one restart, then a reboot", r.events)
+	}
+}
+
+// A person stops the daemon after the app restart, restarts the app by hand and
+// starts the daemon again. The app is still loading, so the first probe fails.
+// That must start a new window, not reboot a reader that is recovering.
+func TestMonitor_LongDaemonStopStartsANewWindow(t *testing.T) {
+	p := DefaultHealthPolicy()
+	r := newEpisodeRig(t, p)
+	r.run(D, p.WedgeAfter+p.Interval)  // the app restart
+	r.run(D, 4*time.Minute-p.Interval) // its window is now 4 min old
+	r.now = r.now.Add(2 * time.Minute) // the daemon is down; the window would be full
+	r.restartDaemon()
+
+	r.run(D, p.Interval)
+	if r.count("restart") != 1 || r.count("reboot") != 0 {
+		t.Fatalf("events %q after the first probe, want the one restart from before the stop", r.events)
+	}
+	if h := r.m.Health(); h.Wedged || h.Recovery != "" {
+		t.Fatalf("health after the first probe = %+v, want no step from before the stop", h)
+	}
+	r.run(D, p.WedgeAfter-p.Interval)
+	if r.count("restart") != 1 || r.count("reboot") != 0 {
+		t.Fatalf("events %q, want no action inside the new window", r.events)
+	}
+	r.run(D, p.Interval)
+	if r.count("restart") != 2 || r.count("reboot") != 0 {
+		t.Fatalf("events %q, want the new window to start with an app restart", r.events)
+	}
+}
+
+// A restored window can be full at the first probe of the new process. One
+// failed probe is a blip, so each step waits for the second.
+func TestMonitor_RestoredFullWindowWaitsForASecondFailedProbe(t *testing.T) {
+	p := DefaultHealthPolicy()
+	r := newEpisodeRig(t, p)
+
+	r.run(D, p.WedgeAfter) // the probes up to, not including, WedgeAfter
+	r.restartDaemon()
+	r.run(D, p.Interval)
+	if len(r.events) != 0 {
+		t.Fatalf("events %q after one failed probe, want none", r.events)
+	}
+	r.run(D, p.Interval)
+	if r.count("restart") != 1 {
+		t.Fatalf("events %q after two failed probes, want the app restart", r.events)
+	}
+
+	r.run(D, p.WedgeAfter-p.Interval) // the same, before the reboot
+	r.restartDaemon()
+	r.run(D, p.Interval)
+	if r.count("reboot") != 0 {
+		t.Fatalf("events %q after one failed probe, want no reboot", r.events)
+	}
+	r.run(D, p.Interval)
+	if r.count("restart") != 1 || r.count("reboot") != 1 {
+		t.Fatalf("events %q after two failed probes, want the reboot", r.events)
 	}
 }
 
@@ -281,8 +336,8 @@ func TestMonitor_WallClockJumpAcrossRestartKeepsTheWindow(t *testing.T) {
 func TestMonitor_ProbeCutShortByShutdownIsNotABadProbe(t *testing.T) {
 	p := DefaultHealthPolicy()
 	r := newEpisodeRig(t, p)
-	r.run(D, 2*time.Minute)
-	r.now = r.now.Add(p.WedgeAfter - time.Minute) // the daemon is down
+	r.run(D, p.WedgeAfter)                      // the probes up to, not including, WedgeAfter
+	r.now = r.now.Add(time.Minute - p.Interval) // the daemon is down: back 60 s after its last probe
 	r.restartDaemon()
 	before, err := os.ReadFile(r.m.deps.Episode.Path)
 	if err != nil {
@@ -302,11 +357,15 @@ func TestMonitor_ProbeCutShortByShutdownIsNotABadProbe(t *testing.T) {
 		t.Fatalf("a cancelled probe changed the saved episode:\n%s\n%s", before, after)
 	}
 
-	// The next process, with a real bad probe, acts on the window.
+	// The next process acts on the window at its second real bad probe.
 	r.restartDaemon()
 	r.run(D, p.Interval)
+	if len(r.events) != 0 {
+		t.Fatalf("events %q, want no action on the first real bad probe", r.events)
+	}
+	r.run(D, p.Interval)
 	if r.count("restart") != 1 {
-		t.Fatalf("events %q, want the app restart on the first real bad probe", r.events)
+		t.Fatalf("events %q, want the app restart on the second real bad probe", r.events)
 	}
 }
 

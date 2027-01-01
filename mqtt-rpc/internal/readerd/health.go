@@ -53,9 +53,9 @@ const (
 	probeTimeout      = 10 * time.Second
 	reconcileTimeout  = 30 * time.Second
 	appRestartTimeout = 2 * time.Minute
-	// outageProbes is how many failed probes in a row make an outage that needs
-	// the reconcile (and its inventory re-arm) once /API is back. One failed
-	// probe is a blip, not a reason to pause inventory.
+	// outageProbes is how many failed probes in a row make an outage: recovery
+	// may act, and the reconcile (with its inventory re-arm) runs once /API is
+	// back. One failed probe is a blip, not a reason to pause inventory.
 	outageProbes = 2
 )
 
@@ -402,7 +402,7 @@ func (m *Monitor) unhealthy(ctx context.Context, now time.Time, h *readerrpc.Hea
 		m.badSince = now
 	}
 	m.saveEpisode()
-	if now.Sub(m.badSince) < m.policy.WedgeAfter {
+	if m.failures < outageProbes || now.Sub(m.badSince) < m.policy.WedgeAfter {
 		return
 	}
 	if !h.Wedged {
@@ -424,7 +424,7 @@ func (m *Monitor) unhealthy(ctx context.Context, now time.Time, h *readerrpc.Hea
 
 func (m *Monitor) restartApp(ctx context.Context, h *readerrpc.Health) {
 	m.step = readerrpc.RecoveryAppRestart
-	m.saveEpisode() // before the action: a daemon killed during it must not restart the app again
+	m.saveEpisode() // before the action: a daemon killed during it goes on to the reboot. Back only after MaxGap, it restarts the app once more, and the reboot comes one window later.
 	h.Recovery = m.step
 	m.set(*h) // report the wedge before a restart that can take a minute
 	m.log.Warn().Msg("auto-recovery: restarting the reader app")

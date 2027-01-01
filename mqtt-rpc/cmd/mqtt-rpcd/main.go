@@ -161,7 +161,7 @@ func main() {
 		Heartbeat:      heartbeat,
 		Host:           host,
 		Store:          readerd.RebootStore{Path: readerd.DefaultRebootStorePath},
-		Episode:        readerd.NewEpisodeStore(policy.WedgeAfter),
+		Episode:        readerd.NewEpisodeStore(policy.Interval),
 		Publish:        d.SetHealth,
 		GoingDown:      d.GoingDown,
 		AbortGoingDown: d.AbortGoingDown,

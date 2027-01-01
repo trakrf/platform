@@ -17,6 +17,14 @@ import (
 // so a reboot starts with none and a bad window costs no flash writes.
 const DefaultEpisodeStorePath = "/run/mqtt-rpcd/episode.json"
 
+// maxGapProbes is the longest daemon stop that continues a saved window, in
+// probe intervals since the last unhealthy probe: 90 s with the default policy.
+// An automatic restart takes less: 13.5 to 37.6 s measured on the bench, and
+// about 80 s at worst, with the outputsOff step (up to 15 s) at the daemon's
+// stop and start. A person who stops the daemon to work on the reader takes
+// longer, from about 120 s, and then nothing says /API stayed unhealthy.
+const maxGapProbes = 3
+
 // EpisodeStore keeps the open unhealthy window and its recovery step across a
 // daemon restart. Without it each new process starts the window again, and a
 // daemon that restarts more often than WedgeAfter never recovers the reader.
@@ -26,7 +34,7 @@ const DefaultEpisodeStorePath = "/run/mqtt-rpcd/episode.json"
 // counts as unhealthy time.
 //
 // It must never carry an episode into a new boot, or a reader would act on the
-// first bad probe of a boot that needs 3 minutes to serve. The boot id in the
+// first bad probes of a boot that needs 3 minutes to serve. The boot id in the
 // file is the guard for a reader whose /run is not tmpfs.
 type EpisodeStore struct {
 	Path string
@@ -37,9 +45,9 @@ type EpisodeStore struct {
 	Boot func() (id string, uptime time.Duration, err error)
 }
 
-// NewEpisodeStore is the store on the reader.
-func NewEpisodeStore(maxGap time.Duration) *EpisodeStore {
-	return &EpisodeStore{Path: DefaultEpisodeStorePath, MaxGap: maxGap, Boot: procBoot}
+// NewEpisodeStore is the store on the reader. interval is the probe interval.
+func NewEpisodeStore(interval time.Duration) *EpisodeStore {
+	return &EpisodeStore{Path: DefaultEpisodeStorePath, MaxGap: maxGapProbes * interval, Boot: procBoot}
 }
 
 type episodeFile struct {
