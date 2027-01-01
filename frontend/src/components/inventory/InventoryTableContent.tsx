@@ -66,7 +66,7 @@ export function InventoryTableContent({
 
   return (
     <>
-      <div className="sticky top-0 z-10 bg-white dark:bg-gray-800">
+      <div className="sticky top-[var(--scan-toolbar-h,0px)] z-10 bg-white dark:bg-gray-800">
         <InventoryTableHeader
           sortColumn={sortColumn}
           sortDirection={sortDirection}
@@ -88,7 +88,8 @@ export function InventoryTableContent({
         </div>
       </div>
 
-      <div className="sticky bottom-0 px-4 md:px-6 py-3 md:py-4 bg-white dark:bg-gray-800 border-t border-gray-200 dark:border-gray-700">
+      {/* Phones page from the bottom bar instead. */}
+      <div className="hidden md:block sticky bottom-0 px-6 py-2 bg-white dark:bg-gray-800 border-t border-gray-200 dark:border-gray-700 rounded-b-lg">
         <React.Suspense fallback={
           <div className="flex items-center justify-between">
             <SkeletonBase className="w-32 md:w-48 h-8" />

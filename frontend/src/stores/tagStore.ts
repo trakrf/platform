@@ -380,6 +380,8 @@ export const useTagStore = create<TagState>()(
             displayEpc,
             source: isReconStub ? (tag.source ?? 'rfid' as const) : existing.source,
             reconciled: existing.reconciled != null ? true : existing.reconciled,
+            // A CSV-only row has never been read; its first read is now.
+            firstSeenTime: existing.firstSeenTime ?? (isReconStub ? now : undefined),
             lastSeenTime: now,
             readCount: (existing.readCount || 0) + 1,
             count: (existing.count || 0) + 1,

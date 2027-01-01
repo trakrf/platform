@@ -24,9 +24,8 @@ export function ShareButton({ onFormatSelect, disabled = false, className = '', 
   return (
     <Menu as="div" className="relative inline-block text-left">
       {/*
-        InventoryHeader renders this twice — a compact icon in the `md:hidden`
-        block and a labelled one in the desktop block — so "the Share button" is
-        two elements, only one of them visible at a given width. Distinct
+        The Scan toolbar shows a compact icon below 1024 px and the labelled
+        button above it, so "the Share button" depends on the width. Distinct
         testids let a test address the one it means instead of matching on text
         or icon and hoping the responsive breakpoints do not move (TRA-1246).
       */}

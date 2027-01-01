@@ -54,3 +54,41 @@ describe('InventorySettingsPanel auto-clear toggle', () => {
     ).not.toBeInTheDocument();
   });
 });
+
+describe('InventorySettingsPanel keyboard focus', () => {
+  it('moves focus into the panel when it opens, and back where it came from when it closes', () => {
+    const opener = document.createElement('button');
+    document.body.appendChild(opener);
+    opener.focus();
+
+    const { rerender } = render(<InventorySettingsPanel {...defaultProps({ isOpen: false })} />);
+    rerender(<InventorySettingsPanel {...defaultProps({ isOpen: true })} />);
+    expect(screen.getByRole('button', { name: 'Close settings' })).toHaveFocus();
+
+    rerender(<InventorySettingsPanel {...defaultProps({ isOpen: false })} />);
+    expect(opener).toHaveFocus();
+    opener.remove();
+  });
+
+  it('closes on Escape', () => {
+    const onToggle = vi.fn();
+    render(<InventorySettingsPanel {...defaultProps({ onToggle })} />);
+    fireEvent.keyDown(screen.getByRole('button', { name: 'Close settings' }), { key: 'Escape' });
+    expect(onToggle).toHaveBeenCalled();
+  });
+});
+
+describe('InventorySettingsPanel return focus', () => {
+  it('returns focus to the button that opened it, even when the element focused at opening is gone', () => {
+    const menuButton = document.createElement('button');
+    const menuItem = document.createElement('button');
+    document.body.append(menuButton, menuItem);
+    menuItem.focus();
+
+    const { rerender } = render(<InventorySettingsPanel {...defaultProps({ isOpen: true, returnFocusTo: menuButton })} />);
+    menuItem.remove(); // the menu closed and took its item with it
+    rerender(<InventorySettingsPanel {...defaultProps({ isOpen: false, returnFocusTo: menuButton })} />);
+    expect(menuButton).toHaveFocus();
+    menuButton.remove();
+  });
+});

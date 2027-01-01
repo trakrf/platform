@@ -13,6 +13,8 @@ interface LocationBarProps {
   onLocationChange: (locationId: number | null) => void;
   locations: Location[];
   isAuthenticated: boolean;
+  /** 'up' opens the list above the button, for a bar near the bottom of the screen. */
+  menuPlacement?: 'down' | 'up';
 }
 
 export function LocationBar({
@@ -22,6 +24,7 @@ export function LocationBar({
   onLocationChange,
   locations,
   isAuthenticated,
+  menuPlacement = 'down',
 }: LocationBarProps) {
   // TRA-684 dropped tree_path from the API. Derive each row's depth and
   // depth-first sort key from the parent_id chain. byId lookups are O(1)
@@ -113,7 +116,9 @@ export function LocationBar({
               <ChevronDown className="w-3 h-3 ml-1" />
             </Menu.Button>
 
-            <Menu.Items className="absolute right-0 mt-2 w-72 max-h-64 overflow-y-auto origin-top-right rounded-lg bg-white dark:bg-gray-800 shadow-lg ring-1 ring-black ring-opacity-5 focus:outline-none z-50">
+            <Menu.Items className={`absolute right-0 w-72 overflow-y-auto rounded-lg ${
+              menuPlacement === 'up' ? 'bottom-full mb-2 max-h-[40dvh] origin-bottom-right' : 'mt-2 max-h-64 origin-top-right'
+            } bg-white dark:bg-gray-800 shadow-lg ring-1 ring-black ring-opacity-5 focus:outline-none z-50`}>
               <div className="p-1">
                 {/* "Use detected" option when there's a detected location and manual override */}
                 {detectedLocation && selectedLocationId && selectedLocationId !== detectedLocation.id && (

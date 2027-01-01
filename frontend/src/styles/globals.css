@@ -26,3 +26,17 @@ body {
   0%, 100% { transform: scale(1); opacity: 1; }
   50% { transform: scale(1.05); opacity: 0.8; }
 }
+
+/* The phone's round Stop button while a scan runs: a ring that breathes out. */
+.scan-live-ring {
+  animation: scan-live-ring 1.6s ease-out infinite;
+}
+
+@keyframes scan-live-ring {
+  0% { box-shadow: 0 0 0 0 rgba(220, 38, 38, 0.45); }
+  100% { box-shadow: 0 0 0 16px rgba(220, 38, 38, 0); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .scan-live-ring { animation: none; box-shadow: 0 0 0 6px rgba(220, 38, 38, 0.2); }
+}

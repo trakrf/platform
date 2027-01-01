@@ -1,11 +1,12 @@
 import React, { type ReactNode } from 'react';
 import '@testing-library/jest-dom';
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import InventoryScreen from '@/components/InventoryScreen';
 import { useTagStore } from '@/stores';
 import type { TagInfo } from '@/stores/tagStore';
+import { stubViewportWidth } from '@test-utils/viewport';
 
 const renderScreen = () => {
   const queryClient = new QueryClient({
@@ -29,6 +30,8 @@ const scannedTag = (i: number, extra: Partial<TagInfo> = {}): TagInfo => ({
 
 describe('InventoryScreen reconcile collapse (TRA-1036)', () => {
   beforeEach(() => {
+    // Desktop width: every tile and the search box are on screen.
+    stubViewportWidth(1280);
     localStorage.removeItem('inventory-status-filters');
     useTagStore.getState().clearTags();
     useTagStore.getState().setCurrentPage(1);
@@ -36,7 +39,10 @@ describe('InventoryScreen reconcile collapse (TRA-1036)', () => {
     useTagStore.getState().setSortConfig('timestamp', 'desc');
   });
 
-  afterEach(() => cleanup());
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+  });
 
   it('hides Status header and badges when no list is uploaded', async () => {
     useTagStore.getState().setTags([scannedTag(1), scannedTag(2)]);
@@ -119,7 +125,7 @@ describe('InventoryScreen reconcile collapse (TRA-1036)', () => {
 
   it('keeps tile counts unfiltered while a tile filter is active', async () => {
     // 3 scanned tags, 1 is a recognized asset. Filtering to Assets must not
-    // shrink the Scans count — tiles summarize the whole session.
+    // shrink the All reads count — tiles summarize the whole session.
     useTagStore.getState().setTags([
       scannedTag(1, { type: 'asset', assetId: 1, assetIdentifier: 'A-1' }),
       scannedTag(2),
@@ -129,15 +135,15 @@ describe('InventoryScreen reconcile collapse (TRA-1036)', () => {
     await waitFor(() => {
       expect(screen.getAllByText(/E2806894/).length).toBeGreaterThan(0);
     });
-    const scansTile = screen.getByRole('button', { name: /^Scans/ });
+    const scansTile = screen.getByRole('button', { name: /^All reads/ });
     expect(scansTile).toHaveTextContent('3');
     fireEvent.click(screen.getByRole('button', { name: /^Assets/ }));
     await waitFor(() => {
       // Table filtered to the asset row only...
       expect(screen.queryAllByText(/E28068940000000000000002/).length).toBe(0);
     });
-    // ...but the Scans tile still reports all 3 scanned tags.
-    expect(screen.getByRole('button', { name: /^Scans/ })).toHaveTextContent('3');
+    // ...but the All reads tile still reports all 3 scanned tags.
+    expect(screen.getByRole('button', { name: /^All reads/ })).toHaveTextContent('3');
   });
 
   it('narrows tile counts with search (but not with tile filters)', async () => {
@@ -150,17 +156,17 @@ describe('InventoryScreen reconcile collapse (TRA-1036)', () => {
     await waitFor(() => {
       expect(screen.getAllByText(/E2806894/).length).toBeGreaterThan(0);
     });
-    expect(screen.getByRole('button', { name: /^Scans/ })).toHaveTextContent('3');
-    const searchInput = screen.getByPlaceholderText('Search for an item by ID...');
+    expect(screen.getByRole('button', { name: /^All reads/ })).toHaveTextContent('3');
+    const searchInput = screen.getByPlaceholderText('Search by ID...');
     fireEvent.change(searchInput, { target: { value: '01' } });
     await waitFor(() => {
-      // Search narrows the Scans count to the one matching tag...
-      expect(screen.getByRole('button', { name: /^Scans/ })).toHaveTextContent('1');
+      // Search narrows the All reads count to the one matching tag...
+      expect(screen.getByRole('button', { name: /^All reads/ })).toHaveTextContent('1');
     });
     // ...and stacking a tile filter on top still doesn't narrow it further.
     fireEvent.click(screen.getByRole('button', { name: /^Assets/ }));
     await waitFor(() => {
-      expect(screen.getByRole('button', { name: /^Scans/ })).toHaveTextContent('1');
+      expect(screen.getByRole('button', { name: /^All reads/ })).toHaveTextContent('1');
     });
   });
 
