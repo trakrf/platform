@@ -115,6 +115,14 @@ func TestEpisodeStore_EarlierBootIsDropped(t *testing.T) {
 	})
 }
 
+// The limit on the reader: above the longest automatic restart, about 80 s, and
+// below a stop by a person, from about 120 s.
+func TestNewEpisodeStore_MaxGapIs90Seconds(t *testing.T) {
+	if got := NewEpisodeStore(30 * time.Second).MaxGap; got != 90*time.Second {
+		t.Fatalf("MaxGap = %s, want 1m30s", got)
+	}
+}
+
 // After a long daemon stop nothing says /API stayed unhealthy.
 func TestEpisodeStore_LongGapIsDropped(t *testing.T) {
 	s, boot := newEpisodeStore(t)

@@ -424,7 +424,7 @@ func (m *Monitor) unhealthy(ctx context.Context, now time.Time, h *readerrpc.Hea
 
 func (m *Monitor) restartApp(ctx context.Context, h *readerrpc.Health) {
 	m.step = readerrpc.RecoveryAppRestart
-	m.saveEpisode() // before the action: a daemon killed during it goes on to the reboot. Back only after MaxGap, it restarts the app once more, and the reboot comes one window later.
+	m.saveEpisode() // before the action: a daemon killed during it goes on to the reboot, unless it is back only after MaxGap
 	h.Recovery = m.step
 	m.set(*h) // report the wedge before a restart that can take a minute
 	m.log.Warn().Msg("auto-recovery: restarting the reader app")

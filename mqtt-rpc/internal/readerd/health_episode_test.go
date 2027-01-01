@@ -204,7 +204,7 @@ func TestMonitor_KilledAfterARefusedRebootWaitsAFullWindow(t *testing.T) {
 
 // A reboot that is due and not spent starts a new window too: here an
 // operator's reboot holds the claim. A daemon that dies right after must not
-// find the old, full window and try the reboot again at its first probe.
+// find the old, full window and try the reboot again at its second probe.
 func TestMonitor_KilledAfterAnUnspentRebootWaitsAFullWindow(t *testing.T) {
 	p := DefaultHealthPolicy()
 	r := newEpisodeRig(t, p)
@@ -250,7 +250,7 @@ func TestMonitor_HealthyProbeClearsTheSavedEpisode(t *testing.T) {
 
 // The reconcile can end the daemon: main exits when the golden CloudServer is
 // missing. The saved episode must be gone before the reconcile runs. If it
-// stays, one unhealthy probe of the next process acts on the old window.
+// stays, two unhealthy probes of the next process act on the old window.
 func TestMonitor_SavedEpisodeIsClearedBeforeTheReconcile(t *testing.T) {
 	p := DefaultHealthPolicy()
 	r := newEpisodeRig(t, p)
@@ -331,14 +331,16 @@ func TestMonitor_WallClockJumpAcrossRestartKeepsTheWindow(t *testing.T) {
 }
 
 // SIGTERM cancels a probe in flight, and the probe then reports unreachable.
-// With a saved window that is already long enough, taking that as a bad probe
-// would restart the vendor app while the daemon stops.
+// With a saved window that is already long enough and one failed probe in this
+// process, taking that as the second would restart the vendor app while the
+// daemon stops.
 func TestMonitor_ProbeCutShortByShutdownIsNotABadProbe(t *testing.T) {
 	p := DefaultHealthPolicy()
 	r := newEpisodeRig(t, p)
 	r.run(D, p.WedgeAfter)                      // the probes up to, not including, WedgeAfter
 	r.now = r.now.Add(time.Minute - p.Interval) // the daemon is down: back 60 s after its last probe
 	r.restartDaemon()
+	r.run(D, p.Interval) // one real failed probe: a second would act
 	before, err := os.ReadFile(r.m.deps.Episode.Path)
 	if err != nil {
 		t.Fatal(err)

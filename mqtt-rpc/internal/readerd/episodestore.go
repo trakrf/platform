@@ -21,8 +21,9 @@ const DefaultEpisodeStorePath = "/run/mqtt-rpcd/episode.json"
 // probe intervals since the last unhealthy probe: 90 s with the default policy.
 // An automatic restart takes less: 13.5 to 37.6 s measured on the bench, and
 // about 80 s at worst, with the outputsOff step (up to 15 s) at the daemon's
-// stop and start. A person who stops the daemon to work on the reader takes
-// longer, from about 120 s, and then nothing says /API stayed unhealthy.
+// stop and start. A daemon that dies late in an app restart can exceed it. A
+// person who stops the daemon to work on the reader takes longer, from about
+// 120 s, and then nothing says /API stayed unhealthy.
 const maxGapProbes = 3
 
 // EpisodeStore keeps the open unhealthy window and its recovery step across a
