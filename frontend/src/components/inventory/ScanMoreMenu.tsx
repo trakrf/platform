@@ -1,8 +1,9 @@
 import { Menu } from '@headlessui/react';
-import { MoreHorizontal, Settings, Trash2, Upload, Volume2, VolumeX } from 'lucide-react';
+import { Check, MoreHorizontal, Settings, Trash2, Upload, Volume2, VolumeX } from 'lucide-react';
 import { useRef, type ReactNode } from 'react';
 import type { ExportFormat } from '@/types/export';
 import { getFormatOptions } from '@/utils/exportFormats';
+import { useFitMenuToViewport } from '@/hooks/useFitMenuToViewport';
 
 interface ScanMoreMenuProps {
   onUploadCSV: () => void;
@@ -19,7 +20,12 @@ interface ScanMoreMenuProps {
   onClearPulseEnd?: () => void;
   /** Phones keep Reconcile and Share in here; wider screens show them as toolbar buttons. */
   includeReconcileAndShare?: boolean;
+  /** The list's page size. Given on phones, which have no page size control elsewhere. */
+  pageSize?: number;
+  onPageSizeChange?: (size: number) => void;
 }
+
+const PAGE_SIZES = [10, 30, 100];
 
 function Item({ onClick, disabled, icon, children, danger = false }: {
   onClick: () => void;
@@ -59,9 +65,12 @@ export function ScanMoreMenu({
   showClearPulse = false,
   onClearPulseEnd,
   includeReconcileAndShare = true,
+  pageSize,
+  onPageSizeChange,
 }: ScanMoreMenuProps) {
   const iconClass = 'w-4 h-4 flex-shrink-0 text-gray-500 dark:text-gray-400';
   const buttonRef = useRef<HTMLButtonElement>(null);
+  const fitMenu = useFitMenuToViewport();
 
   return (
     <Menu as="div" className="relative flex-shrink-0">
@@ -78,7 +87,7 @@ export function ScanMoreMenu({
         <MoreHorizontal className="w-5 h-5" />
       </Menu.Button>
 
-      <Menu.Items className="absolute right-0 mt-2 w-56 origin-top-right rounded-lg bg-white dark:bg-gray-800 shadow-lg ring-1 ring-black/5 dark:ring-white/10 focus:outline-none z-50 divide-y divide-gray-100 dark:divide-gray-700">
+      <Menu.Items ref={fitMenu} className="absolute right-0 mt-2 w-56 overflow-y-auto origin-top-right rounded-lg bg-white dark:bg-gray-800 shadow-lg ring-1 ring-black/5 dark:ring-white/10 focus:outline-none z-50 divide-y divide-gray-100 dark:divide-gray-700">
         {includeReconcileAndShare && (
           <>
             <div className="p-1">
@@ -114,6 +123,19 @@ export function ScanMoreMenu({
             Scan settings
           </Item>
         </div>
+        {pageSize !== undefined && onPageSizeChange && (
+          <div className="p-1">
+            {PAGE_SIZES.map((size) => (
+              <Item
+                key={size}
+                onClick={() => onPageSizeChange(size)}
+                icon={<Check className={`${iconClass} ${size === pageSize ? '' : 'invisible'}`} />}
+              >
+                {size} rows per page
+              </Item>
+            ))}
+          </div>
+        )}
         <div className="p-1">
           <Item onClick={onClearInventory} danger icon={<Trash2 className="w-4 h-4 flex-shrink-0" />}>
             Clear the list

@@ -27,8 +27,13 @@ export function InventorySettingsPanel({
   returnFocusTo = null,
 }: InventorySettingsPanelProps) {
   const closeRef = useRef<HTMLButtonElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
   const returnFocusRef = useRef(returnFocusTo);
   returnFocusRef.current = returnFocusTo;
+  // Closed by a tap elsewhere: focus stays where that tap put it.
+  const closedByOutsideTapRef = useRef(false);
+  const onToggleRef = useRef(onToggle);
+  onToggleRef.current = onToggle;
 
   // It opens from the toolbar's ⋯ menu, far from here in the page, so keyboard
   // focus moves in when it opens and goes back when it closes.
@@ -36,7 +41,17 @@ export function InventorySettingsPanel({
     if (!isOpen) return;
     const focusedAtOpen = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     closeRef.current?.focus();
+    closedByOutsideTapRef.current = false;
+    const onPointerDown = (e: PointerEvent) => {
+      if (panelRef.current && e.target instanceof Node && !panelRef.current.contains(e.target)) {
+        closedByOutsideTapRef.current = true;
+        onToggleRef.current();
+      }
+    };
+    document.addEventListener('pointerdown', onPointerDown);
     return () => {
+      document.removeEventListener('pointerdown', onPointerDown);
+      if (closedByOutsideTapRef.current) return;
       // The menu item that was focused at opening is gone once its menu closes.
       const target = [returnFocusRef.current, focusedAtOpen].find((el) => el?.isConnected);
       target?.focus();
@@ -48,12 +63,14 @@ export function InventorySettingsPanel({
 
   return (
     <div
+      ref={panelRef}
       className="fixed bottom-32 right-3 md:bottom-6 md:right-6 z-50"
       onKeyDown={(e) => {
         if (e.key === 'Escape') onToggle();
       }}
     >
-        <div className="bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg shadow-xl p-4 w-72 sm:w-80">
+        {/* On a phone held sideways it can be taller than the room above the bottom bar. */}
+        <div className="bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg shadow-xl p-4 w-72 sm:w-80 max-h-[calc(100dvh-9rem)] md:max-h-[calc(100dvh-3rem)] overflow-y-auto">
           <div className="flex items-center justify-between mb-4">
             <h3 className="text-sm font-semibold text-gray-900 dark:text-gray-100">Quick Settings</h3>
             <button

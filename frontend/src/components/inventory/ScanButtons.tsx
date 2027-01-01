@@ -26,12 +26,12 @@ export function StartStopButton({ readerState, round = false }: StartStopButtonP
         title={active ? 'Stop Scanning' : 'Start Scanning'}
         // Solid grey when it can't start: it floats over the list, so a faded
         // button would show the rows through it.
-        className={`w-20 h-20 rounded-full border-4 border-white dark:border-gray-800 shadow-lg text-white flex flex-col items-center justify-center transition-colors disabled:cursor-not-allowed ${
+        className={`w-20 h-20 short:w-12 short:h-12 short:border-2 rounded-full border-4 border-white dark:border-gray-800 shadow-lg text-white flex flex-col items-center justify-center transition-colors disabled:cursor-not-allowed ${
           blocked ? 'bg-gray-300 dark:bg-gray-600' : color
         } ${active ? 'scan-live-ring' : ''}`}
       >
-        <Icon className="w-6 h-6" fill="currentColor" />
-        <span className="text-[11px] font-semibold mt-0.5">{active ? 'Stop' : 'Scan'}</span>
+        <Icon className="w-6 h-6 short:w-5 short:h-5" fill="currentColor" />
+        <span className="text-[11px] font-semibold mt-0.5 short:sr-only">{active ? 'Stop' : 'Scan'}</span>
       </button>
     );
   }
@@ -67,7 +67,12 @@ interface SaveButtonProps {
  */
 export function SaveButton({ onSave, disabled, isSaving, count, title, large = false }: SaveButtonProps) {
   return (
-    <PaidGate surface="inventory-save" className="flex-shrink-0">
+    // The phone bar is at the bottom of the screen, so its prompt opens upward.
+    <PaidGate
+      surface="inventory-save"
+      className="flex-shrink-0"
+      popoverClassName={large ? 'absolute right-0 bottom-full mb-2' : undefined}
+    >
       <button
         onClick={onSave}
         disabled={disabled}

@@ -40,7 +40,6 @@ export default function InventoryScreen() {
   const [selectedExportFormat, setSelectedExportFormat] = useState<ExportFormat>('csv');
   const [showClearPulse, setShowClearPulse] = useState(false);
 
-
   const scrollContainerRef = useRef<HTMLDivElement>(null);
 
   const readerState = useDeviceStore((state) => state.readerState);
@@ -247,7 +246,7 @@ export default function InventoryScreen() {
 
   const { paginatedTags, startIndex, endIndex } = usePagination(filteredTags, currentPage, pageSize);
 
-  const stats = useScanCounts(searchedTags, saveableCount, hasReconciliation);
+  const stats = useScanCounts(displayableTags, searchedTags, saveableCount, hasReconciliation);
 
   // TRA-1036: the Status column disappears with the list; don't let the
   // invisible reconciled sort silently drive row order.
@@ -465,6 +464,7 @@ export default function InventoryScreen() {
           readerState={readerState}
           currentPage={currentPage}
           totalPages={Math.max(1, Math.ceil(filteredTags.length / pageSize))}
+          totalItems={filteredTags.length}
           onPrevious={goToPreviousPage}
           onNext={goToNextPage}
           onSave={handleSave}

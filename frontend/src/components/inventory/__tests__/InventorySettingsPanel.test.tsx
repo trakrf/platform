@@ -92,3 +92,28 @@ describe('InventorySettingsPanel return focus', () => {
     menuButton.remove();
   });
 });
+
+describe('InventorySettingsPanel outside tap', () => {
+  it('closes on a tap outside it, and leaves focus where the tap went', () => {
+    const opener = document.createElement('button');
+    const elsewhere = document.createElement('input');
+    document.body.append(opener, elsewhere);
+    const onToggle = vi.fn();
+    const { rerender } = render(<InventorySettingsPanel {...defaultProps({ onToggle, returnFocusTo: opener })} />);
+
+    fireEvent.pointerDown(elsewhere);
+    expect(onToggle).toHaveBeenCalledTimes(1);
+    elsewhere.focus();
+    rerender(<InventorySettingsPanel {...defaultProps({ onToggle, isOpen: false, returnFocusTo: opener })} />);
+    expect(elsewhere).toHaveFocus();
+    opener.remove();
+    elsewhere.remove();
+  });
+
+  it('stays open on a tap inside it', () => {
+    const onToggle = vi.fn();
+    render(<InventorySettingsPanel {...defaultProps({ onToggle })} />);
+    fireEvent.pointerDown(screen.getByRole('checkbox', { name: /auto-clear after save/i }));
+    expect(onToggle).not.toHaveBeenCalled();
+  });
+});

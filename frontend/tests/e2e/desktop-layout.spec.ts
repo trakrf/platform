@@ -85,6 +85,20 @@ test.describe('App shell layout', () => {
     });
   }
 
+  // A CSV adds the Status column. 768 is a small tablet, 844 and 874 are iPhones held sideways.
+  for (const [width, height] of [[768, 1024], [844, 390], [874, 402]]) {
+    test(`the Scan page fits with a CSV loaded, at ${width}x${height}`, async ({ page }) => {
+      await page.setViewportSize({ width, height });
+      await page.goto('/#scan');
+      await seedTags(page, tags.map((t, i) => ({ ...t, reconciled: i % 3 === 0 ? null : i % 3 === 1 })));
+      const area = page.getByTestId('content-scroll');
+      await expect(area.getByText('Status', { exact: true }).first()).toBeVisible();
+      expect((await scrollRoom(page)).areaX).toBe(0);
+      const more = await page.getByRole('button', { name: 'More actions' }).boundingBox();
+      expect(more!.x + more!.width).toBeLessThanOrEqual(width);
+    });
+  }
+
   test('a page that fits does not scroll, and fills the width', async ({ page }) => {
     await page.setViewportSize({ width: 1470, height: 900 });
     await page.goto('/#settings');

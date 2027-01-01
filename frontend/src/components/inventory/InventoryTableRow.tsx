@@ -57,10 +57,10 @@ export function InventoryTableRow({ tag, hasReconciliation, onAssetUpdated }: In
   return (
     <>
       <div
-        className="px-6 py-4 flex items-center border-b border-gray-100 dark:border-gray-700 hover:bg-gray-50 dark:hover:bg-gray-700"
+        className="px-4 lg:px-6 py-4 flex items-center border-b border-gray-100 dark:border-gray-700 hover:bg-gray-50 dark:hover:bg-gray-700"
       >
         {hasReconciliation && (
-          <div className="w-32">
+          <div className="w-24 lg:w-32 flex-shrink-0">
             <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium ${
               tag.reconciled === true ? 'bg-green-100 text-green-800' :
               tag.reconciled === false ? 'bg-red-100 text-red-800' :
@@ -77,7 +77,7 @@ export function InventoryTableRow({ tag, hasReconciliation, onAssetUpdated }: In
           </div>
         )}
 
-        <div className="flex-1 relative">
+        <div className="flex-1 min-w-0 relative">
           {tag.assetName ? (
             <>
               <div
@@ -105,7 +105,7 @@ export function InventoryTableRow({ tag, hasReconciliation, onAssetUpdated }: In
                 )}
               </div>
               <div className="flex items-center gap-1.5 mt-0.5">
-                <span className="font-mono text-xs text-gray-500 dark:text-gray-400">
+                <span className="font-mono text-xs text-gray-500 dark:text-gray-400 break-all">
                   {tag.displayEpc || tag.epc}
                 </span>
                 {tag.source === 'barcode' && (
@@ -130,7 +130,7 @@ export function InventoryTableRow({ tag, hasReconciliation, onAssetUpdated }: In
             </>
           ) : (
             <div className="flex items-center gap-1.5">
-              <div className="font-mono text-sm text-gray-900 dark:text-gray-100">{tag.displayEpc || tag.epc}</div>
+              <div className="font-mono text-sm text-gray-900 dark:text-gray-100 break-all">{tag.displayEpc || tag.epc}</div>
               {tag.source === 'barcode' && (
                 <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-medium bg-amber-100 text-amber-800 dark:bg-amber-900/30 dark:text-amber-300 flex-shrink-0">
                   Barcode
@@ -141,7 +141,7 @@ export function InventoryTableRow({ tag, hasReconciliation, onAssetUpdated }: In
           )}
         </div>
 
-      <div className="w-32 flex items-center justify-center">
+      <div className="w-24 lg:w-32 flex-shrink-0 flex items-center justify-center">
         {tag.rssi !== undefined ? (
           <div className="flex items-center space-x-2">
             <SignalStrengthIndicator rssi={tag.rssi} />
@@ -152,20 +152,20 @@ export function InventoryTableRow({ tag, hasReconciliation, onAssetUpdated }: In
         )}
       </div>
 
-      <div className="w-20 text-center">
+      <div className="w-20 flex-shrink-0 text-center">
         <span className="text-sm font-medium text-gray-900 dark:text-gray-100">
           {tag.count}
         </span>
       </div>
 
-      <div className="w-32 lg:w-40 text-center text-sm text-gray-500 dark:text-gray-400">
+      <div className="w-28 lg:w-40 flex-shrink-0 text-center text-sm text-gray-500 dark:text-gray-400">
         {tag.timestamp ?
           new Date(tag.timestamp).toLocaleTimeString() :
           'Not scanned'
         }
       </div>
 
-      <div className="w-32 flex items-center justify-center gap-1">
+      <div className="w-28 lg:w-32 flex-shrink-0 flex items-center justify-center gap-1">
         <button
           disabled={isResumingSession}
           onClick={(e) => {

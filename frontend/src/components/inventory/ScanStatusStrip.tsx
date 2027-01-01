@@ -53,7 +53,7 @@ export function ReconcileProgress({ found, missing }: ReconcileProgressProps) {
 interface ScanStatusProps {
   /** A reader round is running. */
   live: boolean;
-  stats: { totalScanned: number; saveable: number; found: number; missing: number; hasReconciliation: boolean };
+  stats: { totalScanned: number; assets: number; csvFound: number; csvMissing: number; hasReconciliation: boolean };
 }
 
 /** The toolbar's status rows: the live strip while scanning, the CSV progress while reconciling. */
@@ -61,8 +61,8 @@ export function ScanStatus({ live, stats }: ScanStatusProps) {
   if (!live && !stats.hasReconciliation) return null;
   return (
     <div className="space-y-2">
-      {live && <ScanLiveStatus tags={stats.totalScanned} assets={stats.saveable} />}
-      {stats.hasReconciliation && <ReconcileProgress found={stats.found} missing={stats.missing} />}
+      {live && <ScanLiveStatus tags={stats.totalScanned} assets={stats.assets} />}
+      {stats.hasReconciliation && <ReconcileProgress found={stats.csvFound} missing={stats.csvMissing} />}
     </div>
   );
 }

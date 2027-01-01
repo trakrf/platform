@@ -10,6 +10,7 @@ const props = {
   readerState: 'Connected',
   currentPage: 1,
   totalPages: 1,
+  totalItems: 5,
   onPrevious: noop,
   onNext: noop,
   onSave: noop,

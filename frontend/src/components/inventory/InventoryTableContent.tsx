@@ -88,8 +88,10 @@ export function InventoryTableContent({
         </div>
       </div>
 
-      {/* Phones page from the bottom bar instead. */}
-      <div className="hidden md:block sticky bottom-0 px-6 py-2 bg-white dark:bg-gray-800 border-t border-gray-200 dark:border-gray-700 rounded-b-lg">
+      {/* Phones page from the bottom bar instead. Below 1024 px the pager can be
+          wider than the list. w-0 with min-w-full keeps its width out of the page's,
+          so it scrolls inside its bar rather than widen the page. */}
+      <div className="hidden md:block w-0 min-w-full sticky bottom-0 px-4 lg:px-6 py-2 overflow-x-auto bg-white dark:bg-gray-800 border-t border-gray-200 dark:border-gray-700 rounded-b-lg">
         <React.Suspense fallback={
           <div className="flex items-center justify-between">
             <SkeletonBase className="w-32 md:w-48 h-8" />
