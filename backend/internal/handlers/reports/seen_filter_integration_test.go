@@ -9,6 +9,7 @@
 package reports
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -87,6 +88,54 @@ func TestListCurrentLocations_SeenBounds(t *testing.T) {
 			require.Equal(t, http.StatusOK, code)
 			assert.ElementsMatch(t, tc.wantKeys, collectAssetKeys(resp.Data))
 			assert.Equal(t, tc.wantTotal, resp.TotalCount)
+		})
+	}
+}
+
+// The API sends milliseconds, Postgres stores microseconds. A bound copied from a
+// response must still name the row it came from: seen_after leaves it out and
+// seen_before keeps it.
+func TestListCurrentLocations_SeenBounds_CopiedFromResponse(t *testing.T) {
+	store, cleanup := testutil.SetupTestDB(t)
+	defer cleanup()
+	pool := store.Pool().(*pgxpool.Pool)
+	orgID := testutil.CreateTestAccount(t, pool)
+	defer testutil.CleanupTestAccounts(t, pool)
+
+	seen := time.Now().UTC().Truncate(time.Minute).Add(-2*time.Hour + 123456*time.Microsecond)
+	loc := seedLocationForReports(t, pool, orgID, "MICRO-LOC", seen.Add(-time.Hour), nil)
+	asset := seedAssetForReports(t, pool, orgID, "MICRO", seen.Add(-time.Hour), nil)
+	seedScan(t, pool, orgID, asset, loc, seen)
+	testutil.RefreshAssetScanLatest(t, pool)
+	handler := NewHandler(store)
+
+	// The report reads asset_scan_latest. If the microseconds are lost on the way
+	// there, the test proves nothing.
+	var stored time.Time
+	require.NoError(t, pool.QueryRow(context.Background(),
+		`SELECT last_seen FROM trakrf.asset_scan_latest WHERE asset_id = $1`, asset).Scan(&stored))
+	require.Equal(t, 123456*time.Microsecond, time.Duration(stored.Nanosecond()))
+
+	code, resp := doListCurrent(t, handler, orgID, "")
+	require.Equal(t, http.StatusOK, code)
+	require.Len(t, resp.Data, 1)
+	copied := resp.Data[0].AssetLastSeen.Time
+	require.Equal(t, 123*time.Millisecond, time.Duration(copied.Nanosecond()))
+
+	cases := []struct {
+		name          string
+		after, before *time.Time
+		wantKeys      []string
+	}{
+		{name: "seen_after", after: &copied, wantKeys: []string{}},
+		{name: "seen_before", before: &copied, wantKeys: []string{"MICRO"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			code, resp := doListCurrent(t, handler, orgID, seenQuery(tc.after, tc.before, ""))
+			require.Equal(t, http.StatusOK, code)
+			assert.ElementsMatch(t, tc.wantKeys, collectAssetKeys(resp.Data))
+			assert.Equal(t, len(tc.wantKeys), resp.TotalCount)
 		})
 	}
 }

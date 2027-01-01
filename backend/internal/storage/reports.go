@@ -254,8 +254,8 @@ func countCurrentLocationsQuery() string {
 		  AND (a.deleted_at IS NULL OR $5::bool)
 		  AND ($6::bigint[]  IS NULL OR a.id           = ANY($6::bigint[]))
 		  AND ($7::text[] IS NULL OR a.external_key = ANY($7::text[]))
-		  AND ($8::timestamptz IS NULL OR ls.last_seen >  $8::timestamptz)
-		  AND ($9::timestamptz IS NULL OR ls.last_seen <= $9::timestamptz)
+		  AND ($8::timestamptz IS NULL OR date_trunc('milliseconds', ls.last_seen) >  $8::timestamptz)
+		  AND ($9::timestamptz IS NULL OR date_trunc('milliseconds', ls.last_seen) <= $9::timestamptz)
 	`
 }
 
@@ -434,8 +434,8 @@ func buildCurrentLocationsQuery(innerOrderBy, outerOrderBy string) string {
 			  AND (a.deleted_at IS NULL OR $7::bool)
 			  AND ($8::bigint[]  IS NULL OR a.id           = ANY($8::bigint[]))
 			  AND ($9::text[] IS NULL OR a.external_key = ANY($9::text[]))
-			  AND ($10::timestamptz IS NULL OR ls.last_seen >  $10::timestamptz)
-			  AND ($11::timestamptz IS NULL OR ls.last_seen <= $11::timestamptz)
+			  AND ($10::timestamptz IS NULL OR date_trunc('milliseconds', ls.last_seen) >  $10::timestamptz)
+			  AND ($11::timestamptz IS NULL OR date_trunc('milliseconds', ls.last_seen) <= $11::timestamptz)
 			ORDER BY ` + innerOrderBy + `
 			LIMIT $5 OFFSET $6
 		)
