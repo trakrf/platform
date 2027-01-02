@@ -275,20 +275,183 @@ func TestCredentialProbation_AReaderPublishAloneDoesNotConfirm(t *testing.T) {
 	assert.Contains(t, r.status(t).Error, "no rpc answered on the new login")
 }
 
-// The daemon died after keeping the old login aside but before the new one
-// was saved: it came back on the old login, so there is nothing to confirm.
+// The daemon died after keeping the old login aside but before it saw the new
+// one saved: it came back on the old login, so there is nothing to confirm.
+// The reader's app may still complete that save, so the old login is saved
+// again before it is forgotten.
 func TestCredentialProbation_NewLoginNeverSaved(t *testing.T) {
 	r := newProbationRig(t, oldLogin, savedRotation())
 
 	r.d.startCredentialProbation()
 
-	assert.Nil(t, r.pending(t))
 	assert.False(t, r.d.onProbation())
+	assert.NotNil(t, r.pending(t), "the old login stays kept aside until it is saved again")
+	assert.Empty(t, r.writer.written(), "the save is not on the start path")
+	assert.Equal(t, []time.Duration{DefaultPowerDelay}, r.waits)
+	assert.True(t, r.d.rotationRunning(), "another rotation and an update are refused meanwhile")
+
+	r.fire()
+
+	assert.Equal(t, []credential.Login{oldLogin}, r.writer.written(), "the old login is saved again")
+	assert.Nil(t, r.pending(t))
 	require.NotNil(t, r.status(t))
 	assert.Equal(t, readerrpc.CredentialStateRolledBack, r.status(t).State)
-	assert.Empty(t, r.writer.written())
-	assert.Zero(t, r.restarts)
-	assert.Empty(t, r.waits, "no rollback timer")
+	assert.Equal(t, "the new login was not saved before the daemon stopped", r.status(t).Error)
+	assert.Zero(t, r.restarts, "already on the old login")
+	assert.False(t, r.d.rotationRunning(), "a rotation and an update can start again")
+	assert.Empty(t, r.d.goingDown(), "a reboot can still be asked for")
+}
+
+// While the reader's app is down the old login cannot be saved again. It
+// stays kept aside, so a save of the new login that lands later can still be
+// undone, and the daemon tries again without a restart.
+func TestCredentialProbation_NewLoginNeverSaved_TheOldLoginStaysKeptAsideUntilItIsSavedAgain(t *testing.T) {
+	r := newProbationRig(t, oldLogin, savedRotation())
+	fireOnce := func() {
+		r.mu.Lock()
+		timers := r.timers
+		r.timers, r.waits = nil, nil
+		r.mu.Unlock()
+		for _, f := range timers {
+			f()
+		}
+	}
+	r.writer.err = errors.New("the reader's api is down")
+	r.d.startCredentialProbation()
+
+	fireOnce() // the first try
+	assert.NotNil(t, r.pending(t), "the old login stays kept aside")
+	assert.Equal(t, []time.Duration{DefaultCredentialSwitchTimeout}, r.waits, "the next try is on a timer")
+	require.NotNil(t, r.status(t))
+	assert.Equal(t, readerrpc.CredentialStatePending, r.status(t).State)
+	assert.Contains(t, r.status(t).Error, "the old login is not confirmed yet")
+	assert.True(t, r.d.rotationRunning(), "another rotation and an update stay refused")
+
+	r.writer.mu.Lock()
+	r.writer.err = nil
+	r.writer.mu.Unlock()
+	r.fire()
+
+	assert.Equal(t, []credential.Login{oldLogin}, r.writer.written())
+	assert.Nil(t, r.pending(t))
+	assert.Equal(t, readerrpc.CredentialStateRolledBack, r.status(t).State)
+	assert.Zero(t, r.restarts, "already on the old login")
+}
+
+// newFailedRestoreRig is a daemon that started on the old login with an open
+// rotation, and whose first save of the old login failed. The reader's app is
+// back up, and the next try is held until fire.
+func newFailedRestoreRig(t *testing.T) *probationRig {
+	t.Helper()
+	r := newProbationRig(t, oldLogin, savedRotation())
+	r.writer.err = errors.New("the reader's api is down")
+	r.d.startCredentialProbation()
+	require.Len(t, r.timers, 1)
+	first := r.timers[0]
+	r.timers = nil
+	first()
+	require.Len(t, r.timers, 1, "the next try is on a timer")
+	r.writer.err = nil
+	return r
+}
+
+// An operator set another login while the daemon waited for its next try. That
+// try must not put the old login back over it.
+func TestCredentialProbation_NewLoginNeverSaved_ALoginSetByHandMeanwhileStays(t *testing.T) {
+	for name, byHand := range map[string]credential.Login{
+		"another username":                   {Username: "rdr-c", Password: "by-hand"},
+		"the old username, another password": {Username: oldLogin.Username, Password: "by-hand"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newFailedRestoreRig(t)
+			r.writer.current = byHand
+
+			r.fire()
+
+			assert.Empty(t, r.writer.written(), "the login set by hand is not replaced")
+			assert.Nil(t, r.pending(t), "the rotation is over")
+			require.NotNil(t, r.status(t))
+			assert.Equal(t, readerrpc.CredentialStateRolledBack, r.status(t).State)
+			assert.Equal(t, newLogin.Username, r.status(t).Username)
+			assert.Equal(t, "the reader's login was changed outside the rotation", r.status(t).Error)
+			assert.Zero(t, r.restarts)
+		})
+	}
+}
+
+// The first try is checked too: the login can change right after the start.
+func TestCredentialProbation_NewLoginNeverSaved_ALoginSetByHandBeforeTheFirstTryStays(t *testing.T) {
+	r := newProbationRig(t, oldLogin, savedRotation())
+	r.d.startCredentialProbation()
+	r.writer.current = credential.Login{Username: "rdr-c", Password: "by-hand"}
+
+	r.fire()
+
+	assert.Empty(t, r.writer.written(), "the login set by hand is not replaced")
+	assert.Nil(t, r.pending(t), "the rotation is over")
+	assert.Equal(t, readerrpc.CredentialStateRolledBack, r.status(t).State)
+	assert.Equal(t, "the reader's login was changed outside the rotation", r.status(t).Error)
+}
+
+// Accepted limit: the new password is not kept, so in a rotation that keeps the
+// username a password set by hand looks like the new login, and is replaced.
+func TestCredentialProbation_NewLoginNeverSaved_SameUsernameByHandIsReplaced(t *testing.T) {
+	r := newProbationRig(t, oldLogin, &credential.Pending{From: oldLogin, To: oldLogin.Username})
+	r.d.startCredentialProbation()
+	r.writer.current = credential.Login{Username: oldLogin.Username, Password: "by-hand"}
+	r.fire()
+	assert.Equal(t, []credential.Login{oldLogin}, r.writer.written())
+	assert.Nil(t, r.pending(t))
+}
+
+// Only a login that is surely someone else's stops the save.
+func TestCredentialProbation_NewLoginNeverSaved_TheNextTrySavesTheOldLogin(t *testing.T) {
+	for name, entry := range map[string]struct {
+		login credential.Login
+		err   error
+	}{
+		"the entry cannot be read":         {err: errors.New("read the CloudServer config: no such file")},
+		"the entry has an empty username":  {login: credential.Login{Password: "left-over"}},
+		"the entry shows the new username": {login: newLogin},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newFailedRestoreRig(t)
+			r.writer.current, r.writer.currentErr = entry.login, entry.err
+
+			r.fire()
+
+			assert.Equal(t, []credential.Login{oldLogin}, r.writer.written(), "the old login is saved again")
+			assert.Nil(t, r.pending(t))
+			require.NotNil(t, r.status(t))
+			assert.Equal(t, readerrpc.CredentialStateRolledBack, r.status(t).State)
+			assert.Equal(t, "the new login was not saved before the daemon stopped", r.status(t).Error)
+		})
+	}
+}
+
+// Another rotation is refused from the start on, so the status must show why
+// from the start on, and not the result of an earlier rotation.
+func TestCredentialProbation_NewLoginNeverSaved_TheStatusIsPendingFromTheStart(t *testing.T) {
+	r := newProbationRig(t, oldLogin, savedRotation())
+	require.NoError(t, r.store.SetLast(readerrpc.CredentialInfo{Username: oldLogin.Username, State: readerrpc.CredentialStateConfirmed, At: "2026-12-01T14:00:00Z"}))
+	published := 0
+	r.d.publishRetained = func(string, []byte) error { published++; return nil }
+	r.writer.err = errors.New("the reader's api is down")
+
+	r.d.startCredentialProbation()
+
+	want := &readerrpc.CredentialInfo{Username: newLogin.Username, State: readerrpc.CredentialStatePending, At: "2026-12-15T14:00:00Z",
+		Error: "the new login was not saved before the daemon stopped; the old login is not confirmed yet, the reader keeps trying"}
+	assert.Equal(t, want, r.status(t))
+	last, err := r.store.Last()
+	require.NoError(t, err)
+	assert.Equal(t, want, last, "saved as the other states are")
+	assert.Equal(t, 1, published)
+
+	require.Len(t, r.timers, 1)
+	r.timers[0]() // the first try fails
+	assert.Equal(t, want, r.status(t))
+	assert.Equal(t, 1, published, "a failed save says nothing new")
 }
 
 // A rotation that keeps the username and changes only the password must

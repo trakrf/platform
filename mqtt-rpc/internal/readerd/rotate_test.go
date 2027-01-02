@@ -24,14 +24,17 @@ const (
 )
 
 type fakeWriter struct {
-	mu       sync.Mutex
-	logins   []credential.Login
-	err      error
-	current  credential.Login
-	writeErr error // fails WriteCredential only, not a restore
+	mu         sync.Mutex
+	logins     []credential.Login
+	err        error
+	current    credential.Login
+	currentErr error // fails CurrentCredential only
+	writeErr   error // fails WriteCredential only, not a restore
 }
 
-func (f *fakeWriter) CurrentCredential() (credential.Login, error) { return f.current, nil }
+func (f *fakeWriter) CurrentCredential() (credential.Login, error) {
+	return f.current, f.currentErr
+}
 
 func (f *fakeWriter) RestoreCredential(l credential.Login) error {
 	return f.save(l)

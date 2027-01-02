@@ -91,8 +91,9 @@ the new login and delete `previous`:
 
 If either is missing after 60 s (`READERD_CRED_SWITCH_TIMEOUT`, a Go duration),
 the daemon saves the old login back and restarts onto it; the status
-document's `error` says which. If the new login never landed (the daemon came
-back on the old one), the rotation is recorded as rolled back at once. If the
+document's `error` says which. If the daemon came back on the old login, it
+runs no probation: it saves the old login again, and then records the rotation
+as rolled back (see "How a CS463 saves the login"). If the
 daemon came back on neither login, because the entry was changed in the web UI
 meanwhile, it runs no probation and leaves that login in place: the rotation is
 recorded as rolled back, and `error` says the login was changed outside the
@@ -144,6 +145,32 @@ restart, because a restart needs an entry it can read. It stays connected on
 the old login and puts it back as a rollback does, every 60 s until the file
 shows it, and only then restarts.
 
+If the daemon stops after it kept the old login aside, and starts again on the
+old login, it did not see the new login saved. The reader's app may still
+complete that save. So, 2 s after its start, the daemon saves the old login
+again, and forgets the kept-aside login only once that save is done. If the
+save fails, it tries again every 60 s (the switch timeout). Before each try it
+reads the entry. If the entry shows a login that is neither the old nor the new
+one, the daemon leaves it there and ends the rotation: the status is
+`rolled_back`, and `error` says the login was changed outside the rotation.
+Until then the status document stays `pending` with an `error`, and another
+rotation or a `Daemon.Update` is refused. It does not restart: it is on the old
+login already.
+
+That save can fail for ever, for example when the web user lost the
+`CloudServer=3` right. Correct the cause first. If that is not possible, end
+the rotation by hand over SSH:
+
+1. Stop the daemon: `systemctl stop mqtt-rpcd`. While it runs, its next try
+   can undo a rotation that starts after step 3.
+2. Check that the entry in `/opt/EmbeddedGlassFish/config/CloudServer` shows
+   the old login. If it does not, skip step 3.
+3. Delete `/opt/trakrf/credential/previous`.
+4. Start the daemon: `systemctl start mqtt-rpcd`.
+
+If you did step 3, the status document then shows the `pending` state until
+the next rotation.
+
 A rollback puts the old login back by a path of its own. It never writes the
 failed login again, another changed field does not undo it, and it sends the
 save even when the file cannot be read: the reader's app saves the entry from
@@ -180,7 +207,7 @@ The retained status document carries the most recent rotation:
 ```
 
 `state` is `pending`, `confirmed` or `rolled_back`. A rollback adds `error`,
-and so does a `pending` whose old login could not be put back yet. It is kept in `/opt/trakrf/credential/last.json` across restarts. Passwords are
+and so does a `pending` whose old login is not back, or not confirmed, yet. It is kept in `/opt/trakrf/credential/last.json` across restarts. Passwords are
 never logged, replied or put on the status document.
 
 ### What the broker must allow a reader's login
