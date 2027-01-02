@@ -102,8 +102,8 @@ rotation.
 If the old login cannot be saved, because the reader's app is down, the daemon
 stays up and tries again every 60 s (the same setting) until it is saved. The
 status document stays `pending`, and its `error` says that the old login is not
-back yet. The daemon does not restart to try again: that would start the health
-monitor's wedge timer from zero each time, so the app would never be recovered.
+back yet. The daemon does not restart to try again: a restart during the health
+monitor's restart of the app would leave the app stopped until the reboot step.
 
 The 60 s are not judged while the reader's own app is still starting. After a
 power cut the daemon is up about a minute before the app, which until then can

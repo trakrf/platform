@@ -86,6 +86,9 @@ type Config struct {
 	Reconcile bool
 	// Version is the daemon build version, reported in capabilities and status.
 	Version string
+	// DaemonStarts is the count from CountStart, reported in status. 0 is not
+	// known.
+	DaemonStarts int
 	// AutoRecover enables the wedge recovery actions (READERD_AUTO_RECOVERY,
 	// default true). Off, the health monitor only reports. That suits a bench
 	// that has to hold a wedge for diagnosis.

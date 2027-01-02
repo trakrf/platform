@@ -6,6 +6,10 @@ func TestSummarizeStatus(t *testing.T) {
 	cases := []struct{ name, in, want string }{
 		{"healthy", `{"online":true,"version":"v1","health":{"api":"healthy","wedged":false,"auto_reboots":0,"auto_reboots_exhausted":false,"golden_config":"applied"}}`,
 			"online v1 api=healthy golden=applied"},
+		{"one daemon start since boot", `{"online":true,"version":"v1","daemon_starts":1,"health":{"api":"healthy","wedged":false,"auto_reboots":0,"auto_reboots_exhausted":false,"golden_config":"applied"}}`,
+			"online v1 api=healthy golden=applied"},
+		{"daemon restarted since boot", `{"online":true,"version":"v1","daemon_starts":7,"health":{"api":"unreachable","detail":"http status 502","wedged":false,"auto_reboots":0,"auto_reboots_exhausted":false,"golden_config":"pending"}}`,
+			`online v1 starts=7 api=unreachable golden=pending detail="http status 502"`},
 		{"wedged mid-recovery", `{"online":true,"version":"v1","health":{"api":"degraded","detail":"http 200 with an empty body","wedged":true,"recovery":"app_restart","auto_reboots":1,"auto_reboots_exhausted":false,"golden_config":"pending"}}`,
 			`online v1 api=degraded WEDGED recovery=app_restart auto_reboots=1 golden=pending detail="http 200 with an empty body"`},
 		{"exhausted", `{"online":true,"version":"v1","health":{"api":"degraded","wedged":true,"recovery":"reboot","auto_reboots":2,"auto_reboots_exhausted":true,"golden_config":"pending"}}`,

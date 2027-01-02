@@ -53,9 +53,9 @@ const (
 	probeTimeout      = 10 * time.Second
 	reconcileTimeout  = 30 * time.Second
 	appRestartTimeout = 2 * time.Minute
-	// outageProbes is how many failed probes in a row make an outage that needs
-	// the reconcile (and its inventory re-arm) once /API is back. One failed
-	// probe is a blip, not a reason to pause inventory.
+	// outageProbes is how many failed probes in a row make an outage: recovery
+	// may act, and the reconcile (with its inventory re-arm) runs once /API is
+	// back. One failed probe is a blip, not a reason to pause inventory.
 	outageProbes = 2
 )
 
@@ -78,6 +78,9 @@ type MonitorDeps struct {
 	Heartbeat func(ctx context.Context) error
 	Host      Host
 	Store     rebootCounter
+	// Episode keeps the unhealthy window and its recovery step across a daemon
+	// restart. nil keeps them in this process only.
+	Episode *EpisodeStore
 	// Publish receives the health whenever it changes.
 	Publish func(readerrpc.Health)
 	// GoingDown claims the going-down state for an automatic reboot and
@@ -168,6 +171,7 @@ func NewMonitor(p HealthPolicy, deps MonitorDeps) *Monitor {
 	if n, err := deps.Store.Count(); err == nil {
 		m.h.AutoReboots = n
 	}
+	m.loadEpisode()
 	return m
 }
 
@@ -197,6 +201,11 @@ func (m *Monitor) Tick(ctx context.Context) {
 	pctx, cancel := context.WithTimeout(ctx, probeTimeout)
 	state, detail := m.deps.Probe(pctx)
 	cancel()
+	if ctx.Err() != nil {
+		// The daemon is stopping, and that cut the probe short. Its result says
+		// nothing about /API, so it must not be saved or acted on.
+		return
+	}
 	now := m.deps.Now()
 
 	h := m.Health()
@@ -244,6 +253,7 @@ func (m *Monitor) healthy(ctx context.Context, now time.Time, h *readerrpc.Healt
 			m.log.Info().Str("after", m.step).Msg("reader api recovered")
 		}
 		m.goodSince = now
+		m.clearEpisode() // before the reconcile, which can exit the daemon
 	}
 	m.badSince, m.failures, m.step = time.Time{}, 0, ""
 	h.Wedged, h.Recovery, h.AutoRebootsExhausted = false, "", false
@@ -391,7 +401,8 @@ func (m *Monitor) unhealthy(ctx context.Context, now time.Time, h *readerrpc.Hea
 	if m.badSince.IsZero() {
 		m.badSince = now
 	}
-	if now.Sub(m.badSince) < m.policy.WedgeAfter {
+	m.saveEpisode()
+	if m.failures < outageProbes || now.Sub(m.badSince) < m.policy.WedgeAfter {
 		return
 	}
 	if !h.Wedged {
@@ -403,6 +414,7 @@ func (m *Monitor) unhealthy(ctx context.Context, now time.Time, h *readerrpc.Hea
 	}
 	// Each action starts a fresh window, so the next step waits a full WedgeAfter.
 	m.badSince = now
+	m.saveEpisode() // a reboot that is not spent saves nothing more
 	if m.step == "" {
 		m.restartApp(ctx, h)
 		return
@@ -412,6 +424,7 @@ func (m *Monitor) unhealthy(ctx context.Context, now time.Time, h *readerrpc.Hea
 
 func (m *Monitor) restartApp(ctx context.Context, h *readerrpc.Health) {
 	m.step = readerrpc.RecoveryAppRestart
+	m.saveEpisode() // before the action: a daemon killed during it goes on to the reboot, unless it is back only after MaxGap
 	h.Recovery = m.step
 	m.set(*h) // report the wedge before a restart that can take a minute
 	m.log.Warn().Msg("auto-recovery: restarting the reader app")
@@ -451,6 +464,7 @@ func (m *Monitor) reboot(now time.Time, h *readerrpc.Health) {
 		return
 	}
 	m.step = readerrpc.RecoveryReboot
+	m.saveEpisode() // before the action; it matters when systemd refuses the reboot and the reader stays up
 	h.Recovery, h.AutoReboots = m.step, n+1
 	m.set(*h)
 	m.log.Warn().Int("auto_reboots", n+1).Int("max", m.policy.MaxAutoReboots).Msg("auto-recovery: rebooting the reader")
