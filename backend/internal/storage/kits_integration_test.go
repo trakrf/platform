@@ -286,6 +286,99 @@ func TestKits_CommissionResolvesExistingAsset(t *testing.T) {
 	}
 }
 
+// A kit scan finds a member whichever way its tag was registered, also when
+// the first digit after the leading zeros is a letter.
+func TestKits_VerifyIgnoresLeadingZerosBeforeLetter(t *testing.T) {
+	const full1, full2 = "00000000000000000000ABC1", "00000000000000000000FED2"
+	const short1, short2 = "ABC1", "FED2"
+
+	for _, tc := range []struct {
+		name                string
+		registered, scanned []string
+	}{
+		{"registered short, scanned full", []string{short1, short2}, []string{full1, full2}},
+		{"registered full, scanned short", []string{full1, full2}, []string{short1, short2}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := testutil.SetupTestDBFull(t)
+			orgID := testutil.CreateTestAccount(t, db.AdminPool)
+			ctx := context.Background()
+
+			_, err := db.Store.CommissionKit(ctx, orgID, kit.CommissionRequest{
+				Label: "1184015",
+				Members: []kit.CommissionMemberRequest{
+					{EPC: tc.registered[0]}, {EPC: tc.registered[1]},
+				},
+			})
+			if err != nil {
+				t.Fatalf("commission failed: %v", err)
+			}
+
+			resp, err := db.Store.VerifyKits(ctx, orgID, tc.scanned)
+			if err != nil {
+				t.Fatalf("verify failed: %v", err)
+			}
+			if len(resp.Kits) != 1 || resp.Kits[0].Result != kit.ResultComplete || len(resp.UnknownEPCs) != 0 {
+				t.Errorf("expected one complete kit and no unknown epcs, got %+v", resp)
+			}
+
+			found, err := db.Store.ListKits(ctx, orgID, "", tc.scanned[0])
+			if err != nil {
+				t.Fatalf("list kits failed: %v", err)
+			}
+			if len(found) != 1 {
+				t.Errorf("kit search by member EPC found %d kits, want 1", len(found))
+			}
+		})
+	}
+}
+
+// One scan resolves to the closest registered tag, and a barcode that is not
+// hex resolves only as written.
+func TestKits_ScanResolvesClosestTag(t *testing.T) {
+	const fullEPC = "00000000000000000000ABC1"
+	db := testutil.SetupTestDBFull(t)
+	orgID := testutil.CreateTestAccount(t, db.AdminPool)
+	ctx := context.Background()
+
+	short := preCreateAssetWithTag(t, db, orgID, "short", "ABC1")
+	full := preCreateAssetWithTag(t, db, orgID, "full", fullEPC)
+	barcode := preCreateAssetWithTag(t, db, orgID, "barcode", "LOC-12") // normalized_value C12
+
+	created, err := db.Store.CommissionKit(ctx, orgID, kit.CommissionRequest{
+		Label:   "1184015",
+		Members: []kit.CommissionMemberRequest{{EPC: fullEPC}, {EPC: "LOC-12"}},
+	})
+	if err != nil {
+		t.Fatalf("commission failed: %v", err)
+	}
+	got := map[int]bool{}
+	for _, m := range created.Members {
+		got[m.AssetID] = true
+	}
+	if len(got) != 2 || !got[full] || !got[barcode] {
+		t.Errorf("members = %+v, want assets %d and %d, not %d", created.Members, full, barcode, short)
+	}
+
+	resp, err := db.Store.VerifyKits(ctx, orgID, []string{fullEPC, "000000000000000000000C12"})
+	if err != nil {
+		t.Fatalf("verify failed: %v", err)
+	}
+	if len(resp.UnknownEPCs) != 1 || resp.UnknownEPCs[0] != "000000000000000000000C12" {
+		t.Errorf("unknown epcs = %v, want the EPC that only shares the barcode's hex letters", resp.UnknownEPCs)
+	}
+
+	for epc, want := range map[string]int{"LOC-12": 1, "C12": 0} {
+		found, err := db.Store.ListKits(ctx, orgID, "", epc)
+		if err != nil {
+			t.Fatalf("list kits failed: %v", err)
+		}
+		if len(found) != want {
+			t.Errorf("kit search by %q found %d kits, want %d", epc, len(found), want)
+		}
+	}
+}
+
 func TestKits_MetadataRoundTrip(t *testing.T) {
 	db := testutil.SetupTestDBFull(t)
 	orgID := testutil.CreateTestAccount(t, db.AdminPool)
