@@ -1,9 +1,10 @@
-import { useCallback, useMemo } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import { FileText } from 'lucide-react';
+import toast from 'react-hot-toast';
 import { EmptyState } from '@/components/shared';
 import { ShareButton } from '@/components/ShareButton';
 import { ExportModal } from '@/components/export';
-import { useAssetHistoryTab } from '@/hooks/reports';
+import { useAssetHistoryTab, fetchAllAssetHistory } from '@/hooks/reports';
 import { useReportHydration } from '@/hooks/reports/useReportHydration';
 import { useExport } from '@/hooks/useExport';
 import { AssetSelector } from './AssetSelector';
@@ -28,6 +29,8 @@ export function AssetHistoryTab() {
     toDate,
     setFromDate,
     setToDate,
+    fromISO,
+    toISO,
     timelineData,
     isLoadingTimeline,
     hasMore,
@@ -38,6 +41,13 @@ export function AssetHistoryTab() {
   } = useAssetHistoryTab();
 
   const { isModalOpen: isExportModalOpen, selectedFormat, openExport, closeExport } = useExport();
+  // The export covers every stay in the date range, so it is fetched on click
+  // rather than taken from the timeline's loaded pages.
+  const [exportRows, setExportRows] = useState<AssetHistoryItem[]>([]);
+  // The asset of the click. The selector stays active during the fetch, so
+  // the file must not take its name and key from a later selection.
+  const [exportAsset, setExportAsset] = useState<typeof selectedAsset>(null);
+  const [isPreparingExport, setIsPreparingExport] = useState(false);
 
   const hydrationIds = useMemo(
     () => ({
@@ -55,22 +65,40 @@ export function AssetHistoryTab() {
 
   const generateExport = useCallback(
     (format: ExportFormat): ExportResult => {
-      const assetName = selectedAsset?.name || 'asset';
-      const assetKey = selectedAsset?.identifier || '';
+      const assetName = exportAsset?.name || 'asset';
+      const assetKey = exportAsset?.identifier || '';
       const opts = { assetName, assetKey, getLocationName: locationNameOf };
       switch (format) {
         case 'csv':
-          return generateAssetHistoryCSV(timelineData, opts);
+          return generateAssetHistoryCSV(exportRows, opts);
         case 'xlsx':
-          return generateAssetHistoryExcel(timelineData, opts);
+          return generateAssetHistoryExcel(exportRows, opts);
         case 'pdf':
-          return generateAssetHistoryPDF(timelineData, opts);
+          return generateAssetHistoryPDF(exportRows, opts);
         default:
           throw new Error(`Unsupported format: ${format}`);
       }
     },
-    [timelineData, selectedAsset, locationNameOf]
+    [exportRows, exportAsset, locationNameOf]
   );
+
+  const handleExport = useCallback(
+    async (format: ExportFormat) => {
+      if (selectedAssetId == null) return;
+      setIsPreparingExport(true);
+      try {
+        setExportRows(await fetchAllAssetHistory(selectedAssetId, { from: fromISO, to: toISO }));
+        setExportAsset(selectedAsset);
+        openExport(format);
+      } catch {
+        toast.error('Failed to load movement history for export');
+      } finally {
+        setIsPreparingExport(false);
+      }
+    },
+    [selectedAssetId, selectedAsset, fromISO, toISO, openExport]
+  );
+  const exportDisabled = !selectedAssetId || timelineData.length === 0 || isPreparingExport;
 
   return (
     <div className="flex-1 flex flex-col min-h-0">
@@ -92,15 +120,15 @@ export function AssetHistoryTab() {
         {/* Share Button - icon only on mobile, full on desktop */}
         <div className="md:hidden">
           <ShareButton
-            onFormatSelect={openExport}
-            disabled={!selectedAssetId || timelineData.length === 0}
+            onFormatSelect={handleExport}
+            disabled={exportDisabled}
             iconOnly
           />
         </div>
         <div className="hidden md:block">
           <ShareButton
-            onFormatSelect={openExport}
-            disabled={!selectedAssetId || timelineData.length === 0}
+            onFormatSelect={handleExport}
+            disabled={exportDisabled}
           />
         </div>
       </div>
@@ -156,10 +184,10 @@ export function AssetHistoryTab() {
         isOpen={isExportModalOpen}
         onClose={closeExport}
         selectedFormat={selectedFormat}
-        itemCount={timelineData.length}
+        itemCount={exportRows.length}
         itemLabel="movements"
         generateExport={generateExport}
-        shareTitle={selectedAsset ? `${selectedAsset.name} History` : 'Asset History'}
+        shareTitle={exportAsset ? `${exportAsset.name} History` : 'Asset History'}
       />
     </div>
   );
