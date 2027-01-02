@@ -159,7 +159,7 @@ login already.
 
 That save can fail for ever, for example when the web user lost the
 `CloudServer=3` right. Correct the cause first. If that is not possible, end
-the rotation by hand over SSH (these steps are not tested on a reader):
+the rotation by hand over SSH:
 
 1. Stop the daemon: `systemctl stop mqtt-rpcd`. While it runs, its next try
    can undo a rotation that starts after step 3.
