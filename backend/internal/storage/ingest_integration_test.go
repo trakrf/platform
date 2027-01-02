@@ -298,6 +298,31 @@ func TestPersistReads_LeadingZeroNormalizedMatch(t *testing.T) {
 	})
 }
 
+// Every leading zero is stripped, also when the first significant digit is a
+// letter: a tag registered short resolves a full-width read, and the reverse.
+func TestPersistReads_LeadingZerosBeforeLetter(t *testing.T) {
+	const fullEPC = "00000000000000000000ABC1"
+	const shortValue = "ABC1"
+
+	for _, tc := range []struct{ name, registered, read string }{
+		{"short tag value matches full EPC read", shortValue, fullEPC},
+		{"full tag value matches short EPC read", fullEPC, shortValue},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := testutil.SetupTestDBFull(t)
+			orgID := testutil.CreateTestAccount(t, db.AdminPool)
+			dev := registerDevice(t, db, orgID, "cs463-214")
+			registerRFIDTag(t, db, orgID, tc.registered)
+
+			reads := []scanread.Read{{EPC: tc.read, AntennaPort: 1, RSSI: -56}}
+			res, err := db.Store.PersistReads(context.Background(), orgID, dev.ID, 1, time.Now(), reads)
+			require.NoError(t, err)
+			assert.Equal(t, 1, res.Inserted)
+			assert.Empty(t, res.Dropped)
+		})
+	}
+}
+
 // TRA-944: BLE MAC registered lowercase resolves an uppercase read, and non-hex
 // junk tag values never match anything.
 func TestPersistReads_NormalizationEdgeCases(t *testing.T) {

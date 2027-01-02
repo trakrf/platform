@@ -286,6 +286,53 @@ func TestKits_CommissionResolvesExistingAsset(t *testing.T) {
 	}
 }
 
+// A kit scan finds a member whichever way its tag was registered, also when
+// the first digit after the leading zeros is a letter.
+func TestKits_VerifyIgnoresLeadingZerosBeforeLetter(t *testing.T) {
+	const full1, full2 = "00000000000000000000ABC1", "00000000000000000000FED2"
+	const short1, short2 = "ABC1", "FED2"
+
+	for _, tc := range []struct {
+		name                string
+		registered, scanned []string
+	}{
+		{"registered short, scanned full", []string{short1, short2}, []string{full1, full2}},
+		{"registered full, scanned short", []string{full1, full2}, []string{short1, short2}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := testutil.SetupTestDBFull(t)
+			orgID := testutil.CreateTestAccount(t, db.AdminPool)
+			ctx := context.Background()
+
+			_, err := db.Store.CommissionKit(ctx, orgID, kit.CommissionRequest{
+				Label: "1184015",
+				Members: []kit.CommissionMemberRequest{
+					{EPC: tc.registered[0]}, {EPC: tc.registered[1]},
+				},
+			})
+			if err != nil {
+				t.Fatalf("commission failed: %v", err)
+			}
+
+			resp, err := db.Store.VerifyKits(ctx, orgID, tc.scanned)
+			if err != nil {
+				t.Fatalf("verify failed: %v", err)
+			}
+			if len(resp.Kits) != 1 || resp.Kits[0].Result != kit.ResultComplete || len(resp.UnknownEPCs) != 0 {
+				t.Errorf("expected one complete kit and no unknown epcs, got %+v", resp)
+			}
+
+			found, err := db.Store.ListKits(ctx, orgID, "", tc.scanned[0])
+			if err != nil {
+				t.Fatalf("list kits failed: %v", err)
+			}
+			if len(found) != 1 {
+				t.Errorf("kit search by member EPC found %d kits, want 1", len(found))
+			}
+		})
+	}
+}
+
 func TestKits_MetadataRoundTrip(t *testing.T) {
 	db := testutil.SetupTestDBFull(t)
 	orgID := testutil.CreateTestAccount(t, db.AdminPool)
