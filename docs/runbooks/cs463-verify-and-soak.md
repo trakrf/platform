@@ -69,6 +69,29 @@ together: `ingest_messages_total{result="received"}` and
 count as `ingest_reads_dropped_total{reason="no_asset"}` and produce no
 `asset_scans`. That is correct behaviour, not a fault.
 
+A tag registered on a location counts as `reason="canary"` instead.
+
+## Each antenna's canary is green
+
+A canary is a tag registered on the antenna's own location and fixed in its
+field. Open the scan device in the app: **Canary tags** lists every antenna.
+
+| Shown | Means |
+|---|---|
+| Canary: last seen 2 s ago, −52 dBm | The antenna and the whole read path work |
+| Canary silent (red) | Not read for 5 minutes: the antenna, its cable, or the tag was moved |
+| Every canary has stopped | The reader has stopped reading, or its reads do not reach the platform |
+| Nothing is arriving from this reader | Power, network, or the connection to the broker |
+| Reads the tag of another location | The antenna's location is wrong, or the tag is registered on the wrong one |
+| No canary | None read in the last 7 days |
+
+Prove it once: take the tag away and the antenna goes red after 5 minutes; put
+it back and it is green within seconds. **Live Reads**, below it on the same
+pane, shows a tag you wave arriving.
+
+Moving or retiring a canary leaves its antenna red for 7 days. To clear it at
+once, remove the tag from the location.
+
 ## RPC round-trip
 
 `mqtt-rpcctl call -base <base> -method Reader.GetCapabilities` (§8). The reply

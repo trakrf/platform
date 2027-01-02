@@ -11,6 +11,7 @@ import { SinglePointLocationField } from './SinglePointLocationField';
 import { AntennaSettingsPanel } from './AntennaSettingsPanel';
 import { ReaderSoftwarePanel } from './ReaderSoftwarePanel';
 import { ReaderPowerPanel } from './ReaderPowerPanel';
+import { ReaderCanaryPanel } from './ReaderCanaryPanel';
 import { deviceProfile } from '@/lib/scandevices/deviceProfile';
 import type { ScanDevice } from '@/types/scandevices';
 
@@ -25,6 +26,7 @@ export function ReaderPointsSection({ device }: ReaderPointsSectionProps) {
     // CS463: consolidated per-antenna location + transmit-power tuning (TRA-995).
     return (
       <div className="space-y-4">
+        <ReaderCanaryPanel deviceId={device.id} />
         <AntennaSettingsPanel deviceId={device.id} />
         <ReaderSoftwarePanel deviceId={device.id} />
         <ReaderPowerPanel deviceId={device.id} />

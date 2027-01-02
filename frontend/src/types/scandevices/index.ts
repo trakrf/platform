@@ -197,6 +197,40 @@ export interface ReaderPowerResponse {
   data: { action: ReaderPowerAction; in_ms: number };
 }
 
+/**
+ * What an antenna's canary tag says. `unknown`: it stopped, but so did the whole
+ * reader, so it says nothing about this antenna.
+ */
+export type CanaryState = 'none' | 'live' | 'silent' | 'unknown' | 'off';
+
+/** The latest read on an antenna of a tag that belongs to a location. */
+export interface CanarySighting {
+  tag_id: number;
+  location_id: number;
+  location_name: string;
+  last_seen_at: string;
+  rssi?: number;
+}
+
+export interface AntennaCanary {
+  scan_point_id: number;
+  antenna_port: number;
+  state: CanaryState;
+  canary?: CanarySighting;
+  /** Tags of other locations read here: the mapping or the tag is wrong. */
+  mismatches: CanarySighting[];
+}
+
+export interface ReaderCanaries {
+  all_silent: boolean;
+  reader_silent_since?: string;
+  antennas: AntennaCanary[];
+}
+
+export interface ReaderCanariesResponse {
+  data: ReaderCanaries;
+}
+
 /** One antenna's enablement + transmit power. antenna is 1-based. */
 export interface AntennaConfig {
   antenna: number;

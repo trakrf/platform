@@ -69,7 +69,7 @@ BEGIN
            'notification_recipients', 'org_invitations', 'output_devices',
            'password_reset_tokens', 'refresh_tokens', 'river_job', 'users', 'webhooks',
            -- safe
-           'alarm_events', 'asset_scans', 'assets',
+           'alarm_events', 'antenna_canary_minutes', 'asset_scans', 'assets',
            'bulk_import_jobs', 'capabilities', 'email_callback_events', 'kit_members',
            'kit_verifications', 'kits', 'location_changes', 'location_map_pins',
            'location_maps', 'locations', 'muster_event_entries', 'muster_events',

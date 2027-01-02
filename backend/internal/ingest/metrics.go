@@ -43,7 +43,7 @@ var (
 	metricReadsDropped = promauto.NewCounterVec(prometheus.CounterOpts{
 		Name: "ingest_reads_dropped_total",
 		Help: "Parsed reads dropped during derivation, by reason.",
-	}, []string{"reason"}) // no_scan_point, no_asset, conflict, arbitration_hold
+	}, []string{"reason"}) // no_scan_point, no_asset, canary (a location's tag), conflict, arbitration_hold
 )
 
 // One series of each for every tracked device; removed when the device stops

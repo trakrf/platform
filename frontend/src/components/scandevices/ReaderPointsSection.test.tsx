@@ -11,6 +11,11 @@ vi.mock('./AntennaSettingsPanel', () => ({
     <div data-testid="antenna-settings-panel">antennas:{deviceId}</div>
   ),
 }));
+vi.mock('./ReaderCanaryPanel', () => ({
+  ReaderCanaryPanel: ({ deviceId }: { deviceId: number }) => (
+    <div data-testid="reader-canary-panel">canaries:{deviceId}</div>
+  ),
+}));
 vi.mock('./ReaderSoftwarePanel', () => ({
   ReaderSoftwarePanel: ({ deviceId }: { deviceId: number }) => (
     <div data-testid="reader-software-panel">software:{deviceId}</div>
@@ -54,6 +59,7 @@ describe('ReaderPointsSection', () => {
   it('renders the consolidated antenna settings panel for a multi-point CS463', () => {
     render(<ReaderPointsSection device={device({ type: 'csl_cs463', transport: 'mqtt' })} />);
     expect(screen.getByTestId('antenna-settings-panel')).toBeInTheDocument();
+    expect(screen.getByTestId('reader-canary-panel')).toHaveTextContent('canaries:');
     expect(screen.getByTestId('reader-software-panel')).toHaveTextContent('software:10');
     expect(screen.getByTestId('reader-power-panel')).toHaveTextContent('power:10');
     expect(screen.queryByTestId('single-point-field')).not.toBeInTheDocument();
