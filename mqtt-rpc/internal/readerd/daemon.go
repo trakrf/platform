@@ -22,6 +22,9 @@ import (
 
 const (
 	connectRetryInterval = 5 * time.Second
+	// maxReconnectInterval caps paho's wait between reconnect attempts, which
+	// doubles from 1 s. paho's default cap is 10 minutes.
+	maxReconnectInterval = 30 * time.Second
 	publishTimeout       = 5 * time.Second
 	rpcTimeout           = 10 * time.Second
 	// safeStateTimeout bounds the start and stop output sweeps (four ports,
@@ -127,6 +130,7 @@ func (d *Daemon) Start() error {
 
 	statusTopic := readerrpc.StatusTopic(d.cfg.Broker.BaseTopic)
 	rpcTopic := readerrpc.RPCTopic(d.cfg.Broker.BaseTopic)
+	dials := &dialLog{log: &d.log, now: d.now}
 
 	opts := mqtt.NewClientOptions().
 		AddBroker(d.cfg.Broker.URL).
@@ -135,10 +139,13 @@ func (d *Daemon) Start() error {
 		SetAutoReconnect(true).
 		SetConnectRetry(true).
 		SetConnectRetryInterval(connectRetryInterval).
+		SetMaxReconnectInterval(maxReconnectInterval).
+		SetCustomOpenConnectionFn(dials.open).
 		// Last Will: if the daemon drops without a clean Stop, the broker publishes
 		// the retained offline document so the cloud sees the reader go away.
 		SetBinaryWill(statusTopic, lastWillPayload(), 1, true).
 		SetOnConnectHandler(func(c mqtt.Client) {
+			dials.connected()
 			if tok := c.Publish(statusTopic, 1, true, d.onlinePayload()); tok.WaitTimeout(publishTimeout) && tok.Error() != nil {
 				d.log.Error().Err(tok.Error()).Str("topic", statusTopic).Msg("publish online status failed")
 			}
