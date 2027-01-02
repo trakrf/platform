@@ -110,6 +110,16 @@ export function getMatchingKey(epc: string, showLeadingZeros: boolean): string {
 }
 
 /**
+ * The key that makes two scanned rows the same row. A barcode is its printed
+ * text, so `0A12` and `A12` are two labels; any other row goes by its EPC.
+ * A reconciliation file stores only the normalized EPC, so compare a barcode to
+ * a row from a file with getMatchingKey.
+ */
+export function getRowKey(row: { epc: string; source: string }, showLeadingZeros: boolean): string {
+  return row.source === 'barcode' ? row.epc : getMatchingKey(row.epc, showLeadingZeros);
+}
+
+/**
  * Parse CSV content and extract reconciliation items
  */
 export const parseReconciliationCSV = (csvData: string): {
