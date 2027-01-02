@@ -5,6 +5,7 @@ import { useEntitlement } from '@/hooks/entitlement/useEntitlement';
 import { useEscapeToClose } from '@/hooks/useEscapeToClose';
 import { useNotificationAlerts } from '@/hooks/notifications/useNotificationAlerts';
 import { formatRelativeTime } from '@/lib/reports/utils';
+import { getAppConfig } from '@/lib/appConfig';
 import type { NotificationAlert } from '@/types/notifications';
 
 const RECENT_LIMIT = 5;
@@ -26,7 +27,7 @@ export function NotificationBell() {
   const isAuthenticated = useAuthStore((s) => s.isAuthenticated);
   // The data hooks live in the inner component so a signed-out header never
   // runs them.
-  if (!isAuthenticated) return null;
+  if (!isAuthenticated || !getAppConfig().notificationsEnabled) return null;
   return <NotificationBellMenu />;
 }
 

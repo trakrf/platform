@@ -34,7 +34,7 @@ func serveSPA(t *testing.T, h *Handler) string {
 func TestServeSPA_InjectsLabel(t *testing.T) {
 	body := serveSPA(t, newTestHandler("GKE pre-prod", testIndexHTML))
 
-	want := `<script>window.__APP_CONFIG__ = {"environmentLabel":"GKE pre-prod","sentryDsn":"","sentryEnvironment":""};</script>`
+	want := `<script>window.__APP_CONFIG__ = {"environmentLabel":"GKE pre-prod","sentryDsn":"","sentryEnvironment":"","notificationsEnabled":false};</script>`
 	if !strings.Contains(body, want) {
 		t.Errorf("body missing injected config script.\nwant substring: %s\ngot:\n%s", want, body)
 	}
@@ -109,14 +109,15 @@ func TestNewHandler_SubFS(t *testing.T) {
 func TestServeSPA_InjectsSentryConfig(t *testing.T) {
 	mapFS := fstest.MapFS{"frontend/dist/index.html": &fstest.MapFile{Data: []byte(testIndexHTML)}}
 	h := NewHandler(mapFS, "frontend/dist", AppConfig{
-		EnvironmentLabel:  "",
-		SentryDSN:         "https://public@o1.ingest.sentry.io/2",
-		SentryEnvironment: "production",
+		EnvironmentLabel:     "",
+		SentryDSN:            "https://public@o1.ingest.sentry.io/2",
+		SentryEnvironment:    "production",
+		NotificationsEnabled: true,
 	})
 
 	body := serveSPA(t, h)
 
-	want := `{"environmentLabel":"","sentryDsn":"https://public@o1.ingest.sentry.io/2","sentryEnvironment":"production"}`
+	want := `{"environmentLabel":"","sentryDsn":"https://public@o1.ingest.sentry.io/2","sentryEnvironment":"production","notificationsEnabled":true}`
 	if !strings.Contains(body, want) {
 		t.Errorf("body missing Sentry config.\nwant substring: %s\ngot:\n%s", want, body)
 	}

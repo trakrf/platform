@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Bell } from 'lucide-react';
+import { getAppConfig } from '@/lib/appConfig';
 import { AssetNotificationsModal } from './AssetNotificationsModal';
 
 interface AssetNotificationsButtonProps {
@@ -21,6 +22,8 @@ export function AssetNotificationsButton({
   variant = 'icon',
 }: AssetNotificationsButtonProps) {
   const [isOpen, setIsOpen] = useState(false);
+
+  if (!getAppConfig().notificationsEnabled) return null;
 
   const handleClick = (e: React.MouseEvent) => {
     // Asset rows and tiles open the details modal on click.
