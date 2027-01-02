@@ -95,7 +95,7 @@ export const normalizeEpc = (epc: string): string => {
 export const removeLeadingZeros = (epc: string): string => {
   if (!epc) return '';
   // Remove leading zeros but keep at least one digit if all zeros
-  return epc.replace(/^0+(?=\d)/, '');
+  return epc.replace(/^0+(?=[0-9A-F])/i, '');
 };
 
 /**
