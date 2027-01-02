@@ -11,6 +11,8 @@ export interface AppConfig {
   // Sentry environment tag: the backend's APP_ENV, so the frontend and backend
   // events of one deploy share a name.
   sentryEnvironment: string;
+  // Shows the notification screens: the backend can send alerts by email or SMS.
+  notificationsEnabled: boolean;
 }
 
 declare global {
@@ -19,6 +21,7 @@ declare global {
       environmentLabel?: string;
       sentryDsn?: string;
       sentryEnvironment?: string;
+      notificationsEnabled?: boolean;
     };
   }
 }
@@ -31,6 +34,8 @@ export function getAppConfig(): AppConfig {
     environmentLabel: raw?.environmentLabel ?? '',
     sentryDsn: raw?.sentryDsn ?? '',
     sentryEnvironment: raw?.sentryEnvironment ?? '',
+    // On when absent, so local dev without the backend's page keeps the screens.
+    notificationsEnabled: raw?.notificationsEnabled ?? true,
   };
 }
 

@@ -404,9 +404,10 @@ func Run(ctx context.Context, info buildinfo.Info, frontendFS fs.FS) error {
 	frontendSentryDSN := os.Getenv("FRONTEND_SENTRY_DSN")
 	warnIfFrontendSentryOff(log, frontendSentryDSN)
 	frontendHandler := frontendhandler.NewHandler(frontendFS, "frontend/dist", frontendhandler.AppConfig{
-		EnvironmentLabel:  os.Getenv("ENVIRONMENT_LABEL"),
-		SentryDSN:         frontendSentryDSN,
-		SentryEnvironment: os.Getenv("APP_ENV"),
+		EnvironmentLabel:     os.Getenv("ENVIRONMENT_LABEL"),
+		SentryDSN:            frontendSentryDSN,
+		SentryEnvironment:    os.Getenv("APP_ENV"),
+		NotificationsEnabled: emailConfig.Enabled || smsConfig.Enabled(),
 	})
 	readstreamHandler := readstreamhandler.NewHandler(readBroadcaster)
 	// TRA-978: mustering handler shares the engine, broadcaster, evaluator fan-out
