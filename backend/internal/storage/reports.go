@@ -149,7 +149,7 @@ func latestScansCTE() string {
 // currentLocationsArgs prepares the variadic args shared by list + count
 // queries. Each filter short-circuits to NULL when empty so the SQL
 // `$N::T[] IS NULL OR ...` branches behave as no-ops.
-func currentLocationsArgs(filter report.CurrentLocationFilter) (locIDsArg, locKeysArg, qArg, assetIDsArg, assetKeysArg any) {
+func currentLocationsArgs(filter report.CurrentLocationFilter) (locIDsArg, locKeysArg, qArg, assetIDsArg, assetKeysArg, seenAfterArg, seenBeforeArg any) {
 	if len(filter.LocationIDs) > 0 {
 		locIDsArg = filter.LocationIDs
 	}
@@ -165,6 +165,12 @@ func currentLocationsArgs(filter report.CurrentLocationFilter) (locIDsArg, locKe
 	}
 	if len(filter.AssetExternalKeys) > 0 {
 		assetKeysArg = filter.AssetExternalKeys
+	}
+	if filter.SeenAfter != nil {
+		seenAfterArg = *filter.SeenAfter
+	}
+	if filter.SeenBefore != nil {
+		seenBeforeArg = *filter.SeenBefore
 	}
 	return
 }
@@ -184,11 +190,11 @@ func (s *Storage) ListCurrentLocations(ctx context.Context, orgID int, filter re
 		buildCurrentLocationsOrderBy(filter.Sorts, outerSortColumns),
 	)
 
-	locIDsArg, locKeysArg, qArg, assetIDsArg, assetKeysArg := currentLocationsArgs(filter)
+	locIDsArg, locKeysArg, qArg, assetIDsArg, assetKeysArg, seenAfterArg, seenBeforeArg := currentLocationsArgs(filter)
 
 	items := []report.CurrentLocationItem{}
 	err := s.WithOrgTx(ctx, orgID, func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, query, orgID, locIDsArg, locKeysArg, qArg, filter.Limit, filter.Offset, filter.IncludeDeleted, assetIDsArg, assetKeysArg)
+		rows, err := tx.Query(ctx, query, orgID, locIDsArg, locKeysArg, qArg, filter.Limit, filter.Offset, filter.IncludeDeleted, assetIDsArg, assetKeysArg, seenAfterArg, seenBeforeArg)
 		if err != nil {
 			return fmt.Errorf("failed to list current locations: %w", err)
 		}
@@ -248,6 +254,8 @@ func countCurrentLocationsQuery() string {
 		  AND (a.deleted_at IS NULL OR $5::bool)
 		  AND ($6::bigint[]  IS NULL OR a.id           = ANY($6::bigint[]))
 		  AND ($7::text[] IS NULL OR a.external_key = ANY($7::text[]))
+		  AND ($8::timestamptz IS NULL OR date_trunc('milliseconds', ls.last_seen) >  $8::timestamptz)
+		  AND ($9::timestamptz IS NULL OR date_trunc('milliseconds', ls.last_seen) <= $9::timestamptz)
 	`
 }
 
@@ -255,11 +263,11 @@ func countCurrentLocationsQuery() string {
 func (s *Storage) CountCurrentLocations(ctx context.Context, orgID int, filter report.CurrentLocationFilter) (int, error) {
 	query := countCurrentLocationsQuery()
 
-	locIDsArg, locKeysArg, qArg, assetIDsArg, assetKeysArg := currentLocationsArgs(filter)
+	locIDsArg, locKeysArg, qArg, assetIDsArg, assetKeysArg, seenAfterArg, seenBeforeArg := currentLocationsArgs(filter)
 
 	var count int
 	err := s.WithOrgTx(ctx, orgID, func(tx pgx.Tx) error {
-		return tx.QueryRow(ctx, query, orgID, locIDsArg, locKeysArg, qArg, filter.IncludeDeleted, assetIDsArg, assetKeysArg).Scan(&count)
+		return tx.QueryRow(ctx, query, orgID, locIDsArg, locKeysArg, qArg, filter.IncludeDeleted, assetIDsArg, assetKeysArg, seenAfterArg, seenBeforeArg).Scan(&count)
 	})
 	if err != nil {
 		return 0, fmt.Errorf("failed to count current locations: %w", err)
@@ -426,6 +434,8 @@ func buildCurrentLocationsQuery(innerOrderBy, outerOrderBy string) string {
 			  AND (a.deleted_at IS NULL OR $7::bool)
 			  AND ($8::bigint[]  IS NULL OR a.id           = ANY($8::bigint[]))
 			  AND ($9::text[] IS NULL OR a.external_key = ANY($9::text[]))
+			  AND ($10::timestamptz IS NULL OR date_trunc('milliseconds', ls.last_seen) >  $10::timestamptz)
+			  AND ($11::timestamptz IS NULL OR date_trunc('milliseconds', ls.last_seen) <= $11::timestamptz)
 			ORDER BY ` + innerOrderBy + `
 			LIMIT $5 OFFSET $6
 		)

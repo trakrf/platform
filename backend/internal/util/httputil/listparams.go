@@ -311,6 +311,8 @@ var knownListFilters = map[string]struct{}{
 	"parent_external_key":   {},
 	"parent_id":             {},
 	"q":                     {},
+	"seen_after":            {},
+	"seen_before":           {},
 }
 
 // knownListSiblingPaths enumerates the resource list paths whose detail

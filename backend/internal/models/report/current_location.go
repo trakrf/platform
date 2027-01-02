@@ -50,4 +50,10 @@ type CurrentLocationFilter struct {
 	Sorts                []CurrentLocationSort
 	Limit                int
 	Offset               int
+
+	// SeenAfter and SeenBefore bound last_seen, cut to the milliseconds that the
+	// API sends. A row stays when SeenAfter < last_seen <= SeenBefore. A nil
+	// bound does not filter.
+	SeenAfter  *time.Time
+	SeenBefore *time.Time
 }
