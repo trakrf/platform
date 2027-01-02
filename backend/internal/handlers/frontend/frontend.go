@@ -27,6 +27,9 @@ type AppConfig struct {
 	// SentryEnvironment tags frontend events. It is the backend's APP_ENV, so
 	// both halves of one deploy report under the same environment name.
 	SentryEnvironment string `json:"sentryEnvironment"`
+	// NotificationsEnabled shows the notification screens. It is true when the
+	// backend can send alerts by email or SMS.
+	NotificationsEnabled bool `json:"notificationsEnabled"`
 }
 
 type Handler struct {

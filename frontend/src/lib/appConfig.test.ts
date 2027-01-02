@@ -39,6 +39,18 @@ describe('getAppConfig Sentry fields', () => {
   });
 });
 
+describe('getAppConfig notificationsEnabled', () => {
+  it.each([true, false])('returns the injected %s', (value) => {
+    window.__APP_CONFIG__ = { notificationsEnabled: value };
+    expect(getAppConfig().notificationsEnabled).toBe(value);
+  });
+
+  it('is on when absent', () => {
+    window.__APP_CONFIG__ = {};
+    expect(getAppConfig().notificationsEnabled).toBe(true);
+  });
+});
+
 describe('isNonProd', () => {
   it.each(['preview', 'GKE pre-prod', 'staging', 'dev'])(
     'is true for non-prod label %j',

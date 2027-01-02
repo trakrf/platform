@@ -5,6 +5,7 @@ import { ReaderState } from '@/worker/types/reader';
 import { Package2, Search, Settings, HelpCircle, Package, MapPinned, BarChart3, RadioTower, Radio, Lock, Bell, Contact } from 'lucide-react';
 import { appVersion } from '@/version';
 import { capabilityEntryForRoute } from '@/components/capability/registry';
+import { getAppConfig } from '@/lib/appConfig';
 import { NAV_LABELS } from '@/lib/routing/navLabels';
 import { useCapabilityNavGate } from '@/hooks/capability/useCapability';
 
@@ -297,23 +298,27 @@ export default function TabNavigation() {
             tooltip="View asset location reports and movement history"
           />
 
-          <NavItem
-            id="notifications"
-            label="Notifications"
-            isActive={activeTab === 'notifications'}
-            onClick={() => handleTabClick('notifications')}
-            icon={<Bell className="w-5 h-5" />}
-            tooltip="Alerts sent to asset subscribers — who was notified, when, and how"
-          />
+          {getAppConfig().notificationsEnabled && (
+            <>
+              <NavItem
+                id="notifications"
+                label="Notifications"
+                isActive={activeTab === 'notifications'}
+                onClick={() => handleTabClick('notifications')}
+                icon={<Bell className="w-5 h-5" />}
+                tooltip="Alerts sent to asset subscribers — who was notified, when, and how"
+              />
 
-          <NavItem
-            id="notification-contacts"
-            label="Contacts"
-            isActive={activeTab === 'notification-contacts'}
-            onClick={() => handleTabClick('notification-contacts')}
-            icon={<Contact className="w-5 h-5" />}
-            tooltip="People who receive asset alerts by email or SMS"
-          />
+              <NavItem
+                id="notification-contacts"
+                label="Contacts"
+                isActive={activeTab === 'notification-contacts'}
+                onClick={() => handleTabClick('notification-contacts')}
+                icon={<Contact className="w-5 h-5" />}
+                tooltip="People who receive asset alerts by email or SMS"
+              />
+            </>
+          )}
 
           {/* Capability-gated. `absent` presentation: no trace without the grant. */}
           <CapabilityNavItem
