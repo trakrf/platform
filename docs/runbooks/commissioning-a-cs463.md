@@ -305,6 +305,13 @@ The step prints the device, scan point, antenna port and location it left,
 and running it again changes nothing. With database access, the same facts are
 in `trakrf.scan_devices` and `trakrf.scan_points`.
 
+**Give each connected antenna a canary tag.** Register a spare RFID tag on the
+antenna's location (**Locations**, as that location's tag), not on an asset, and
+keep it for §9, where it is fixed in the antenna's field. From then on its reads
+prove that antenna and the whole path to the platform, and a doorway with no
+traffic no longer looks like a dead reader. Two antennas on the same location
+can share one tag if both read it.
+
 The backend subscribes as soon as the device is saved; no restart. Its log shows
 `subscribed … topic=<topic>` followed by `topic registry reconciled added=1`.
 
@@ -484,6 +491,11 @@ not clean, so each check there names the evidence to read:
 - **RPC round-trip:** `Reader.GetCapabilities` and `Reader.GetOperProfile`.
 - **Daemon health:** `NRestarts=0`, a journal with only the lines that page
   names as expected, and `api=healthy golden=applied`.
+
+- **Each antenna's canary is green:** fix its tag (§6) where the antenna will
+  always read it, then open the scan device in the app.
+  [The canary check](cs463-verify-and-soak.md#each-antennas-canary-is-green) has
+  the states.
 
 ## 10. Soak
 
