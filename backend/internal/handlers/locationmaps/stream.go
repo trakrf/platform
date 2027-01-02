@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/trakrf/platform/backend/internal/middleware"
 	modelerrors "github.com/trakrf/platform/backend/internal/models/errors"
 	"github.com/trakrf/platform/backend/internal/presence"
 	"github.com/trakrf/platform/backend/internal/util/httputil"
@@ -56,7 +57,8 @@ func (f *subtreeFilter) forward(r presence.Record) bool {
 // Stream sends the map's live position records over SSE: a `snapshot` frame
 // of every asset in the map's subtree on connect, then a `record` frame per
 // change from the presence feed. The client rolls records up to pinned zones.
-// A reconnect takes a fresh snapshot; there is no replay.
+// It ends when the caller's login token expires. A reconnect takes a fresh
+// snapshot; there is no replay.
 func (h *Handler) Stream(w http.ResponseWriter, r *http.Request) {
 	orgID, locationID, reqID, ok := h.request(w, r)
 	if !ok {
@@ -126,6 +128,8 @@ func (h *Handler) Stream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	ctx, stop := middleware.StreamContext(r)
+	defer stop()
 	hb := time.NewTicker(heartbeatInterval)
 	defer hb.Stop()
 	for {

@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	gojwt "github.com/golang-jwt/jwt/v5"
 	"github.com/stretchr/testify/require"
 
 	"github.com/trakrf/platform/backend/internal/middleware"
@@ -268,4 +270,24 @@ func TestStream_SnapshotAndDelta(t *testing.T) {
 			return // success
 		}
 	}
+}
+
+func TestStream_EndsWhenTheTokenExpires(t *testing.T) {
+	h := newHandler(&fakeEngine{}, &fakeBroadcaster{ch: make(chan mustering.Event)})
+	claims := &jwt.Claims{UserID: 99, Email: "op@example.com", CurrentOrgID: intPtr(1)}
+	claims.ExpiresAt = &gojwt.NumericDate{Time: time.Now().Add(300 * time.Millisecond)}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h.Stream(w, r.WithContext(middleware.WithUserClaimsForTest(r.Context(), claims)))
+	}))
+	defer srv.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL, nil)
+	resp, err := http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	require.NoError(t, err, "the stream outlived its token")
+	require.Contains(t, string(body), "event: snapshot")
 }

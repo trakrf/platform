@@ -35,7 +35,7 @@ func (h *Handler) RegisterRoutes(r chi.Router) {
 }
 
 // Stream holds an SSE connection open, forwarding the caller's org reads until
-// the client disconnects.
+// the client disconnects or its login token expires.
 func (h *Handler) Stream(w http.ResponseWriter, r *http.Request) {
 	requestID := middleware.GetRequestID(r.Context())
 	orgID, err := middleware.GetRequestOrgID(r)
@@ -75,7 +75,8 @@ func (h *Handler) Stream(w http.ResponseWriter, r *http.Request) {
 	hb := time.NewTicker(heartbeatInterval)
 	defer hb.Stop()
 
-	ctx := r.Context()
+	ctx, stop := middleware.StreamContext(r)
+	defer stop()
 	for {
 		select {
 		case <-ctx.Done():
