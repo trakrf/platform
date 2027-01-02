@@ -120,25 +120,28 @@ export function useAssetHistoryTab(): UseAssetHistoryTabReturn {
     isLoading,
   } = useAssetHistory(selectedAssetId, historyParams);
 
+  // Reset when filters change
+  // Keep this before the accumulate effect: data that is already cached arrives
+  // in the same render, and a later reset would clear it.
+  useEffect(() => {
+    setOffset(0);
+    setAccumulatedData([]);
+  }, [selectedAssetId, fromDate, toDate]);
+
   // Accumulate data when new data arrives
   useEffect(() => {
     if (historyData && historyData.length > 0) {
       if (offset === 0) {
         setAccumulatedData(historyData);
       } else {
-        setAccumulatedData((prev) => [...prev, ...historyData]);
+        // Write the page at its offset: a cached page arrives again when it refetches.
+        setAccumulatedData((prev) => [...prev.slice(0, offset), ...historyData]);
       }
       setIsLoadingMore(false);
     } else if (historyData && historyData.length === 0 && offset === 0) {
       setAccumulatedData([]);
     }
   }, [historyData, offset]);
-
-  // Reset when filters change
-  useEffect(() => {
-    setOffset(0);
-    setAccumulatedData([]);
-  }, [selectedAssetId, fromDate, toDate]);
 
   // Calculate stats from accumulated data
   const stats = useMemo<AssetHistoryStats | null>(() => {
