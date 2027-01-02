@@ -97,7 +97,11 @@ type Adapter struct {
 	disarmed   bool // the inventory event was stopped and not yet started again
 	stopUnsure bool // a stop failed, so it may still land (see currentProfile)
 	reduced    []readerrpc.PowerReduction
-	ownCleared time.Time // see login; zero after a good login
+	// ownCleared is the time of the last automatic clear of a lost session, or of
+	// any forced logout that did not help. ownWait is the least time from then to
+	// the next automatic clear (see login). Both are zero after a good login.
+	ownCleared time.Time
+	ownWait    time.Duration
 	// lockedOut is the holder's address while the reader refuses the daemon's
 	// login. A good login sets it to nil.
 	lockedOut atomic.Pointer[string]

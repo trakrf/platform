@@ -461,9 +461,10 @@ Reads and the outputs continue. If the holder is the daemon's own user at the
 reader itself, the session is one the daemon lost (its login timed out and the
 reader completed it later). The daemon then forces a logout, which ends every
 user's session, and logs in again. If that does not help, it waits 5 minutes
-before the next forced logout. It does not log out a session from another
-address, unless the daemon has the inventory event stopped: the holder logs
-out, or an operator sends `"force": true` with `Reader.GetOperProfile` or
+before the next forced logout, or 1 minute if the forced logout or the login
+after it gave an error. It does not log out a session from another address,
+unless the daemon has the inventory event stopped: the holder logs out, or an
+operator sends `"force": true` with `Reader.GetOperProfile` or
 `Reader.SetOperProfile`.
 
 It is published when the health changes and on every reconnect, and not on

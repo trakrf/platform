@@ -151,3 +151,111 @@ func TestOwnClearThatDoesNotHelpWaits(t *testing.T) {
 		t.Fatalf("after the wait: err %v, forced %v; want a clear and a session", err, f.forced)
 	}
 }
+
+// failedClears are the two ways a clear gets no answer: the forced logout fails,
+// or the login after it does. The reader holds the lost session in both.
+func failedClears() map[string]*fakeOps {
+	noAnswer := errors.New("no answer")
+	return map[string]*fakeOps{
+		"forced logout": {holderIP: "127.0.0.1", holderOwn: true, forceErr: noAnswer},
+		"second login":  {holderIP: "127.0.0.1", holderOwn: true, stuck: true, reloginErr: noAnswer},
+	}
+}
+
+// One slow reply does not block the recovery for the full wait: the next forced
+// logout comes after 1 minute, and not on each retry before that.
+func TestOwnClearThatFailsIsTriedAgainAfterAMinute(t *testing.T) {
+	for name, f := range failedClears() {
+		t.Run(name, func(t *testing.T) {
+			a, _ := ownRig(f)
+			if _, err := a.GetStatus(context.Background()); err == nil || !f.forced {
+				t.Fatalf("err %v, forced %v; want a forced logout and an error", err, f.forced)
+			}
+
+			f.forced = false
+			a.ownCleared = a.ownCleared.Add(-50 * time.Second) // 50 s go by
+			_, err := a.GetStatus(context.Background())
+			wantBusy(t, err, "127.0.0.1")
+			if f.forced {
+				t.Fatal("a second forced logout inside 1 minute")
+			}
+
+			a.ownCleared = a.ownCleared.Add(-10 * time.Second)
+			f.forceErr, f.reloginErr, f.stuck = nil, nil, false
+			if _, err := a.GetStatus(context.Background()); err != nil || !f.forced {
+				t.Fatalf("after 1 minute: err %v, forced %v; want a clear and a session", err, f.forced)
+			}
+		})
+	}
+}
+
+// The reader refused the login, so the status shows the lockout, also when the
+// clear then gets no answer.
+func TestOwnClearThatFailsShowsTheLockout(t *testing.T) {
+	for name, f := range failedClears() {
+		t.Run(name, func(t *testing.T) {
+			a, _ := ownRig(f)
+			if _, err := a.GetStatus(context.Background()); err == nil {
+				t.Fatal("want an error")
+			}
+			if heldBy, locked := a.SessionLock(); !locked || heldBy != "127.0.0.1" {
+				t.Errorf("SessionLock = %q, %v; want locked, held by 127.0.0.1", heldBy, locked)
+			}
+		})
+	}
+}
+
+// The short wait is for a clear that failed. One that succeeded and did not help
+// keeps the full wait.
+func TestOwnClearThatDoesNotHelpKeepsTheFullWait(t *testing.T) {
+	f := &fakeOps{holderIP: "127.0.0.1", holderOwn: true, stuck: true}
+	a, _ := ownRig(f)
+	_, err := a.GetStatus(context.Background())
+	wantBusy(t, err, "127.0.0.1")
+
+	f.forced = false
+	a.ownCleared = a.ownCleared.Add(-4 * time.Minute)
+	_, err = a.GetStatus(context.Background())
+	wantBusy(t, err, "127.0.0.1")
+	if f.forced {
+		t.Fatal("a second forced logout after 4 minutes")
+	}
+}
+
+// Every forced logout that does not help starts the full wait, an operator's
+// too: the daemon does not force one more 30 s after it.
+func TestOperatorForceThatDoesNotHelpStartsTheFullWait(t *testing.T) {
+	f := &fakeOps{holderIP: "127.0.0.1", holderOwn: true, stuck: true, forceErr: errors.New("no answer")}
+	a, _ := ownRig(f)
+	if _, err := a.GetStatus(context.Background()); err == nil || !f.forced {
+		t.Fatalf("err %v, forced %v; want a forced logout and an error", err, f.forced)
+	}
+
+	f.forced, f.forceErr = false, nil
+	a.ownCleared = a.ownCleared.Add(-30 * time.Second) // 30 s go by
+	_, err := a.GetOperProfile(context.Background(), true)
+	wantBusy(t, err, "127.0.0.1")
+	if !f.forced {
+		t.Fatal("the operator's force did not force a logout")
+	}
+
+	f.forced = false
+	a.ownCleared = a.ownCleared.Add(-30 * time.Second)
+	_, err = a.GetStatus(context.Background())
+	wantBusy(t, err, "127.0.0.1")
+	if f.forced {
+		t.Fatal("an automatic forced logout 30 s after the operator's")
+	}
+}
+
+// A person can log in between the forced logout and the login after it. The
+// status then shows the person's address, not the lost session's.
+func TestLockoutShowsWhoTookTheSlotAfterTheClear(t *testing.T) {
+	f := &fakeOps{holderIP: "127.0.0.1", holderOwn: true, nextHolder: "192.168.50.203"}
+	a, _ := ownRig(f)
+	_, err := a.GetStatus(context.Background())
+	wantBusy(t, err, "192.168.50.203")
+	if heldBy, locked := a.SessionLock(); !locked || heldBy != "192.168.50.203" {
+		t.Errorf("SessionLock = %q, %v; want locked, held by 192.168.50.203", heldBy, locked)
+	}
+}
