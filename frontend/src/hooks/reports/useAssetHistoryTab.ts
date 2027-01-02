@@ -131,7 +131,8 @@ export function useAssetHistoryTab(): UseAssetHistoryTabReturn {
       if (offset === 0) {
         setAccumulatedData(historyData);
       } else {
-        setAccumulatedData((prev) => [...prev, ...historyData]);
+        // Write the page at its offset: a cached page arrives again when it refetches.
+        setAccumulatedData((prev) => [...prev.slice(0, offset), ...historyData]);
       }
       setIsLoadingMore(false);
     } else if (historyData && historyData.length === 0 && offset === 0) {

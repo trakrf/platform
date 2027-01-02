@@ -75,7 +75,8 @@ export function useAssetDetailPanel({
       if (offset === 0) {
         setAccumulatedData(historyData);
       } else {
-        setAccumulatedData((prev) => [...prev, ...historyData]);
+        // Write the page at its offset: a cached page arrives again when it refetches.
+        setAccumulatedData((prev) => [...prev.slice(0, offset), ...historyData]);
       }
       setIsLoadingMore(false);
     }

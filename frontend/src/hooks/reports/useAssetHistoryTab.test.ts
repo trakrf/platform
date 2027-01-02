@@ -19,7 +19,7 @@ const RENDER_LIMIT = 100;
 function renderTab() {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   let renders = 0;
-  return renderHook(
+  const view = renderHook(
     () => {
       if (++renders > RENDER_LIMIT) throw new Error(`render loop: over ${RENDER_LIMIT} renders`);
       return useAssetHistoryTab();
@@ -29,6 +29,7 @@ function renderTab() {
         React.createElement(QueryClientProvider, { client: queryClient }, children),
     }
   );
+  return { ...view, queryClient };
 }
 
 const settle = () => act(() => new Promise<void>((resolve) => setTimeout(resolve, 50)));
@@ -81,5 +82,37 @@ describe('useAssetHistoryTab', () => {
         expect(result.current.timelineData.map((r) => r.location_id)).toEqual([id])
       );
     }
+  });
+
+  it('replaces a loaded page when it refetches, and does not add it again', async () => {
+    let duration = 60;
+    vi.mocked(reportsApi.listAssetHistory).mockImplementation((_id, params) => {
+      const offset = params?.offset ?? 0;
+      return Promise.resolve({
+        data: {
+          data: Array.from({ length: 20 }, (_, i) => ({
+            event_observed_at: '2026-03-10T10:00:00Z',
+            location_id: offset + i,
+            location_external_key: `LOC-${offset + i}`,
+            duration_seconds: duration,
+          })),
+          limit: 20,
+          offset,
+          total_count: 40,
+        },
+      }) as ReturnType<typeof reportsApi.listAssetHistory>;
+    });
+    const { result, queryClient } = renderTab();
+    act(() => result.current.setSelectedAssetId(42));
+    await waitFor(() => expect(result.current.timelineData).toHaveLength(20));
+    act(() => result.current.handleLoadMore());
+    await waitFor(() => expect(result.current.timelineData).toHaveLength(40));
+
+    duration = 90;
+    await act(() => queryClient.invalidateQueries());
+    await waitFor(() => expect(result.current.timelineData.at(-1)?.duration_seconds).toBe(90));
+    expect(result.current.timelineData.map((r) => r.location_id)).toEqual(
+      Array.from({ length: 40 }, (_, i) => i)
+    );
   });
 });
