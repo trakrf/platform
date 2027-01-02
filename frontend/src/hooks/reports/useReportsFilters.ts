@@ -2,7 +2,7 @@ import { useState, useMemo, useCallback } from 'react';
 import { useLocations } from '@/hooks/locations/useLocations';
 import { useCurrentLocations } from './useCurrentLocations';
 import { useDebounce } from '@/hooks/useDebounce';
-import { matchesTimeRange, type TimeRangeFilter } from '@/lib/reports/utils';
+import type { TimeRangeFilter } from '@/lib/reports/utils';
 import type { CurrentLocationItem } from '@/types/reports';
 import type { Location } from '@/types/locations';
 
@@ -48,20 +48,21 @@ export function useReportsFilters({
   // 2. Fetch locations for dropdown
   const { locations, isLoading: isLoadingLocations } = useLocations();
 
-  // 3. Fetch current locations with server-side location filter
+  // 3. Fetch current locations. The server applies the search, the location
+  // and the time range, so each page and the total describe the same rows.
   const debouncedSearch = useDebounce(search, 300);
-  const { data, totalCount, isLoading, error } = useCurrentLocations({
+  const {
+    data: filteredData,
+    totalCount,
+    isLoading,
+    error,
+  } = useCurrentLocations({
     q: debouncedSearch || undefined,
     location_id: selectedLocationId ?? undefined,
+    timeRange: selectedTimeRange,
     limit: pageSize,
     offset: (currentPage - 1) * pageSize,
   });
-
-  // 4. Apply client-side time range filter
-  const filteredData = useMemo(() => {
-    if (selectedTimeRange === 'all') return data;
-    return data.filter((item) => matchesTimeRange(item.asset_last_seen, selectedTimeRange));
-  }, [data, selectedTimeRange]);
 
   // 5. Helper: check if any filters are active
   const hasActiveFilters = useMemo(

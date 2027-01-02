@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { useOrgStore } from '@/stores/orgStore';
 import { reportsApi } from '@/lib/api/reports';
+import { timeRangeBounds, type TimeRangeFilter } from '@/lib/reports/utils';
 import type {
   CurrentLocationsParams,
   CurrentLocationsResponse,
@@ -14,6 +15,11 @@ export interface UseCurrentLocationsOptions extends CurrentLocationsParams {
   // When true, pages through every result with limit=MAX_PAGE_SIZE until
   // total_count is reached. Caller-supplied `limit`/`offset` are ignored.
   fetchAll?: boolean;
+  // Named last-seen range, filtered on the server. Pass the name, not
+  // seen_after / seen_before: the bounds move with the clock, so they are
+  // calculated at fetch time and stay out of the query key. A timestamp in
+  // the key makes a new query on each render.
+  timeRange?: TimeRangeFilter;
 }
 
 async function fetchAllPages(
@@ -37,14 +43,15 @@ async function fetchAllPages(
 }
 
 export function useCurrentLocations(options: UseCurrentLocationsOptions = {}) {
-  const { enabled = true, fetchAll = false, ...params } = options;
+  const { enabled = true, fetchAll = false, timeRange = 'all', ...params } = options;
   const currentOrg = useOrgStore((state) => state.currentOrg);
 
   const query = useQuery({
-    queryKey: ['reports', 'current-locations', currentOrg?.id, fetchAll, params],
+    queryKey: ['reports', 'current-locations', currentOrg?.id, fetchAll, params, timeRange],
     queryFn: async () => {
-      if (fetchAll) return fetchAllPages(params);
-      const response = await reportsApi.listAssetLocations(params);
+      const bounded = { ...params, ...timeRangeBounds(timeRange) };
+      if (fetchAll) return fetchAllPages(bounded);
+      const response = await reportsApi.listAssetLocations(bounded);
       return response.data;
     },
     enabled: enabled && !!currentOrg?.id,
