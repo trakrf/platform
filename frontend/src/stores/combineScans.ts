@@ -1,4 +1,4 @@
-import { getMatchingKey } from '@/utils/reconciliationUtils';
+import { getMatchingKey, getRowKey } from '@/utils/reconciliationUtils';
 import type { TagInfo } from './tagStore';
 
 interface Scan {
@@ -13,14 +13,30 @@ interface Scan {
  * they were read, or a save would record them again.
  */
 export function combineScans(own: Scan, saved: Scan, showLeadingZeros: boolean): TagInfo[] {
-  const key = (tag: TagInfo) => getMatchingKey(tag.epc, showLeadingZeros);
+  const key = (tag: TagInfo) => getRowKey(tag, showLeadingZeros);
+  const fileKey = (tag: TagInfo) => getMatchingKey(tag.epc, showLeadingZeros);
   const combined = new Map(own.tags.map((tag) => [key(tag), tag]));
+  // A barcode read in one tab and its row from a reconciliation file in the other.
+  const fileRows = new Map(own.tags.filter((tag) => tag.source === 'reconciliation').map((tag) => [fileKey(tag), tag]));
+  const barcodes = new Map(own.tags.filter((tag) => tag.source === 'barcode').map((tag) => [fileKey(tag), tag]));
+  const counterpart = (tag: TagInfo) => {
+    const rows = { barcode: fileRows, reconciliation: barcodes }[tag.source as string];
+    const row = rows?.get(fileKey(tag));
+    // Not one that an earlier row has already been combined with.
+    return row && combined.get(key(row)) === row ? row : undefined;
+  };
   for (const theirs of saved.tags) {
     // A row from a reconciliation file that was never read has no time of its own.
     const current = theirs.timestamp ? theirs.timestamp > own.clearedAt : saved.clearedAt >= own.clearedAt;
     if (!current) continue;
-    const ours = combined.get(key(theirs));
-    combined.set(key(theirs), ours ? combineTag(ours, theirs) : theirs);
+    const ours = combined.get(key(theirs)) ?? counterpart(theirs);
+    if (!ours) {
+      combined.set(key(theirs), theirs);
+      continue;
+    }
+    const both = combineTag(ours, theirs);
+    if (key(both) !== key(ours)) combined.delete(key(ours));
+    combined.set(key(both), both);
   }
   return [...combined.values()];
 }

@@ -445,10 +445,29 @@ type LookupResult struct {
 // tagMatchKeySQL is tagMatchKey over a tags row; the two must stay in step.
 // normalized_value drops every non-hex character, so it is only a safe key for
 // values that are hex to begin with: it would match barcode "LOC-12" to "C12".
-const tagMatchKeySQL = `CASE WHEN value ~ '^[ :-]*[0-9A-Fa-f][0-9A-Fa-f :-]*$'
+const tagMatchKeySQL = `CASE WHEN value ~ '` + hexTagPattern + `'
 		THEN LTRIM(normalized_value, '0') ELSE LTRIM(value, '0') END`
 
-var hexTagValue = regexp.MustCompile(`^[ :-]*[0-9A-Fa-f][0-9A-Fa-f :-]*$`)
+const hexTagPattern = `^[ :-]*[0-9A-Fa-f][0-9A-Fa-f :-]*$`
+
+// scannedTagSQL is the condition that a tags row t names the scanned value, an
+// SQL expression. It compares normalized_value, which is indexed. That key drops
+// non-hex letters, so it only counts between two hex values: barcode "LOC-12"
+// has the key of EPC "C12". Any other value must be equal as written.
+func scannedTagSQL(scanned string) string {
+	return `(t.normalized_value = trakrf.normalize_tag_value(` + scanned + `)
+		AND (t.value = ` + scanned + `
+		     OR (t.value ~ '` + hexTagPattern + `' AND ` + scanned + ` ~ '` + hexTagPattern + `')))`
+}
+
+// closestTagSQL orders the rows scannedTagSQL accepts. "ABC1" and "0000ABC1" can
+// be tags of two assets: the one written like the scanned value wins, then the
+// one nearest in length, then the lowest id.
+func closestTagSQL(scanned string) string {
+	return `t.value = ` + scanned + ` DESC, ABS(LENGTH(t.value) - LENGTH(` + scanned + `)), t.id`
+}
+
+var hexTagValue = regexp.MustCompile(hexTagPattern)
 
 var tagSeparators = strings.NewReplacer(" ", "", ":", "", "-", "")
 

@@ -95,7 +95,7 @@ export const normalizeEpc = (epc: string): string => {
 export const removeLeadingZeros = (epc: string): string => {
   if (!epc) return '';
   // Remove leading zeros but keep at least one digit if all zeros
-  return epc.replace(/^0+(?=\d)/, '');
+  return epc.replace(/^0+(?=[0-9A-F])/i, '');
 };
 
 /**
@@ -107,6 +107,16 @@ export const removeLeadingZeros = (epc: string): string => {
 export function getMatchingKey(epc: string, showLeadingZeros: boolean): string {
   const normalized = normalizeEpc(epc);
   return showLeadingZeros ? normalized : removeLeadingZeros(normalized);
+}
+
+/**
+ * The key that makes two scanned rows the same row. A barcode is its printed
+ * text, so `0A12` and `A12` are two labels; any other row goes by its EPC.
+ * A reconciliation file stores only the normalized EPC, so compare a barcode to
+ * a row from a file with getMatchingKey.
+ */
+export function getRowKey(row: { epc: string; source: string }, showLeadingZeros: boolean): string {
+  return row.source === 'barcode' ? row.epc : getMatchingKey(row.epc, showLeadingZeros);
 }
 
 /**

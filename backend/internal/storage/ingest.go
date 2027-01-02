@@ -248,10 +248,11 @@ func resolveRead(ctx context.Context, tx pgx.Tx, orgID, scanDeviceID int, rd sca
 
 	var assetID int
 	err = tx.QueryRow(ctx,
-		`SELECT asset_id FROM trakrf.tags
-		 WHERE org_id = $1
-		   AND normalized_value = trakrf.normalize_tag_value($2)
-		   AND asset_id IS NOT NULL AND deleted_at IS NULL
+		`SELECT t.asset_id FROM trakrf.tags t
+		 WHERE t.org_id = $1
+		   AND `+scannedTagSQL("$2::text")+`
+		   AND t.asset_id IS NOT NULL AND t.deleted_at IS NULL
+		 ORDER BY `+closestTagSQL("$2::text")+`
 		 LIMIT 1`,
 		orgID, rd.EPC,
 	).Scan(&assetID)
