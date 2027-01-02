@@ -112,6 +112,7 @@ func (h *Handler) RegisterRoutes(r chi.Router, paidGate func(http.Handler) http.
 	r.With(paidGate).Delete("/api/v1/scan-devices/{scan_device_id}", h.Delete)
 	r.Get("/api/v1/scan-devices/{scan_device_id}/scan-points", h.ListPoints)
 	r.With(paidGate).Post("/api/v1/scan-devices/{scan_device_id}/scan-points", h.CreatePoint)
+	r.Get("/api/v1/scan-devices/{scan_device_id}/canaries", h.ListCanaries)
 }
 
 func parseListLimitOffset(r *http.Request) (limit, offset int) {

@@ -4,7 +4,7 @@
 import { create } from 'zustand';
 import { createJSONStorage, persist } from 'zustand/middleware';
 import type { ReconciliationItem } from '@/utils/reconciliationUtils';
-import { normalizeEpc, removeLeadingZeros, getMatchingKey } from '@/utils/reconciliationUtils';
+import { normalizeEpc, removeLeadingZeros, getMatchingKey, getRowKey } from '@/utils/reconciliationUtils';
 import { useSettingsStore } from './settingsStore';
 import { useAuthStore } from './authStore';
 import { useOrgStore } from './orgStore';
@@ -260,35 +260,44 @@ export const useTagStore = create<TagState>()(
     
     const { showLeadingZeros } = useSettingsStore.getState();
 
-    // Add existing tags to map using the canonical matching key
+    // Two barcodes can be separate rows and still both be on the file, because
+    // the file's values are normalized.
+    const tagsByFileKey = new Map<string, TagInfo[]>();
     state.tags.forEach(tag => {
+      tagMap.set(getRowKey(tag, showLeadingZeros), tag);
+    });
+    tagMap.forEach(tag => {
       const key = getMatchingKey(tag.epc, showLeadingZeros);
-      tagMap.set(key, tag);
+      tagsByFileKey.set(key, [...(tagsByFileKey.get(key) ?? []), tag]);
     });
 
     // Merge reconciliation items
     items.forEach(item => {
       const normalizedEpc = normalizeEpc(item.epc);
       const matchingKey = getMatchingKey(normalizedEpc, showLeadingZeros);
-      const existing = tagMap.get(matchingKey);
-      
-      if (existing) {
-        // Update existing tag with reconciliation data
-        existing.reconciled = existing.source !== 'reconciliation';
-        existing.assetIdentifier = item.assetIdentifier;
-        existing.reconciliationAssetIdentifier = item.assetIdentifier;
-        existing.description = item.description;
-        existing.reconciliationDescription = item.description;
-        existing.location = item.location;
-        // Copy RSSI from reconciliation data if not already set
-        if (item.rssi !== undefined && existing.rssi === undefined) {
-          existing.rssi = item.rssi;
+      const onList = tagsByFileKey.get(matchingKey);
+
+      if (onList) {
+        for (const existing of onList) {
+          // Update existing tag with reconciliation data
+          existing.reconciled = existing.source !== 'reconciliation';
+          existing.assetIdentifier = item.assetIdentifier;
+          existing.reconciliationAssetIdentifier = item.assetIdentifier;
+          existing.description = item.description;
+          existing.reconciliationDescription = item.description;
+          existing.location = item.location;
+          // Copy RSSI from reconciliation data if not already set
+          if (item.rssi !== undefined && existing.rssi === undefined) {
+            existing.rssi = item.rssi;
+          }
+          // Update displayEpc based on current setting
+          if (existing.source !== 'barcode') {
+            existing.displayEpc = showLeadingZeros ? normalizedEpc : removeLeadingZeros(normalizedEpc);
+          }
         }
-        // Update displayEpc based on current setting
-        existing.displayEpc = showLeadingZeros ? normalizedEpc : removeLeadingZeros(normalizedEpc);
       } else {
         // Add new reconciliation item
-        tagMap.set(matchingKey, {
+        const fileRow: TagInfo = {
           epc: normalizedEpc,
           displayEpc: showLeadingZeros ? normalizedEpc : removeLeadingZeros(normalizedEpc),
           count: 0,
@@ -301,7 +310,9 @@ export const useTagStore = create<TagState>()(
           reconciliationDescription: item.description,
           location: item.location,
           rssi: item.rssi,
-        });
+        };
+        tagMap.set(matchingKey, fileRow);
+        tagsByFileKey.set(matchingKey, [fileRow]);
       }
     });
     
@@ -343,17 +354,28 @@ export const useTagStore = create<TagState>()(
 
       const indexByKey = new Map<string, number>();
       for (let i = 0; i < newTags.length; i++) {
-        indexByKey.set(getMatchingKey(newTags[i].epc, showLeadingZeros), i);
+        indexByKey.set(getRowKey(newTags[i], showLeadingZeros), i);
       }
 
       for (const tag of incoming) {
         const epc = tag.epc || '';
-        const displayEpc = removeLeadingZeros(epc);
+        const isBarcode = tag.source === 'barcode';
+        const displayEpc = isBarcode ? epc : removeLeadingZeros(epc);
 
         // Use canonical matching key so scanned tags (full EPC) match
         // reconciliation stubs (short EPC from CSV)
-        const matchKey = getMatchingKey(epc, showLeadingZeros);
-        const existingIndex = indexByKey.get(matchKey);
+        const matchKey = getRowKey({ epc, source: tag.source ?? 'rfid' }, showLeadingZeros);
+        let existingIndex = indexByKey.get(matchKey);
+        if (existingIndex === undefined && isBarcode) {
+          // A file row has only the normalized value, so look for it by that.
+          const fileKey = getMatchingKey(epc, showLeadingZeros);
+          const fileIndex = indexByKey.get(fileKey);
+          if (fileIndex !== undefined && newTags[fileIndex].source === 'reconciliation') {
+            existingIndex = fileIndex;
+            indexByKey.delete(fileKey);
+            indexByKey.set(matchKey, fileIndex);
+          }
+        }
 
         if (existingIndex !== undefined) {
           const existing = newTags[existingIndex];

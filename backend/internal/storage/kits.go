@@ -13,15 +13,16 @@ import (
 // resolveEPCsQuery maps each input EPC (scan order preserved) to an asset via
 // the ingest-path normalization scheme (tags.normalized_value, TRA-944).
 // Unresolved EPCs come back with asset_id 0.
-const resolveEPCsQuery = `
+var resolveEPCsQuery = `
 	SELECT input.epc, COALESCE(t.asset_id, 0)
 	FROM unnest($2::text[]) WITH ORDINALITY AS input(epc, ord)
 	LEFT JOIN LATERAL (
-		SELECT asset_id FROM trakrf.tags
-		WHERE org_id = $1
-		  AND normalized_value = trakrf.normalize_tag_value(input.epc)
-		  AND asset_id IS NOT NULL
-		  AND deleted_at IS NULL
+		SELECT t.asset_id FROM trakrf.tags t
+		WHERE t.org_id = $1
+		  AND ` + scannedTagSQL("input.epc") + `
+		  AND t.asset_id IS NOT NULL
+		  AND t.deleted_at IS NULL
+		ORDER BY ` + closestTagSQL("input.epc") + `
 		LIMIT 1
 	) t ON true
 	ORDER BY input.ord
@@ -394,7 +395,7 @@ func (s *Storage) ListKits(ctx context.Context, orgID int, query, memberEPC stri
 				SELECT 1 FROM trakrf.kit_members km2
 				JOIN trakrf.tags t ON t.asset_id = km2.asset_id AND t.deleted_at IS NULL
 				WHERE km2.kit_id = k.id AND km2.removed_at IS NULL
-				  AND t.normalized_value = trakrf.normalize_tag_value($3)))
+				  AND `+scannedTagSQL("$3::text")+`))
 			ORDER BY k.created_at DESC, k.id DESC
 			LIMIT 200`,
 			orgID, query, memberEPC,

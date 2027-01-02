@@ -64,13 +64,16 @@ func (s *Storage) PersistReadsArbitrated(ctx context.Context, orgID, scanDeviceI
 	res := PersistResult{Dropped: map[string]int{}}
 	err := s.WithOrgTx(ctx, orgID, func(tx pgx.Tx) error {
 		for _, rd := range reads {
-			resolved, ok, err := resolveRead(ctx, tx, orgID, scanDeviceID, rd, res.Dropped)
+			resolved, ok, err := resolveRead(ctx, tx, orgID, scanDeviceID, rd, &res)
 			if err != nil {
 				return err
 			}
 			if ok {
 				res.Resolved = append(res.Resolved, resolved)
 			}
+		}
+		if err := storeCanaries(ctx, tx, orgID, receivedAt, res.canaries); err != nil {
+			return err
 		}
 		if len(res.Resolved) == 0 {
 			return nil

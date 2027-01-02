@@ -92,13 +92,15 @@ type PersistResult struct {
 	Inserted int
 	// Updated counts minute rows an arbitrated message moved to a new location.
 	Updated int
-	Dropped map[string]int // reason -> count: no_scan_point, no_asset, conflict, arbitration_hold
+	Dropped map[string]int // reason -> count: no_scan_point, no_asset, canary, conflict, arbitration_hold
 	// Resolved is every read that passed the membership filter (registered rfid
 	// tag → asset AND registered scan_point), enriched with the data the geofence
 	// engine (TRA-901) needs. A read appears here even when its asset_scans insert
 	// was a within-message dedup conflict — presence at the boundary is the
 	// geofence signal regardless of scan-row dedup.
 	Resolved []ResolvedRead
+	// canaries are the reads of location tags, which never resolve to an asset.
+	canaries map[canaryKey]*canaryTally
 }
 
 // ResolvedRead is a membership-passing read with the fields the geofence engine
@@ -181,7 +183,7 @@ func (s *Storage) PersistReadsDetect(ctx context.Context, orgID, scanDeviceID in
 	res := PersistResult{Dropped: map[string]int{}}
 	err := s.WithOrgTx(ctx, orgID, func(tx pgx.Tx) error {
 		for _, rd := range reads {
-			resolved, ok, err := resolveRead(ctx, tx, orgID, scanDeviceID, rd, res.Dropped)
+			resolved, ok, err := resolveRead(ctx, tx, orgID, scanDeviceID, rd, &res)
 			if err != nil {
 				return err
 			}
@@ -203,6 +205,9 @@ func (s *Storage) PersistReadsDetect(ctx context.Context, orgID, scanDeviceID in
 			}
 			res.Inserted++
 		}
+		if err := storeCanaries(ctx, tx, orgID, rawReceivedAt, res.canaries); err != nil {
+			return err
+		}
 		if detect != nil && len(res.Resolved) > 0 {
 			return detect(ctx, tx, DetectInput{
 				OrgID:        orgID,
@@ -223,8 +228,9 @@ func (s *Storage) PersistReadsDetect(ctx context.Context, orgID, scanDeviceID in
 // resolveRead correlates a read to its scan_point by (device, antenna_port)
 // (TRA-956) and its EPC to a tagged asset. The device is the one the topic
 // routed to; the antenna is on the read, defaulting to 1 for single-antenna
-// devices. A miss counts its reason in dropped and returns ok=false.
-func resolveRead(ctx context.Context, tx pgx.Tx, orgID, scanDeviceID int, rd scanread.Read, dropped map[string]int) (ResolvedRead, bool, error) {
+// devices. A miss counts its reason in res.Dropped and returns ok=false.
+// A location's tag is such a miss, and is also tallied as a canary read.
+func resolveRead(ctx context.Context, tx pgx.Tx, orgID, scanDeviceID int, rd scanread.Read, res *PersistResult) (ResolvedRead, bool, error) {
 	antennaPort := rd.AntennaPort
 	if antennaPort < 1 {
 		antennaPort = 1
@@ -239,31 +245,48 @@ func resolveRead(ctx context.Context, tx pgx.Tx, orgID, scanDeviceID int, rd sca
 		orgID, scanDeviceID, antennaPort,
 	).Scan(&scanPointID, &locationID, &presenceTuning)
 	if errors.Is(err, pgx.ErrNoRows) {
-		dropped["no_scan_point"]++
+		res.Dropped["no_scan_point"]++
 		return ResolvedRead{}, false, nil
 	}
 	if err != nil {
 		return ResolvedRead{}, false, fmt.Errorf("resolve scan_point for device %d antenna %d: %w", scanDeviceID, antennaPort, err)
 	}
 
-	var assetID int
+	// One round trip for both kinds of tag: most reads in the field are of tags
+	// that are neither. An asset's tag wins over a location's. Only a radio tag
+	// can be a canary: a reader never reads a location's barcode label.
+	match, closest := scannedTagSQL("$2::text"), closestTagSQL("$2::text")
+	var assetID, locationTagID *int
 	err = tx.QueryRow(ctx,
-		`SELECT asset_id FROM trakrf.tags
-		 WHERE org_id = $1
-		   AND normalized_value = trakrf.normalize_tag_value($2)
-		   AND asset_id IS NOT NULL AND deleted_at IS NULL
-		 LIMIT 1`,
+		`SELECT
+		   (SELECT t.asset_id FROM trakrf.tags t
+		    WHERE t.org_id = $1
+		      AND `+match+`
+		      AND t.asset_id IS NOT NULL AND t.deleted_at IS NULL
+		    ORDER BY `+closest+`
+		    LIMIT 1),
+		   (SELECT t.id FROM trakrf.tags t
+		    WHERE t.org_id = $1
+		      AND `+match+`
+		      AND t.location_id IS NOT NULL AND t.deleted_at IS NULL
+		      AND t.type IN ('rfid', 'ble')
+		    ORDER BY `+closest+`
+		    LIMIT 1)`,
 		orgID, rd.EPC,
-	).Scan(&assetID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		dropped["no_asset"]++
+	).Scan(&assetID, &locationTagID)
+	if err != nil {
+		return ResolvedRead{}, false, fmt.Errorf("resolve tag for epc %q: %w", rd.EPC, err)
+	}
+	if assetID == nil {
+		if locationTagID != nil {
+			res.addCanary(scanPointID, *locationTagID, rd.RSSI)
+		} else {
+			res.Dropped["no_asset"]++
+		}
 		return ResolvedRead{}, false, nil
 	}
-	if err != nil {
-		return ResolvedRead{}, false, fmt.Errorf("resolve asset for epc %q: %w", rd.EPC, err)
-	}
 	return ResolvedRead{
-		AssetID:         assetID,
+		AssetID:         *assetID,
 		ScanPointID:     scanPointID,
 		LocationID:      locationID,
 		EPC:             rd.EPC,

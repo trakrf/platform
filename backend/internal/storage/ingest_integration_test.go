@@ -298,6 +298,88 @@ func TestPersistReads_LeadingZeroNormalizedMatch(t *testing.T) {
 	})
 }
 
+// Every leading zero is stripped, also when the first significant digit is a
+// letter: a tag registered short resolves a full-width read, and the reverse.
+func TestPersistReads_LeadingZerosBeforeLetter(t *testing.T) {
+	const fullEPC = "00000000000000000000ABC1"
+	const shortValue = "ABC1"
+
+	for _, tc := range []struct{ name, registered, read string }{
+		{"short tag value matches full EPC read", shortValue, fullEPC},
+		{"full tag value matches short EPC read", fullEPC, shortValue},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := testutil.SetupTestDBFull(t)
+			orgID := testutil.CreateTestAccount(t, db.AdminPool)
+			dev := registerDevice(t, db, orgID, "cs463-214")
+			registerRFIDTag(t, db, orgID, tc.registered)
+
+			reads := []scanread.Read{{EPC: tc.read, AntennaPort: 1, RSSI: -56}}
+			res, err := db.Store.PersistReads(context.Background(), orgID, dev.ID, 1, time.Now(), reads)
+			require.NoError(t, err)
+			assert.Equal(t, 1, res.Inserted)
+			assert.Empty(t, res.Dropped)
+		})
+	}
+}
+
+// The same EPC registered with and without leading zeros on two assets: the read
+// goes to the one written most like it, whichever was registered first.
+func TestPersistReads_ClosestTagWins(t *testing.T) {
+	const fullEPC = "00000000000000000000ABC1"
+
+	for _, tc := range []struct {
+		name       string
+		registered []string
+		read, want string
+	}{
+		{"full read, short registered first", []string{"ABC1", fullEPC}, fullEPC, fullEPC},
+		{"short read, full registered first", []string{fullEPC, "ABC1"}, "ABC1", "ABC1"},
+		{"neither is equal, nearest length wins", []string{"ABC1", "0000000000000000ABC1"}, fullEPC, "0000000000000000ABC1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := testutil.SetupTestDBFull(t)
+			ctx := context.Background()
+			orgID := testutil.CreateTestAccount(t, db.AdminPool)
+			dev := registerDevice(t, db, orgID, "cs463-214")
+			for _, value := range tc.registered {
+				registerRFIDTag(t, db, orgID, value)
+			}
+
+			reads := []scanread.Read{{EPC: tc.read, AntennaPort: 1, RSSI: -56}}
+			res, err := db.Store.PersistReads(ctx, orgID, dev.ID, 1, time.Now(), reads)
+			require.NoError(t, err)
+			require.Len(t, res.Resolved, 1)
+
+			var value string
+			require.NoError(t, db.AdminPool.QueryRow(ctx,
+				`SELECT value FROM trakrf.tags WHERE asset_id = $1`, res.Resolved[0].AssetID).Scan(&value))
+			assert.Equal(t, tc.want, value)
+		})
+	}
+}
+
+// A barcode that is not hex keeps only its hex letters in normalized_value.
+// A read of an unregistered EPC with that key is not a read of the barcode.
+func TestPersistReads_NonHexBarcodeNeverMatchesRead(t *testing.T) {
+	db := testutil.SetupTestDBFull(t)
+	ctx := context.Background()
+	orgID := testutil.CreateTestAccount(t, db.AdminPool)
+	dev := registerDevice(t, db, orgID, "cs463-214")
+	registerTag(t, db, orgID, "barcode", "LOC-12") // normalized_value C12
+	registerTag(t, db, orgID, "barcode", "BOX-7")  // normalized_value B7
+
+	reads := []scanread.Read{
+		{EPC: "000000000000000000000C12", AntennaPort: 1, RSSI: -56},
+		{EPC: "B7", AntennaPort: 1, RSSI: -56},
+	}
+	res, err := db.Store.PersistReads(ctx, orgID, dev.ID, 1, time.Now(), reads)
+	require.NoError(t, err)
+	assert.Empty(t, res.Resolved)
+	assert.Equal(t, 2, res.Dropped["no_asset"])
+	assert.Zero(t, countAssetScans(t, db, orgID))
+}
+
 // TRA-944: BLE MAC registered lowercase resolves an uppercase read, and non-hex
 // junk tag values never match anything.
 func TestPersistReads_NormalizationEdgeCases(t *testing.T) {

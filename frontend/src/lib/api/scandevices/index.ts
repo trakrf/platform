@@ -23,6 +23,7 @@ import type {
   StartReaderUpdateResponse,
   ReaderPowerAction,
   ReaderPowerResponse,
+  ReaderCanariesResponse,
 } from '@/types/scandevices';
 
 /**
@@ -90,6 +91,13 @@ export const scanDevicesApi = {
    */
   listPoints: (deviceId: number) =>
     apiClient.get<ListScanPointsResponse>(`/scan-devices/${deviceId}/scan-points`),
+
+  /**
+   * Canary tag state of each antenna.
+   * GET /api/v1/scan-devices/:id/canaries
+   */
+  getCanaries: (deviceId: number) =>
+    apiClient.get<ReaderCanariesResponse>(`/scan-devices/${deviceId}/canaries`),
 
   /**
    * Create a scan point under a scan device.

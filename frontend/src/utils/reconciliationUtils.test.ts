@@ -253,8 +253,14 @@ describe('removeLeadingZeros', () => {
     expect(removeLeadingZeros('000123')).toBe('123');
   });
 
+  it('removes every leading zero before a letter', () => {
+    expect(removeLeadingZeros('0000ABC1')).toBe('ABC1');
+    expect(removeLeadingZeros('0000abc1')).toBe('abc1');
+  });
+
   it('preserves single zero', () => {
     expect(removeLeadingZeros('0')).toBe('0');
+    expect(removeLeadingZeros('0000')).toBe('0');
   });
 });
 
@@ -264,6 +270,10 @@ describe('getMatchingKey', () => {
     const csvEpc = '10018';
     expect(getMatchingKey(fullEpc, false)).toBe(getMatchingKey(csvEpc, false));
     expect(getMatchingKey(fullEpc, false)).toBe('10018');
+  });
+
+  it('matches full EPC to short EPC that starts with a letter', () => {
+    expect(getMatchingKey('00000000000000000000ABC1', false)).toBe(getMatchingKey('ABC1', false));
   });
 
   it('does NOT match full vs short when showLeadingZeros=true', () => {
