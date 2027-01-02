@@ -72,6 +72,9 @@ func summarizeStatus(b []byte) string {
 	if doc.Version != "" {
 		parts = append(parts, doc.Version)
 	}
+	if doc.DaemonStarts > 1 { // 1 is a daemon that has run since the boot
+		parts = append(parts, fmt.Sprintf("starts=%d", doc.DaemonStarts))
+	}
 	if h := doc.Health; h != nil {
 		parts = append(parts, "api="+h.API)
 		if h.Wedged {

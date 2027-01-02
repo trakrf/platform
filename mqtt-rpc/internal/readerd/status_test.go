@@ -69,6 +69,19 @@ func TestOfflinePayload_KeepsReason(t *testing.T) {
 	assert.False(t, (*got)[len(*got)-1].doc.Online)
 }
 
+// A daemon in a restart loop shows from outside: each new process publishes a
+// higher count. A count the reader could not keep is left out, not sent as 0.
+func TestStatusDoc_CarriesDaemonStarts(t *testing.T) {
+	d := newTestDaemon(&fakeAdapter{})
+	assert.NotContains(t, string(d.onlinePayload()), "daemon_starts")
+
+	d.cfg.DaemonStarts = 3
+	var doc readerrpc.StatusDoc
+	require.NoError(t, json.Unmarshal(d.onlinePayload(), &doc))
+	assert.Equal(t, 3, doc.DaemonStarts)
+	assert.Contains(t, string(d.offlinePayload()), `"daemon_starts":3`)
+}
+
 func TestLastWillIsPlainOffline(t *testing.T) {
 	assert.JSONEq(t, `{"online":false}`, string(lastWillPayload()))
 }

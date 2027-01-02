@@ -376,6 +376,21 @@ clock. It is not a wall-clock window, because the CS463 RTC has booted at 2019
 before NTP corrected it, and a timestamp window would then expire every entry.
 Past the cap, or if the file cannot be read, the daemon stays up and reports
 `auto_reboots_exhausted: true`, and a person decides.
+A new daemon process reports `false` until its own reboot step is due again.
+
+**A daemon restart does not start the 6 min again.** At each unhealthy probe
+the daemon saves the start of the window and the step reached in
+`/run/mqtt-rpcd/episode.json`, and a new daemon process goes on from there. The
+time the daemon was down counts as unhealthy time, but the new process acts only
+after two failed probes of its own. `/run` is RAM under
+systemd, and the file carries the boot id for a reader where it is not, so a
+reboot always starts with a full window. Its times are seconds of uptime, not
+wall-clock time. The first healthy probe deletes it.
+A new process starts a new window instead when the file cannot be read, is from
+another boot, or has had no unhealthy probe for longer than 90 s (3 probe
+intervals). An automatic restart is normally shorter. After a longer stop the
+step is dropped too, so recovery begins again with the app restart. If the file
+cannot be written, recovery still runs, as long as the daemon stays up for it.
 
 Every unhealthy → healthy transition (two or more failed probes) re-runs the
 golden-config reconcile, because an app restart stops inventory and the
@@ -428,6 +443,7 @@ After a reboot the daemon is back on the broker in about half a minute (see
 ### Status document (retained `<base>/status`)
 ```jsonc
 {"online": true, "at": "2026-11-08T17:40:00Z", "version": "v1.5.0-330-g…",
+ "daemon_starts": 1,                              // since the reader booted; absent when not known
  "health": {"api": "degraded", "since": "2026-11-08T17:31:00Z",
             "detail": "http 200 with an empty body", "wedged": true,
             "recovery": "app_restart",            // or "reboot"; absent while healthy
@@ -445,6 +461,11 @@ After a reboot the daemon is back on the broker in about half a minute (see
 // MQTT Last Will (the daemon died without Stop):
 {"online": false}
 ```
+`daemon_starts` counts the daemon's starts since the reader booted, this one
+included (`/run/mqtt-rpcd/starts.json`). Each new process publishes it when it
+connects, so a number that keeps growing is a daemon in a restart loop. An
+update, a broker login rotation or an operator's restart adds one.
+
 `cloudserver_fault` lists what is wrong with the golden CloudServer the
 reader's own app publishes through. A trust bundle CSL cannot use, or a broker
 chain that does not reach the bundle's first certificate, stops reads. Drift
