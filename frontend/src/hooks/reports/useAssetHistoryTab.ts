@@ -31,6 +31,9 @@ interface UseAssetHistoryTabReturn {
   toDate: string;
   setFromDate: (date: string) => void;
   setToDate: (date: string) => void;
+  // The same range as the ISO timestamps that go to the API
+  fromISO: string;
+  toISO: string;
 
   // Timeline data
   timelineData: AssetHistoryItem[];
@@ -181,6 +184,8 @@ export function useAssetHistoryTab(): UseAssetHistoryTabReturn {
     toDate,
     setFromDate,
     setToDate,
+    fromISO: historyParams.from,
+    toISO: historyParams.to,
     timelineData: accumulatedData,
     isLoadingTimeline: isLoading && offset === 0,
     hasMore,
