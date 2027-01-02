@@ -23,7 +23,8 @@ import (
 const heartbeatInterval = 20 * time.Second
 
 // Stream holds an SSE connection open, sending a snapshot on connect then
-// engine deltas + heartbeats until the client disconnects.
+// engine deltas + heartbeats until the client disconnects or its login token
+// expires.
 func (h *Handler) Stream(w http.ResponseWriter, r *http.Request) {
 	requestID := middleware.GetRequestID(r.Context())
 	orgID, err := middleware.GetRequestOrgID(r)
@@ -66,7 +67,8 @@ func (h *Handler) Stream(w http.ResponseWriter, r *http.Request) {
 	hb := time.NewTicker(heartbeatInterval)
 	defer hb.Stop()
 
-	ctx := r.Context()
+	ctx, stop := middleware.StreamContext(r)
+	defer stop()
 	for {
 		select {
 		case <-ctx.Done():

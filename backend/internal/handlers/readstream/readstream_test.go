@@ -3,6 +3,7 @@ package readstream_test
 import (
 	"bufio"
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	sentryhttp "github.com/getsentry/sentry-go/http"
+	gojwt "github.com/golang-jwt/jwt/v5"
 
 	rshandler "github.com/trakrf/platform/backend/internal/handlers/readstream"
 	"github.com/trakrf/platform/backend/internal/logger"
@@ -150,6 +152,30 @@ func TestStream_ThroughRealWrapperChain(t *testing.T) {
 		if line := sc.Text(); strings.HasPrefix(line, "data:") && strings.Contains(line, "EPC-CHAIN") {
 			return
 		}
+	}
+}
+
+func TestStream_EndsWhenTheTokenExpires(t *testing.T) {
+	b := rs.New()
+	t.Cleanup(b.Stop)
+	h := rshandler.NewHandler(b)
+	claims := orgClaims(1)
+	claims.ExpiresAt = &gojwt.NumericDate{Time: time.Now().Add(300 * time.Millisecond)}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h.Stream(w, r.WithContext(middleware.WithUserClaimsForTest(r.Context(), claims)))
+	}))
+	defer srv.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL, nil)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if _, err := io.ReadAll(resp.Body); err != nil {
+		t.Fatalf("the stream outlived its token: %v", err)
 	}
 }
 

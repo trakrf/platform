@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	gojwt "github.com/golang-jwt/jwt/v5"
 	"github.com/stretchr/testify/require"
 
 	"github.com/trakrf/platform/backend/internal/middleware"
@@ -26,10 +27,15 @@ type streamFrame struct{ event, data string }
 
 // openStream connects to the map's stream over a real server (a recorder
 // cannot stream) and returns its frames as they arrive.
-func (f *fixture) openStream(site int) (<-chan streamFrame, *http.Response) {
+// The channel closes when the stream ends. A zero expires means a token
+// without an expiry.
+func (f *fixture) openStream(site int, expires time.Time) (<-chan streamFrame, *http.Response) {
 	f.t.Helper()
 	orgID := f.orgID
 	claims := &jwt.Claims{UserID: 1, Email: "maps@t.com", CurrentOrgID: &orgID}
+	if !expires.IsZero() {
+		claims.ExpiresAt = &gojwt.NumericDate{Time: expires}
+	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.r.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), middleware.UserClaimsKey, claims)))
 	}))
@@ -41,6 +47,7 @@ func (f *fixture) openStream(site int) (<-chan streamFrame, *http.Response) {
 	require.NoError(f.t, err)
 	frames := make(chan streamFrame, 16)
 	go func() {
+		defer close(frames)
 		defer resp.Body.Close()
 		sc := bufio.NewScanner(resp.Body)
 		sc.Buffer(make([]byte, 1<<20), 1<<20)
@@ -112,7 +119,7 @@ func TestLocationMaps_Stream(t *testing.T) {
 	rr := f.do(http.MethodGet, fmt.Sprintf("/api/v1/location-maps/%d/stream", roomB), nil, nil)
 	require.Equal(t, http.StatusNotFound, rr.Code, "no map, no stream")
 
-	frames, resp := f.openStream(site)
+	frames, resp := f.openStream(site, time.Time{})
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 	require.Equal(t, "text/event-stream", resp.Header.Get("Content-Type"))
 
@@ -158,4 +165,20 @@ func TestLocationMaps_Stream(t *testing.T) {
 	require.Equal(t, "not_heard", rec.Kind)
 	require.Equal(t, pallet.ID, rec.AssetID)
 	require.Equal(t, "fixed_reader", rec.Source)
+}
+
+func TestLocationMaps_StreamEndsWhenTheTokenExpires(t *testing.T) {
+	f := newFixture(t)
+	site := f.location("SITE", nil)
+	f.uploadPNG(site)
+
+	frames, resp := f.openStream(site, time.Now().Add(300*time.Millisecond))
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	require.Equal(t, "snapshot", nextFrame(t, frames).event)
+	select {
+	case fr, open := <-frames:
+		require.False(t, open, "got a frame, want the stream to end: %+v", fr)
+	case <-time.After(5 * time.Second):
+		t.Fatal("the stream outlived its token")
+	}
 }
