@@ -145,12 +145,37 @@ func TestAntennaCanary_StoredOnTheArbitratedPath(t *testing.T) {
 	assert.Len(t, f.sightings(t), 1)
 }
 
-// A barcode value can normalize to short hex that a radio tag also has.
+// A barcode label is never read by radio, even when its value is valid hex.
 func TestAntennaCanary_BarcodeIsNotACanary(t *testing.T) {
 	f := newCanaryFixture(t)
-	f.tag(t, f.dock, "barcode", "LOC-12")
+	f.tag(t, f.dock, "barcode", "C12")
 	res := f.read(t, time.Now(), scanread.Read{EPC: "C12", AntennaPort: 1})
 	assert.Equal(t, map[string]int{"no_asset": 1}, res.Dropped)
+}
+
+// A value that is not hex shares its key with an unrelated EPC.
+func TestAntennaCanary_NonHexTagNeverMatches(t *testing.T) {
+	f := newCanaryFixture(t)
+	f.tag(t, f.dock, "rfid", "LOC-12") // normalized_value C12
+	res := f.read(t, time.Now(), scanread.Read{EPC: "000000000000000000000C12", AntennaPort: 1})
+	assert.Equal(t, map[string]int{"no_asset": 1}, res.Dropped)
+}
+
+// Two locations' tags that differ only in leading zeros: the one written most
+// like the read wins, whichever was registered first.
+func TestAntennaCanary_ClosestTagWins(t *testing.T) {
+	const full = "00000000000000000000ABC1"
+	for _, epc := range []string{full, "ABC1"} {
+		t.Run(epc, func(t *testing.T) {
+			f := newCanaryFixture(t)
+			f.tag(t, f.yard, "rfid", "ABC1")
+			f.tag(t, f.dock, "rfid", full)
+			f.read(t, time.Now(), scanread.Read{EPC: epc, AntennaPort: 1, RSSI: -52})
+			s := f.sightings(t)
+			require.Len(t, s, 1)
+			assert.Equal(t, map[string]string{full: "Dock", "ABC1": "Yard"}[epc], s[0].LocationName)
+		})
+	}
 }
 
 // Correcting the mapping must take effect without a new read.

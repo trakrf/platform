@@ -254,20 +254,23 @@ func resolveRead(ctx context.Context, tx pgx.Tx, orgID, scanDeviceID int, rd sca
 
 	// One round trip for both kinds of tag: most reads in the field are of tags
 	// that are neither. An asset's tag wins over a location's. Only a radio tag
-	// can be a canary: a location's barcode value may normalize to short hex.
+	// can be a canary: a reader never reads a location's barcode label.
+	match, closest := scannedTagSQL("$2::text"), closestTagSQL("$2::text")
 	var assetID, locationTagID *int
 	err = tx.QueryRow(ctx,
 		`SELECT
-		   (SELECT asset_id FROM trakrf.tags
-		    WHERE org_id = $1
-		      AND normalized_value = trakrf.normalize_tag_value($2)
-		      AND asset_id IS NOT NULL AND deleted_at IS NULL
+		   (SELECT t.asset_id FROM trakrf.tags t
+		    WHERE t.org_id = $1
+		      AND `+match+`
+		      AND t.asset_id IS NOT NULL AND t.deleted_at IS NULL
+		    ORDER BY `+closest+`
 		    LIMIT 1),
-		   (SELECT id FROM trakrf.tags
-		    WHERE org_id = $1
-		      AND normalized_value = trakrf.normalize_tag_value($2)
-		      AND location_id IS NOT NULL AND deleted_at IS NULL
-		      AND type IN ('rfid', 'ble')
+		   (SELECT t.id FROM trakrf.tags t
+		    WHERE t.org_id = $1
+		      AND `+match+`
+		      AND t.location_id IS NOT NULL AND t.deleted_at IS NULL
+		      AND t.type IN ('rfid', 'ble')
+		    ORDER BY `+closest+`
 		    LIMIT 1)`,
 		orgID, rd.EPC,
 	).Scan(&assetID, &locationTagID)

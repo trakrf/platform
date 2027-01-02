@@ -497,6 +497,47 @@ describe('TagStore - barcode source (TRA-1031)', () => {
     expect(t.source).toBe('barcode');
     expect(t.reconciled).toBe(true);
   });
+
+  const scanBarcode = (epc: string) => useTagStore.getState().addTag({ epc, count: 1, source: 'barcode' });
+  const rows = () => useTagStore.getState().tags;
+
+  it('shows a barcode as printed and keeps it apart from one without the leading zero', () => {
+    scanBarcode('0A12');
+    scanBarcode('A12');
+    scanBarcode('0A12');
+    scanBarcode('010018');
+    expect(rows().map(t => [t.epc, t.displayEpc, t.count])).toEqual([
+      ['0A12', '0A12', 2],
+      ['A12', 'A12', 1],
+      ['010018', '010018', 1],
+    ]);
+  });
+
+  it('keeps a barcode apart from one that shares only its hex letters', () => {
+    scanBarcode('LOC-12');
+    scanBarcode('C12');
+    expect(rows()).toHaveLength(2);
+  });
+
+  it('matches a barcode to a reconciliation file that lost its leading zero', () => {
+    const file = [{ epc: 'A12', assetIdentifier: 'A-1', count: 0, found: false }];
+    useTagStore.getState().mergeReconciliationTags(file);
+    scanBarcode('0A12');
+    expect(rows()).toMatchObject([{ epc: '0A12', displayEpc: '0A12', reconciled: true }]);
+
+    // The file loaded after the scan gives the same result.
+    useTagStore.setState({ tags: [] });
+    scanBarcode('0A12');
+    useTagStore.getState().mergeReconciliationTags(file);
+    expect(rows()).toMatchObject([{ epc: '0A12', displayEpc: '0A12', reconciled: true }]);
+  });
+
+  it('keeps both barcodes when a reconciliation file is loaded', () => {
+    scanBarcode('0A12');
+    scanBarcode('A12');
+    useTagStore.getState().mergeReconciliationTags([{ epc: 'A12', count: 0, found: false }]);
+    expect(rows().map(t => [t.epc, t.displayEpc])).toEqual([['0A12', '0A12'], ['A12', 'A12']]);
+  });
 });
 
 describe('TagStore - batched addTags (TRA-1150)', () => {
