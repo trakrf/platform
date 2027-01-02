@@ -61,6 +61,14 @@ export function useAssetDetailPanel({
     error,
   } = useAssetHistory(assetSurrogateId, historyParams);
 
+  // Reset when date range or asset changes
+  // Keep this before the accumulate effect: data that is already cached arrives
+  // in the same render, and a later reset would clear it.
+  useEffect(() => {
+    setOffset(0);
+    setAccumulatedData([]);
+  }, [dateRange, assetSurrogateId]);
+
   // Accumulate data when new data arrives
   useEffect(() => {
     if (historyData && historyData.length > 0) {
@@ -72,12 +80,6 @@ export function useAssetDetailPanel({
       setIsLoadingMore(false);
     }
   }, [historyData, offset]);
-
-  // Reset when date range or asset changes
-  useEffect(() => {
-    setOffset(0);
-    setAccumulatedData([]);
-  }, [dateRange, assetSurrogateId]);
 
   // Animate in when asset changes
   useEffect(() => {

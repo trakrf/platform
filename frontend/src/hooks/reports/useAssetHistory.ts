@@ -28,6 +28,10 @@ export async function fetchAllAssetHistory(
   return all;
 }
 
+// One array for every render without data. A new [] each time would run the
+// caller's effects again on each render.
+const NO_HISTORY: AssetHistoryItem[] = [];
+
 export function useAssetHistory(assetId: number | null, options: UseAssetHistoryOptions = {}) {
   const { enabled = true, ...params } = options;
   const currentOrg = useOrgStore((state) => state.currentOrg);
@@ -44,7 +48,7 @@ export function useAssetHistory(assetId: number | null, options: UseAssetHistory
   });
 
   return {
-    data: query.data?.data ?? [],
+    data: query.data?.data ?? NO_HISTORY,
     totalCount: query.data?.total_count ?? 0,
     count: query.data?.limit ?? 0,
     offset: query.data?.offset ?? 0,
