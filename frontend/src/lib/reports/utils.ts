@@ -2,7 +2,11 @@
  * Report Utility Functions
  */
 
-import type { FreshnessStatus, AssetHistoryItem } from '@/types/reports';
+import type {
+  FreshnessStatus,
+  AssetHistoryItem,
+  CurrentLocationsParams,
+} from '@/types/reports';
 
 // ============================================
 // Date Range Utilities
@@ -32,14 +36,28 @@ export const TIME_RANGE_OPTIONS: { value: TimeRangeFilter; label: string }[] = [
 ];
 
 /**
- * Check if an item matches the time range filter
+ * The last-seen bounds that select a time range on the server
+ * (GET /reports/asset-locations). seen_after is exclusive and seen_before is
+ * inclusive, so the rows are the ones getFreshnessStatus puts in the range:
+ * the ranges nest (live is in today, today is in week), and stale is the rest.
  */
-export function matchesTimeRange(lastSeen: string, filter: TimeRangeFilter): boolean {
-  if (filter === 'all') return true;
-  if (filter === 'today') return isSeenToday(lastSeen);
-  const status = getFreshnessStatus(lastSeen);
-  if (filter === 'week') return status !== 'stale'; // live, today, or recent
-  return status === filter;
+export function timeRangeBounds(
+  filter: TimeRangeFilter,
+  now: number = Date.now()
+): Pick<CurrentLocationsParams, 'seen_after' | 'seen_before'> {
+  const minutesAgo = (minutes: number) => new Date(now - minutes * 60 * 1000).toISOString();
+  switch (filter) {
+    case 'all':
+      return {};
+    case 'live':
+      return { seen_after: minutesAgo(15) };
+    case 'today':
+      return { seen_after: minutesAgo(24 * 60) };
+    case 'week':
+      return { seen_after: minutesAgo(7 * 24 * 60) };
+    case 'stale':
+      return { seen_before: minutesAgo(7 * 24 * 60) };
+  }
 }
 
 /**

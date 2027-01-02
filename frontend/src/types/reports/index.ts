@@ -50,6 +50,8 @@ export interface CurrentLocationsParams {
   location_external_key?: string | string[]; // location external_key filter (may repeat); mutually exclusive with location_id
   q?: string;
   include_deleted?: boolean;
+  seen_after?: string; // ISO datetime; keeps rows with asset_last_seen later than this (exclusive)
+  seen_before?: string; // ISO datetime; keeps rows with asset_last_seen at or before this (inclusive)
   sort?: string;
 }
 

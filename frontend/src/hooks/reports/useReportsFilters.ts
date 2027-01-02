@@ -1,8 +1,8 @@
 import { useState, useMemo, useCallback } from 'react';
 import { useLocations } from '@/hooks/locations/useLocations';
-import { useCurrentLocations } from './useCurrentLocations';
+import { useCurrentLocations, fetchAllPages } from './useCurrentLocations';
 import { useDebounce } from '@/hooks/useDebounce';
-import { matchesTimeRange, type TimeRangeFilter } from '@/lib/reports/utils';
+import { timeRangeBounds, type TimeRangeFilter } from '@/lib/reports/utils';
 import type { CurrentLocationItem } from '@/types/reports';
 import type { Location } from '@/types/locations';
 
@@ -29,6 +29,8 @@ interface UseReportsFiltersReturn {
   totalCount: number;
   isLoading: boolean;
   error: Error | null;
+  // Every row that matches the active filters, newest first (for the export)
+  fetchAllFiltered: () => Promise<CurrentLocationItem[]>;
 
   // Filter helpers
   hasActiveFilters: boolean;
@@ -48,20 +50,38 @@ export function useReportsFilters({
   // 2. Fetch locations for dropdown
   const { locations, isLoading: isLoadingLocations } = useLocations();
 
-  // 3. Fetch current locations with server-side location filter
+  // 3. Fetch current locations. The server applies the search, the location
+  // and the time range, so each page and the total describe the same rows.
   const debouncedSearch = useDebounce(search, 300);
-  const { data, totalCount, isLoading, error } = useCurrentLocations({
+  const {
+    data: filteredData,
+    totalCount,
+    isLoading,
+    error,
+  } = useCurrentLocations({
     q: debouncedSearch || undefined,
     location_id: selectedLocationId ?? undefined,
+    timeRange: selectedTimeRange,
     limit: pageSize,
     offset: (currentPage - 1) * pageSize,
   });
 
-  // 4. Apply client-side time range filter
-  const filteredData = useMemo(() => {
-    if (selectedTimeRange === 'all') return data;
-    return data.filter((item) => matchesTimeRange(item.asset_last_seen, selectedTimeRange));
-  }, [data, selectedTimeRange]);
+  // 4. Fetch every row that matches the active filters, for the export.
+  // The bounds are calculated one time, so all pages of one export use the
+  // same instant. The pages come in asset_external_key order: that order does
+  // not change while they load, and last-seen order does when a scan arrives.
+  // The rows then go back to the order of the screen, newest first.
+  const fetchAllFiltered = useCallback(async () => {
+    const { data: rows } = await fetchAllPages({
+      q: debouncedSearch || undefined,
+      location_id: selectedLocationId ?? undefined,
+      ...timeRangeBounds(selectedTimeRange),
+      sort: 'asset_external_key',
+    });
+    return rows.sort(
+      (a, b) => new Date(b.asset_last_seen).getTime() - new Date(a.asset_last_seen).getTime()
+    );
+  }, [debouncedSearch, selectedLocationId, selectedTimeRange]);
 
   // 5. Helper: check if any filters are active
   const hasActiveFilters = useMemo(
@@ -110,6 +130,7 @@ export function useReportsFilters({
     totalCount,
     isLoading,
     error,
+    fetchAllFiltered,
     hasActiveFilters,
     clearFilters,
     activeFilterDescription,

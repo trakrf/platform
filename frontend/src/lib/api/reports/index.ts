@@ -43,6 +43,8 @@ export const reportsApi = {
     if (options.include_deleted !== undefined) {
       params.append('include_deleted', String(options.include_deleted));
     }
+    if (options.seen_after) params.append('seen_after', options.seen_after);
+    if (options.seen_before) params.append('seen_before', options.seen_before);
     if (options.sort) params.append('sort', options.sort);
 
     const queryString = params.toString();
